@@ -1,0 +1,58 @@
+<!doctype html><meta charset="utf-8"><title>Halaman uji agent</title>
+<body style="margin:0;padding:8px;font:16px system-ui;background:rgb(18,200,90)">
+<h3 id="kode">Halaman uji agent KODE-7731</h3>
+<label>Catatan <input id="catatan"></label> <button id="kirim" type="button">Kirim</button>
+<p id="hasil"></p>
+<form id="formcari"><label>Cari <input id="cari" type="search"></label></form>
+<p id="hasilcari"></p>
+<label>Berkas <input id="berkas" type="file"></label>
+<p id="isiberkas"></p>
+<a id="unduh" download="laporan-agent.txt" href="#">unduh laporan</a>
+<button id="unduhtunda" type="button">unduh sesudah jeda</button>
+<a href="/app.html?token=TOKEN-DI-TAUTAN">tautan bertoken</a>
+<input type="hidden" name="csrf" value="CSRF-RAHASIA">
+<img alt="gambar uji" src="data:image/gif;base64,R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==">
+<span style="position:relative;display:inline-block"><button id="tertutup" type="button">tombol tertutup</button><span style="position:absolute;inset:0;background:#c00"></span></span>
+<div id="tambahan"></div>
+<script>
+const $ = id => document.getElementById(id);
+$('kirim').onclick = e => { $('hasil').textContent = 'terkirim:' + $('catatan').value + ':' + e.isTrusted; };
+$('formcari').onsubmit = e => { e.preventDefault(); $('hasilcari').textContent = 'dicari:' + $('cari').value; };
+$('berkas').onchange = async () => { $('isiberkas').textContent = 'berkas:' + await $('berkas').files[0].text(); };
+$('unduh').href = URL.createObjectURL(new Blob(['isi-laporan-agent'], { type: 'text/plain' }));
+$('unduhtunda').onclick = () => setTimeout(() => $('unduh').click(), 600);
+// What a login, payment or verification step looks like.
+window.mintaUser = kind => {
+  const box = $('tambahan');
+  box.replaceChildren();
+  if (!kind) return true;
+  if (kind === 'captcha') {
+    // .invalid never resolves: no request leaves this PC.
+    const frame = Object.assign(document.createElement('iframe'), { src: 'https://uji.invalid/recaptcha/api2/anchor', width: 300, height: 78 });
+    box.append(frame);
+    return true;
+  }
+  const input = document.createElement('input');
+  if (kind === 'password' || kind === 'shadow') input.type = 'password';
+  if (kind === 'otp') input.autocomplete = 'one-time-code';
+  if (kind === 'kartu') input.autocomplete = 'cc-number';
+  if (kind === 'shadow') box.appendChild(document.createElement('div')).attachShadow({ mode: 'open' }).append(input);
+  else box.append(input);
+  return true;
+};
+// The three kinds of secret fields, with names an agent can find in a snapshot.
+window.isian = () => {
+  $('tambahan').innerHTML = '<label>Sandi akun <input id="sandi" type="password" autocomplete="current-password"></label> ' +
+    '<label>Kode sekali pakai <input id="otp" autocomplete="one-time-code"></label> <label>Nomor kartu <input id="kartu" autocomplete="cc-number"></label>';
+  return true;
+};
+// A hostile page that tries to blind the app's checks by replacing built-ins.
+window.rusak = () => {
+  Document.prototype.querySelectorAll = () => [];
+  ShadowRoot.prototype.querySelectorAll = () => [];
+  Element.prototype.checkVisibility = () => false;
+  return true;
+};
+window.ready = true;
+</script>
+</body>

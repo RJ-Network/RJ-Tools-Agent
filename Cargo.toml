@@ -1,0 +1,11 @@
+[workspace]
+members = ["core", "app", "adapters/mcp"]
+# The throw-away spike keeps its own lock file and target folder.
+exclude = ["spike"]
+resolver = "2"
+
+[profile.release]
+strip = true
+lto = true
+opt-level = "s"
+codegen-units = 1

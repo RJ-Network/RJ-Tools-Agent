@@ -1,0 +1,181 @@
+// No console window in release builds (the test harness build keeps piped stdio working either way).
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod agent;
+mod commands;
+#[cfg(feature = "e2e")]
+mod e2e;
+mod panels;
+mod pipe;
+mod webview2;
+
+#[path = "../../modules/registry.rs"]
+mod registry;
+
+use panels::{lock, Live, Shared, SHELL};
+use rj_core::agentlog::Log;
+use rj_core::gate::Gate;
+use rj_core::store::Store;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+use tauri::webview::WebviewBuilder;
+use tauri::{LogicalPosition, LogicalSize, Manager, WebviewUrl, WindowEvent};
+use windows::core::HSTRING;
+use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
+use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
+
+fn fail(message: &str) -> ! {
+    eprintln!("{message}");
+    if !cfg!(feature = "e2e") {
+        unsafe { MessageBoxW(None, &HSTRING::from(message), &HSTRING::from("RJ Tools"), MB_OK | MB_ICONERROR) };
+    }
+    std::process::exit(1)
+}
+
+/// `%LOCALAPPDATA%\RJTools`. Only the test build may point elsewhere.
+fn data_dir() -> PathBuf {
+    if cfg!(feature = "e2e") {
+        return std::env::var_os("RJTOOLS_DATA_DIR").map(PathBuf::from).unwrap_or_else(|| fail("e2e: set RJTOOLS_DATA_DIR"));
+    }
+    let local = std::env::var_os("LOCALAPPDATA").unwrap_or_else(|| fail("LOCALAPPDATA tidak ada."));
+    PathBuf::from(local).join("RJTools")
+}
+
+/// Two instances would overwrite each other's data file.
+fn require_single_instance(data: &std::path::Path) {
+    let key: String = data.to_string_lossy().to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+    unsafe {
+        // The handle is deliberately kept open until the process ends.
+        let handle = CreateMutexW(None, false, &HSTRING::from(format!("Local\\RJTools{key}")));
+        if handle.is_err() || GetLastError() == ERROR_ALREADY_EXISTS {
+            fail("RJ Tools sudah berjalan.");
+        }
+    }
+}
+
+fn main() {
+    // These variables could silently add a debugging port or move the session folder.
+    for name in ["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "WEBVIEW2_USER_DATA_FOLDER", "WEBVIEW2_BROWSER_EXECUTABLE_FOLDER", "WEBVIEW2_PIPE_FOR_SCRIPT_DEBUGGER"] {
+        std::env::remove_var(name);
+    }
+    let data = data_dir();
+    require_single_instance(&data);
+    let sites = rj_core::sites::load(registry::SITES).unwrap_or_else(|e| fail(&e));
+    let (store, warning) = Store::open(&data.join("state.json")).unwrap_or_else(|e| fail(&e));
+
+    tauri::Builder::default()
+        .invoke_handler(tauri::generate_handler![
+            commands::get_state, commands::add_account, commands::rename_account, commands::logout_account, commands::delete_account,
+            commands::set_view, commands::save_slot, commands::load_slot, commands::place_panels, commands::sleep_panel,
+            commands::wake_panel, commands::close_panel, commands::panel_action, commands::snapshot_panels, commands::reveal_download,
+            commands::dismiss_notice, commands::stop_agents,
+            commands::resume_agents, commands::get_agent_log
+        ])
+        .setup(move |app| {
+            let test_override = if cfg!(feature = "e2e") { std::env::var_os("RJTOOLS_DOWNLOAD_DIR") } else { None };
+            let download_dir = match test_override {
+                Some(dir) => PathBuf::from(dir),
+                None => app.path().download_dir()?.join("RJ Tools"),
+            };
+            let engine_dir = data.join("webview");
+            let mut notices: Vec<String> = warning.into_iter().collect();
+            let agent_log = match Log::open(&data.join("agent-log.jsonl"), agent::now()) {
+                Ok(log) => Some(log),
+                Err(err) => {
+                    notices.push(format!("Log agent tidak bisa dibuka, jadi semua perintah agent ditolak: {err}"));
+                    None
+                }
+            };
+            let pipe_name = rj_core::agent_pipe_name(&data);
+            app.manage(Shared {
+                gate: Gate::new(store.state.stopped.clone(), store.state.all_stopped),
+                agent_access: AtomicBool::new(false),
+                agent_log: Mutex::new(agent_log),
+                store: Mutex::new(store),
+                live: Mutex::new(Live { notices, ..Live::default() }),
+                ops: Mutex::new(()),
+                sites,
+                engine_dir: engine_dir.clone(),
+                download_dir,
+            });
+            let handle = app.handle().clone();
+            // Own thread: creating a child webview from an event handler deadlocks on Windows.
+            std::thread::spawn(move || {
+                if let Err(err) = open_window(&handle, engine_dir) {
+                    fail(&format!("RJ Tools tidak bisa dibuka: {err}"));
+                }
+                // Only now: the shell and the rules for panels are in place.
+                match pipe::serve(&handle, pipe_name) {
+                    Ok(()) => handle.state::<Shared>().agent_access.store(true, Ordering::SeqCst),
+                    Err(err) => panels::notice(&handle, format!("Akses agent dimatikan, pipa lokal tidak bisa dibuka: {err}")),
+                }
+                panels::changed(&handle);
+                #[cfg(feature = "e2e")]
+                e2e::serve(handle);
+            });
+            Ok(())
+        })
+        .build(tauri::generate_context!())
+        .unwrap_or_else(|e| fail(&e.to_string()))
+        .run(|_, event| {
+            if let tauri::RunEvent::ExitRequested { code: None, api, .. } = event {
+                api.prevent_exit(); // closing a panel must never end the app
+            }
+        });
+}
+
+fn open_window(app: &tauri::AppHandle, engine_dir: PathBuf) -> Result<(), String> {
+    let (width, height) = (1280.0, 820.0);
+    let window = tauri::window::WindowBuilder::new(app, "main")
+        .title("RJ Tools")
+        .inner_size(width, height)
+        .min_inner_size(900.0, 560.0)
+        .build()
+        .map_err(|e| e.to_string())?;
+    let closing = AtomicBool::new(false);
+    let handle = app.clone();
+    window.on_window_event(move |event| {
+        if let WindowEvent::CloseRequested { api, .. } = event {
+            api.prevent_close();
+            if !closing.swap(true, Ordering::SeqCst) {
+                let app = handle.clone();
+                // Close the panels first so the engine can write sessions to disk, then exit.
+                std::thread::spawn(move || {
+                    let shared = app.state::<Shared>();
+                    let _ops = lock(&shared.ops);
+                    let ids: Vec<String> = lock(&shared.live).panels.keys().cloned().collect();
+                    for id in ids {
+                        if let Some(view) = panels::webview(&app, &id) {
+                            let _ = webview2::resume(&view);
+                            // Else a download can finish during the wait below, after its end no longer reaches us.
+                            let _ = webview2::stop_downloads(&view);
+                            let _ = view.close();
+                        }
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(1500));
+                    app.exit(0);
+                });
+            }
+        }
+    });
+
+    // Same data folder as the panels: one engine process tree.
+    let shell = WebviewBuilder::new(SHELL, WebviewUrl::App("index.html".into()))
+        .data_directory(engine_dir)
+        .general_autofill_enabled(false)
+        .on_navigation(|url| matches!(url.host_str(), Some("tauri.localhost")) || url.as_str() == "about:blank")
+        .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
+        .auto_resize();
+    let shell = window.add_child(shell, LogicalPosition::new(0.0, 0.0), LogicalSize::new(width, height)).map_err(|e| e.to_string())?;
+    webview2::harden(&shell, false)?;
+
+    // Finish deletions that did not complete last time.
+    let shared = app.state::<Shared>();
+    let _ops = lock(&shared.ops);
+    if let Err(err) = panels::empty_trash(app) {
+        eprintln!("{err}"); // the shell shows the lasting warning from the queue
+    }
+    Ok(())
+}

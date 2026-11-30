@@ -1,0 +1,10 @@
+{
+  "id": "uji-lokal",
+  "name": "Uji lokal",
+  "startUrl": "http://127.0.0.1:8791/app.html",
+  "allowedDomains": ["127.0.0.1"],
+  "loginDomains": [],
+  "terms": { "url": null, "checkedOn": "2026-11-30", "manual": "allowed", "agent": "allowed" },
+  "agentMax": "act",
+  "uploadFolders": []
+}

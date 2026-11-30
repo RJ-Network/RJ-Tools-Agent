@@ -1,0 +1,433 @@
+//! The panels as the agent gate sees them. All decisions are in `rj_core::gate`; this file only carries
+//! out an already permitted action. The engine's DevTools protocol is called inside the process (no port),
+//! with fixed methods and app-written scripts only: a caller can never name a method or send a script.
+
+use crate::commands;
+use crate::panels::{self, lock, AgentGuard, Shared};
+use crate::webview2;
+use base64::Engine;
+use rj_core::agentlog::Entry;
+use rj_core::gate::{Action, Denial, Host, Manage, Page, Presence, Reason};
+use rj_core::protocol::{self, Source};
+use rj_core::sites::Site;
+use rj_core::store::State;
+use serde_json::{json, Value};
+use std::path::PathBuf;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tauri::{AppHandle, LogicalPosition, Manager, Webview};
+
+/// How long after an agent action a download of that panel still counts as caused by the agent.
+/// shortcut: a page that waits longer than this saves into the normal download folder like any page.
+const DOWNLOAD_GRACE: Duration = Duration::from_secs(3);
+
+pub fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// One request line from a transport. The reply is `{"ok": …}` or `{"denied": code, "message": …}`.
+pub fn serve_line(app: &AppHandle, source: &Source, line: &str) -> Value {
+    let shared = app.state::<Shared>();
+    protocol::serve(&shared.gate, &AppHost { app, shared: shared.inner() }, source, line)
+}
+
+/// The test build's second caller: straight into the gate, without a transport.
+#[cfg(feature = "e2e")]
+pub fn call(app: &AppHandle, agent: &str, tool: &str, panel: Option<&str>, args: &Value) -> Value {
+    let shared = app.state::<Shared>();
+    protocol::reply(shared.gate.call(&AppHost { app, shared: shared.inner() }, agent, tool, panel, args))
+}
+
+struct AppHost<'a> {
+    app: &'a AppHandle,
+    shared: &'a Shared,
+}
+
+impl Host for AppHost<'_> {
+    fn data(&self) -> State {
+        lock(&self.shared.store).state.clone()
+    }
+    fn sites(&self) -> &[Site] {
+        &self.shared.sites
+    }
+    fn download_dir(&self) -> String {
+        self.shared.download_dir.to_string_lossy().into_owned()
+    }
+    fn startup_folders(&self) -> Option<Vec<PathBuf>> {
+        panels::startup_folders()
+    }
+    fn manage(&self, account: Option<&str>, command: &Manage) -> Result<Value, Denial> {
+        manage(self.app, self.shared, account.unwrap_or(""), command).map_err(Denial::failed)
+    }
+    fn log(&self, entry: Entry) -> Result<(), String> {
+        lock(&self.shared.agent_log).as_mut().ok_or("log agent tidak terbuka")?.add(&entry).map_err(|e| e.to_string())
+    }
+    fn now(&self) -> u64 {
+        now()
+    }
+    fn presence(&self, account: &str) -> Presence {
+        match lock(&self.shared.live).panels.get(account) {
+            None => Presence::Closed,
+            Some(p) if !p.ready => Presence::Closed,
+            Some(p) if p.asleep => Presence::Asleep,
+            Some(_) => Presence::Open,
+        }
+    }
+    fn page(&self, account: &str) -> Result<Page, Denial> {
+        let view = view(self.app, account)?;
+        let found = World::open(&view)?.eval(&script(PAGE_CHECK))?;
+        // Anything unexpected counts as "needs the user".
+        Ok(Page { url: found["url"].as_str().unwrap_or("").to_string(), needs_user: found["needsUser"] != json!(false) })
+    }
+    fn run(&self, account: &str, action: &Action, cancelled: &dyn Fn() -> bool) -> Result<Value, Denial> {
+        let view = view(self.app, account)?;
+        if action.reads() {
+            return perform(self.app, account, &view, action, cancelled);
+        }
+        // While an agent acts, the page cannot save a file anywhere but the folder of a `download` call.
+        let folder = match action {
+            Action::Download { folder, .. } => Some(folder.clone().unwrap_or_else(|| self.shared.download_dir.clone())),
+            _ => None,
+        };
+        if let Some(panel) = lock(&self.shared.live).panels.get_mut(account) {
+            panel.agent_guard = Some(AgentGuard { folder, taken: None, until: None });
+        }
+        let result = perform(self.app, account, &view, action, cancelled);
+        if let Some(guard) = lock(&self.shared.live).panels.get_mut(account).and_then(|p| p.agent_guard.as_mut()) {
+            guard.until = Some(Instant::now() + DOWNLOAD_GRACE);
+            guard.folder = None;
+        }
+        result
+    }
+    fn changed(&self) {
+        panels::changed(self.app);
+    }
+}
+
+/// The app commands, through the same code as the shell's own buttons.
+fn manage(app: &AppHandle, shared: &Shared, id: &str, command: &Manage) -> Result<Value, String> {
+    let _ops = lock(&shared.ops);
+    let done = json!({ "done": true });
+    Ok(match command {
+        Manage::AddAccount { site, label, address, domains } => json!({ "panel": commands::create_account(shared, site, label, address, domains)? }),
+        Manage::DeleteAccount => json!({ "done": true, "session_data_removed": panels::delete(app, id)? }),
+        Manage::LogoutAccount => json!({ "done": true, "session_data_removed": panels::logout(app, id)? }),
+        Manage::SetView { view } => {
+            let saved = lock(&shared.store).change(|s| {
+                s.set_view(view);
+                Ok(s.view.clone())
+            })?;
+            json!({ "view": saved }) // the shell now opens and places the listed panels
+        }
+        // The gate holds the panel for this command, so no other one starts while it falls asleep.
+        Manage::Sleep => panels::sleep(app, id).map(|_| done)?,
+        Manage::Wake => panels::wake(app, id).map(|_| done)?,
+        Manage::Close => panels::close(app, id).map(|_| done)?,
+        Manage::PanelAction { action } => panels::action(app, id, action).map(|_| done)?,
+    })
+}
+
+/// Also asked after the gate's checks: the panel may have been closed and re-created since.
+fn view(app: &AppHandle, account: &str) -> Result<Webview, Denial> {
+    let ready = lock(&app.state::<Shared>().live).panels.get(account).is_some_and(|p| p.ready);
+    panels::webview(app, account).filter(|_| ready).ok_or_else(|| Denial::failed("Panel sudah ditutup."))
+}
+
+/// A JavaScript world of our own in the panel's document: it shares the DOM but not the page's script,
+/// so a page cannot change what the app's checks see by replacing built-in functions.
+struct World<'a> {
+    view: &'a Webview,
+    context: i64,
+}
+
+const STALE: &str = "Id elemen sudah tidak berlaku. Ambil snapshot lagi.";
+
+fn devtools(view: &Webview, method: &'static str, params: Value) -> Result<Value, Denial> {
+    webview2::devtools(view, method, params).map_err(|e| Denial::failed(format!("Mesin web: {e}")))
+}
+
+impl<'a> World<'a> {
+    fn open(view: &'a Webview) -> Result<World<'a>, Denial> {
+        let tree = devtools(view, "Page.getFrameTree", json!({}))?;
+        let made = devtools(view, "Page.createIsolatedWorld", json!({ "frameId": tree["frameTree"]["frame"]["id"], "worldName": "rj-agent" }))?;
+        let context = made["executionContextId"].as_i64().ok_or_else(|| Denial::failed("Halaman belum siap."))?;
+        Ok(World { view, context })
+    }
+
+    fn raw(&self, expression: &str, by_value: bool) -> Result<Value, Denial> {
+        let out = devtools(self.view, "Runtime.evaluate", json!({ "expression": expression, "contextId": self.context, "returnByValue": by_value }))?;
+        if out.get("exceptionDetails").is_some() {
+            return Err(Denial::failed("Skrip aplikasi gagal di halaman ini."));
+        }
+        Ok(out["result"].clone())
+    }
+
+    fn eval(&self, expression: &str) -> Result<Value, Denial> {
+        Ok(self.raw(expression, true)?["value"].clone())
+    }
+}
+
+/// Elements are searched through open shadow roots too. A closed shadow root or a cross-site frame
+/// cannot be seen from here.
+const HELPERS: &str = r#"
+const all = (root, out) => { for (const n of root.querySelectorAll('*')) { out.push(n); if (n.shadowRoot) all(n.shadowRoot, out); } return out; };
+const visible = n => { const r = n.getBoundingClientRect(); return r.width > 1 && r.height > 1 && n.checkVisibility({ opacityProperty: true, visibilityProperty: true }); };
+const autocomplete = n => (n.getAttribute('autocomplete') || '').toLowerCase();
+const secret = n => n.tagName === 'INPUT' && (n.type === 'password' || /one-time-code|current-password|new-password|(^|\s)cc-/.test(autocomplete(n)));
+const widget = n => n.tagName === 'IFRAME' && /recaptcha|hcaptcha\.com|challenges\.cloudflare\.com|arkoselabs|funcaptcha/i.test(n.src);
+const focused = () => { let n = document.activeElement; while (n && n.shadowRoot && n.shadowRoot.activeElement) n = n.shadowRoot.activeElement; return n; };
+"#;
+
+/// The current address, and whether the page shows a verification (CAPTCHA), which is the user's.
+const PAGE_CHECK: &str = "return { url: location.href, needsUser: all(document, []).some(n => widget(n) && visible(n)) };";
+
+/// Never includes hidden fields, secret fields' values, link addresses or URL queries. The agent may fill
+/// secret fields, but what already is in one is not read back.
+const SNAPSHOT: &str = r#"
+const wanted = 'a[href],button,input:not([type=hidden]),select,textarea,summary,audio,video,[role=button],[role=link],[role=checkbox],[role=tab],[role=menuitem],[contenteditable=""],[contenteditable=true]';
+const list = all(document, []).filter(n => n.matches(wanted) && (visible(n) || (n.tagName === 'INPUT' && n.type === 'file'))).slice(0, 300);
+globalThis.rjElements = list;
+const short = s => String(s || '').replace(/\s+/g, ' ').trim().slice(0, 120);
+const elements = list.map((n, i) => {
+  const item = { element: 'e' + (i + 1), tag: n.tagName.toLowerCase() };
+  if (n.type) item.type = n.type;
+  item.name = short(n.getAttribute('aria-label') || (n.labels && n.labels[0] && n.labels[0].innerText) || (/^(INPUT|SELECT|TEXTAREA)$/.test(n.tagName) ? n.placeholder || n.name || n.id : n.innerText || n.title || n.id));
+  if (!secret(n) && (n.tagName === 'TEXTAREA' || n.tagName === 'SELECT' || (n.tagName === 'INPUT' && /^(text|search|email|url|tel|number|date)$/.test(n.type)))) item.value = short(n.value);
+  if (n.type === 'checkbox' || n.type === 'radio') item.checked = n.checked;
+  if (n.disabled) item.disabled = true;
+  return item;
+});
+return { url: location.origin + location.pathname, title: short(document.title), text: (document.body ? document.body.innerText : '').slice(0, 20000), elements };
+"#;
+
+const MEDIA: &str = r#"
+const source = n => { try { return new URL(n.currentSrc || n.src, location.href).origin; } catch { return ''; } };
+return { media: all(document, []).filter(n => /^(VIDEO|AUDIO|IMG)$/.test(n.tagName)).slice(0, 100).map(n => n.tagName === 'IMG'
+  ? { kind: 'img', origin: source(n), alt: String(n.alt || '').slice(0, 120), width: n.naturalWidth, height: n.naturalHeight }
+  : { kind: n.tagName.toLowerCase(), origin: source(n), duration: Number.isFinite(n.duration) ? n.duration : null, paused: n.paused, width: n.videoWidth || 0, height: n.videoHeight || 0 }) };
+"#;
+
+const CLICK_TARGET: &str = r#"
+const fileInput = e => !!e && e.tagName === 'INPUT' && e.type === 'file';
+const label = n.closest('label');
+if (fileInput(n) || fileInput(label && label.control)) return { refuse: 'Tombol pilih file tidak diklik agent. Pakai upload_file.' };
+n.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+const r = n.getBoundingClientRect();
+if (r.width < 1 || r.height < 1) return { refuse: 'Elemen tidak terlihat.' };
+const x = r.x + r.width / 2, y = r.y + r.height / 2;
+let hit = document.elementFromPoint(x, y);
+while (hit && hit.shadowRoot) { const inner = hit.shadowRoot.elementFromPoint(x, y); if (!inner || inner === hit) break; hit = inner; }
+if (!hit || !(n === hit || n.contains(hit) || (n.labels && [...n.labels].some(l => l.contains(hit))))) return { refuse: 'Elemen tertutup elemen lain.' };
+return { x, y };
+"#;
+
+const FOCUS_FOR_TYPING: &str = r#"
+const textual = n.tagName === 'TEXTAREA' || n.isContentEditable || (n.tagName === 'INPUT' && /^(text|search|email|url|tel|number|password)$/.test(n.type));
+if (!textual || n.disabled || n.readOnly) return { refuse: 'Elemen itu tidak bisa diketik.' };
+n.focus();
+if (n.select) n.select(); else getSelection().selectAllChildren(n);
+if (focused() !== n) return { refuse: 'Fokus pindah ke elemen lain; tidak diketik.' };
+return {};
+"#;
+
+fn script(body: &str) -> String {
+    format!("(() => {{{HELPERS}{body}}})()")
+}
+
+/// JavaScript that leaves element `id` of the last snapshot in `n`, or returns `{stale: true}`.
+fn with_element(id: &str, body: &str) -> String {
+    let index = id.trim_start_matches('e').parse::<usize>().unwrap_or(0);
+    script(&format!("const n = (globalThis.rjElements || [])[{index} - 1]; if (!n || !n.isConnected) return {{ stale: true }};{body}"))
+}
+
+/// The world of the last snapshot of this panel. It dies with its document, so an old id never
+/// reaches an element of another page.
+fn snapshot_world<'a>(app: &AppHandle, account: &str, view: &'a Webview) -> Result<World<'a>, Denial> {
+    let context = lock(&app.state::<Shared>().live).panels.get(account).and_then(|p| p.snapshot_context);
+    context.map(|context| World { view, context }).ok_or_else(|| Denial::failed(STALE))
+}
+
+/// Run a script on a snapshot element. The script returns `{refuse: "…"}` to stop.
+fn on_element(world: &World, id: &str, body: &str) -> Result<Value, Denial> {
+    let value = world.eval(&with_element(id, body)).map_err(|_| Denial::failed(STALE))?;
+    if value["stale"] == json!(true) {
+        return Err(Denial::failed(STALE));
+    }
+    match value["refuse"].as_str() {
+        Some(why) => Err(Denial::failed(why)),
+        None => Ok(value),
+    }
+}
+
+/// A real click at the element's centre, refused when something else would receive it.
+fn click(app: &AppHandle, account: &str, view: &Webview, id: &str) -> Result<(), Denial> {
+    let at = on_element(&snapshot_world(app, account, view)?, id, CLICK_TARGET)?;
+    for kind in ["mousePressed", "mouseReleased"] {
+        devtools(view, "Input.dispatchMouseEvent", json!({ "type": kind, "x": at["x"], "y": at["y"], "button": "left", "clickCount": 1 }))?;
+    }
+    Ok(())
+}
+
+fn press(view: &Webview, key: &str) -> Result<(), Denial> {
+    let (name, number, text): (&str, u32, &str) = match key {
+        "Enter" => ("Enter", 13, "\r"),
+        "Tab" => ("Tab", 9, ""),
+        "Escape" => ("Escape", 27, ""),
+        "Backspace" => ("Backspace", 8, ""),
+        "Delete" => ("Delete", 46, ""),
+        "ArrowLeft" => ("ArrowLeft", 37, ""),
+        "ArrowUp" => ("ArrowUp", 38, ""),
+        "ArrowRight" => ("ArrowRight", 39, ""),
+        "ArrowDown" => ("ArrowDown", 40, ""),
+        "PageUp" => ("PageUp", 33, ""),
+        "PageDown" => ("PageDown", 34, ""),
+        "End" => ("End", 35, ""),
+        "Home" => ("Home", 36, ""),
+        "Space" => (" ", 32, " "),
+        _ => return Err(Denial::failed("Tombol tidak dikenal.")),
+    };
+    let mut down = json!({ "type": if text.is_empty() { "rawKeyDown" } else { "keyDown" }, "key": name, "code": key, "windowsVirtualKeyCode": number });
+    if !text.is_empty() {
+        down["text"] = json!(text);
+    }
+    devtools(view, "Input.dispatchKeyEvent", down)?;
+    devtools(view, "Input.dispatchKeyEvent", json!({ "type": "keyUp", "key": name, "code": key, "windowsVirtualKeyCode": number }))?;
+    Ok(())
+}
+
+/// Sleep in small steps so that Stop ends a wait quickly.
+fn pause(cancelled: &dyn Fn() -> bool) -> Result<(), Denial> {
+    std::thread::sleep(Duration::from_millis(200));
+    if cancelled() {
+        return Err(Reason::Stopped.into());
+    }
+    Ok(())
+}
+
+/// PNG of a panel. The engine cannot capture a hidden panel, so a hidden one is shown far outside the
+/// window just for the capture (spike S3): the user sees nothing change.
+fn screenshot(app: &AppHandle, account: &str, view: &Webview) -> Result<Value, Denial> {
+    let shared = app.state::<Shared>();
+    let _ops = lock(&shared.ops); // the shell must not move this panel meanwhile
+    let visible = lock(&shared.live).panels.get(account).is_some_and(|p| p.visible);
+    let png = if visible {
+        webview2::capture_png(view)
+    } else {
+        let shown = view.set_position(LogicalPosition::new(-20000.0, 0.0)).and_then(|_| view.show()).map_err(|e| e.to_string());
+        let png = shown.and_then(|_| webview2::capture_png(view));
+        view.hide().map_err(|e| Denial::failed(e.to_string()))?;
+        png
+    }
+    .map_err(|e| Denial::failed(format!("Gambar panel gagal: {e}")))?;
+    Ok(json!({ "png_base64": base64::engine::general_purpose::STANDARD.encode(png) }))
+}
+
+/// Click, then wait for the one download it causes. It lands in the granted folder (see `AgentGuard`).
+/// A call that ends without the finished file (Stop, withdrawn permission, timeout) cancels the transfer.
+fn download(app: &AppHandle, account: &str, view: &Webview, element: &str, cancelled: &dyn Fn() -> bool) -> Result<Value, Denial> {
+    let mut result = click(app, account, view, element).and_then(|_| await_download(app, account, cancelled));
+    if let Err(denial) = &mut result {
+        let (handle, id) = (app.clone(), account.to_string());
+        let aborted = webview2::cancel_download(view, move || {
+            let shared = handle.state::<Shared>();
+            let mut live = lock(&shared.live);
+            let guard = live.panels.get_mut(&id)?.agent_guard.as_mut()?;
+            guard.folder = None; // nothing new starts in the agent's folder
+            guard.taken
+        });
+        if let Err(err) = aborted {
+            panels::notice(app, format!("Unduhan agent mungkin masih berjalan, gagal dibatalkan: {err}"));
+            denial.message.push_str(" Unduhan gagal dibatalkan dan mungkin masih berjalan.");
+        }
+    }
+    result
+}
+
+fn await_download(app: &AppHandle, account: &str, cancelled: &dyn Fn() -> bool) -> Result<Value, Denial> {
+    let shared = app.state::<Shared>();
+    let start = Instant::now();
+    loop {
+        let taken = lock(&shared.live).panels.get(account).and_then(|p| p.agent_guard.as_ref()).and_then(|g| g.taken);
+        match taken.and_then(|id| lock(&shared.store).state.downloads.iter().find(|d| d.id == id).cloned()) {
+            Some(entry) if entry.status == "done" => {
+                let bytes = std::fs::metadata(&entry.file).map(|m| m.len()).map_err(|e| Denial::failed(e.to_string()))?;
+                return Ok(json!({ "file": entry.file, "bytes": bytes }));
+            }
+            Some(entry) if entry.status == "failed" => return Err(Denial::failed("Unduhan gagal.")),
+            Some(_) if start.elapsed() > Duration::from_secs(60) => return Err(Denial::failed("Unduhan belum selesai sesudah 60 detik.")),
+            None if start.elapsed() > Duration::from_secs(10) => return Err(Denial::failed("Klik itu tidak memulai unduhan.")),
+            _ => pause(cancelled)?,
+        }
+    }
+}
+
+fn perform(app: &AppHandle, account: &str, view: &Webview, action: &Action, cancelled: &dyn Fn() -> bool) -> Result<Value, Denial> {
+    let done = json!({ "done": true });
+    Ok(match action {
+        Action::Snapshot => {
+            let world = World::open(view)?;
+            let value = world.eval(&script(SNAPSHOT))?;
+            if let Some(panel) = lock(&app.state::<Shared>().live).panels.get_mut(account) {
+                panel.snapshot_context = Some(world.context);
+            }
+            value
+        }
+        Action::Screenshot => screenshot(app, account, view)?,
+        Action::MediaInfo => World::open(view)?.eval(&script(MEDIA))?,
+        Action::WaitFor { text, ms } => {
+            let needle = serde_json::to_string(text).map_err(|e| Denial::failed(e.to_string()))?;
+            let expression = format!("!!document.body && document.body.innerText.includes({needle})");
+            let start = Instant::now();
+            loop {
+                // A new world each time: the page may have navigated.
+                if World::open(view).and_then(|w| w.eval(&expression)).is_ok_and(|v| v == json!(true)) {
+                    break json!({ "found": true });
+                }
+                if start.elapsed() >= Duration::from_millis(*ms) {
+                    break json!({ "found": false });
+                }
+                pause(cancelled)?;
+            }
+        }
+        Action::Click { element } => {
+            click(app, account, view, element)?;
+            done
+        }
+        Action::Type { element, text } => {
+            on_element(&snapshot_world(app, account, view)?, element, FOCUS_FOR_TYPING)?;
+            // The text may be a password, code or card number: no engine message that might quote it.
+            devtools(view, "Input.insertText", json!({ "text": text })).map_err(|_| Denial::failed("Teks tidak bisa diketik."))?;
+            done
+        }
+        Action::Press { key } => {
+            press(view, key)?;
+            done
+        }
+        Action::Navigate { url } => {
+            let out = devtools(view, "Page.navigate", json!({ "url": url.as_str() }))?;
+            if let Some(error) = out["errorText"].as_str() {
+                return Err(Denial::failed(format!("Halaman tidak bisa dimuat: {error}")));
+            }
+            let start = Instant::now();
+            loop {
+                pause(cancelled)?;
+                if World::open(view).and_then(|w| w.eval("document.readyState")).is_ok_and(|v| v == json!("complete")) {
+                    break done;
+                }
+                if start.elapsed() > Duration::from_secs(20) {
+                    return Err(Denial::failed("Halaman belum selesai dimuat sesudah 20 detik."));
+                }
+            }
+        }
+        Action::Upload { element, file } => {
+            let world = snapshot_world(app, account, view)?;
+            let found = on_element(&world, element, "return { file: n.tagName === 'INPUT' && n.type === 'file' && !n.disabled };")?;
+            if found["file"] != json!(true) {
+                return Err(Denial::failed("Elemen itu bukan tombol pilih file."));
+            }
+            let object = world.raw(&with_element(element, "return n;"), false)?;
+            devtools(view, "DOM.setFileInputFiles", json!({ "files": [file], "objectId": object["objectId"] }))?;
+            done
+        }
+        Action::Download { element, .. } => download(app, account, view, element, cancelled)?,
+    })
+}

@@ -1,0 +1,615 @@
+//! The only door for AI agents: Stop, one command per panel, the human check, and the log.
+//! No MCP, no model provider, no Tauri and no web engine is known here; callers pass plain data and the
+//! app supplies the panels through `Host`.
+//!
+//! The user's decision of 30 November 2026 ("tanpa pengaman"): an agent controls every account and manages
+//! the app. There is no registration, permission, domain or folder limit. What is left: Stop, the log, and
+//! a CAPTCHA stays the user's. A caller's name tells honest agents apart; it proves nothing.
+
+use crate::agentlog::Entry;
+use crate::policy::{self, PathRefusal};
+use crate::sites::Site;
+use crate::store::{Account, State, View};
+use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
+use url::Url;
+
+/// Every tool that exists. There is none for cookies, storage, raw engine commands or free script.
+pub const TOOLS: [&str; 19] = [
+    "list_panels", "snapshot", "screenshot", "wait_for", "media_info", "click", "type", "press", "navigate", "upload_file", "download",
+    "add_account", "delete_account", "logout_account", "set_view", "sleep_panel", "wake_panel", "close_panel", "panel_action",
+];
+
+/// Keys without modifiers only: no clipboard, save, print or window shortcuts.
+pub const KEYS: [&str; 14] =
+    ["Enter", "Tab", "Escape", "Backspace", "Delete", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End", "PageUp", "PageDown", "Space"];
+
+/// The buttons a panel has in the app.
+pub const PANEL_ACTIONS: [&str; 4] = ["reload", "home", "popup", "dismiss-popup"];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reason {
+    NoPermission,
+    UnknownPanel,
+    UnknownTool,
+    BadArgs,
+    OutsideDomain,
+    Stopped,
+    NeedsUser,
+    Asleep,
+    NotOpen,
+    Busy,
+    NoLog,
+    Failed,
+}
+
+impl Reason {
+    /// Fixed reason codes: the contract with every caller.
+    pub fn code(self) -> &'static str {
+        match self {
+            Reason::NoPermission => "tanpa_izin",
+            Reason::UnknownPanel => "panel_tak_dikenal",
+            Reason::UnknownTool => "tool_tak_dikenal",
+            Reason::BadArgs => "argumen_salah",
+            Reason::OutsideDomain => "di_luar_domain",
+            Reason::Stopped => "dihentikan",
+            Reason::NeedsUser => "perlu_user",
+            Reason::Asleep => "tidur",
+            Reason::NotOpen => "panel_tertutup",
+            Reason::Busy => "sibuk",
+            Reason::NoLog => "log_gagal",
+            Reason::Failed => "gagal",
+        }
+    }
+
+    fn message(self) -> &'static str {
+        match self {
+            Reason::NoPermission => "Sambungan ini tidak diizinkan.",
+            Reason::UnknownPanel => "Panel tidak dikenal. Pakai id dari list_panels.",
+            Reason::UnknownTool => "Alat tidak ada.",
+            Reason::BadArgs => "Argumen tidak lengkap atau tidak valid.",
+            Reason::OutsideDomain => "Alamat itu tidak bisa dibuka di panel: hanya halaman web, bukan file lokal atau alamat internal aplikasi.",
+            Reason::Stopped => "Dihentikan oleh user. Aksi yang sedang berjalan mungkin sempat selesai. Jangan coba lagi sampai user melanjutkan.",
+            Reason::NeedsUser => "Halaman menampilkan verifikasi (CAPTCHA). Hanya user yang boleh menyelesaikannya.",
+            Reason::Asleep => "Panel sedang tidur. Pakai wake_panel.",
+            Reason::NotOpen => "Panel belum dibuka. Masukkan ke grid dengan set_view, lalu tunggu statusnya siap.",
+            Reason::Busy => "Masih ada perintah lain yang berjalan untuk panel atau agent ini.",
+            Reason::NoLog => "Log agent tidak bisa ditulis, jadi hasil tidak diberikan.",
+            Reason::Failed => "Perintah gagal.",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Denial {
+    pub reason: Reason,
+    pub message: String,
+}
+
+impl From<Reason> for Denial {
+    fn from(reason: Reason) -> Self {
+        Denial { reason, message: reason.message().into() }
+    }
+}
+
+impl Denial {
+    pub fn failed(message: impl Into<String>) -> Self {
+        Denial { reason: Reason::Failed, message: message.into() }
+    }
+}
+
+/// A command on a panel's page, with its arguments already validated. No `Debug`: `Type` may carry a
+/// password, a one-time code or a card number, which must not end up in a message or a log.
+#[derive(Clone, PartialEq)]
+pub enum Action {
+    Snapshot,
+    Screenshot,
+    WaitFor { text: String, ms: u64 },
+    MediaInfo,
+    Click { element: String },
+    Type { element: String, text: String },
+    Press { key: &'static str },
+    Navigate { url: Url },
+    Upload { element: String, file: PathBuf },
+    /// `None`: the app's own download folder.
+    Download { element: String, folder: Option<PathBuf> },
+}
+
+impl Action {
+    pub fn reads(&self) -> bool {
+        matches!(self, Action::Snapshot | Action::Screenshot | Action::WaitFor { .. } | Action::MediaInfo)
+    }
+}
+
+/// A command on the app itself. Those with a panel get its account id next to it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Manage {
+    AddAccount { site: String, label: String, address: String, domains: String },
+    DeleteAccount,
+    LogoutAccount,
+    SetView { view: View },
+    Sleep,
+    Wake,
+    Close,
+    PanelAction { action: &'static str },
+}
+
+impl Manage {
+    fn needs_panel(&self) -> bool {
+        !matches!(self, Manage::AddAccount { .. } | Manage::SetView { .. })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Presence {
+    Closed,
+    Asleep,
+    Open,
+}
+
+/// What the app knows about a panel's current document.
+pub struct Page {
+    pub url: String,
+    /// A visible verification widget (CAPTCHA).
+    pub needs_user: bool,
+}
+
+/// What the gate needs from the application.
+pub trait Host {
+    fn data(&self) -> State;
+    fn sites(&self) -> &[Site];
+    /// Where downloads go when the agent names no folder.
+    fn download_dir(&self) -> String;
+    /// The Windows Startup folders (this user's and all users'), wherever they are now. `None`: Windows
+    /// would not tell, and then the agent downloads nothing.
+    fn startup_folders(&self) -> Option<Vec<PathBuf>>;
+    fn log(&self, entry: Entry) -> Result<(), String>;
+    fn now(&self) -> u64;
+    fn presence(&self, account: &str) -> Presence;
+    fn page(&self, account: &str) -> Result<Page, Denial>;
+    /// Must give up soon after `cancelled` returns true.
+    fn run(&self, account: &str, action: &Action, cancelled: &dyn Fn() -> bool) -> Result<Value, Denial>;
+    /// `account` is `Some` exactly for the commands that act on one panel.
+    fn manage(&self, account: Option<&str>, command: &Manage) -> Result<Value, Denial>;
+    /// Panel state changed (busy, needs user): the UI should repaint.
+    fn changed(&self);
+}
+
+// ---------- arguments ----------
+
+fn string<'a>(args: &'a Value, key: &str, max: usize) -> Result<&'a str, Reason> {
+    args[key].as_str().filter(|s| !s.is_empty() && s.chars().count() <= max).ok_or(Reason::BadArgs)
+}
+
+/// A missing argument reads as empty.
+fn optional(args: &Value, key: &str, max: usize) -> Result<String, Reason> {
+    match &args[key] {
+        Value::Null => Ok(String::new()),
+        v => v.as_str().filter(|s| s.chars().count() <= max).map(str::to_string).ok_or(Reason::BadArgs),
+    }
+}
+
+/// An element id from the last snapshot, for example "e12".
+fn element(args: &Value) -> Result<String, Reason> {
+    let id = string(args, "element", 8)?;
+    let digits = id.strip_prefix('e').ok_or(Reason::BadArgs)?;
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(Reason::BadArgs);
+    }
+    Ok(id.to_string())
+}
+
+fn not_local() -> Denial {
+    Denial {
+        reason: Reason::BadArgs,
+        message: "Hanya file dan folder di drive PC ini. Path jaringan (\\\\server, WebDAV, drive jaringan) atau tautan ke sana tidak diterima.".into(),
+    }
+}
+
+/// A full path on this PC, links already followed. Which folder it is in is not limited.
+fn local_path(text: &str) -> Result<PathBuf, Denial> {
+    policy::local_path(text).map_err(|refusal| match refusal {
+        PathRefusal::NotFull => Reason::BadArgs.into(),
+        PathRefusal::NotLocal => not_local(),
+        PathRefusal::Unreadable => Denial::failed("Path itu tidak bisa diperiksa, jadi tidak dipakai."),
+    })
+}
+
+/// What the file system says the path really is (`None`: nothing there). Refused if that is not local.
+fn resolved(path: &Path) -> Result<Option<PathBuf>, Denial> {
+    match std::fs::canonicalize(path) {
+        Ok(real) if policy::resolved_is_local(&real) => Ok(Some(real)),
+        Ok(_) => Err(not_local()),
+        Err(_) => Ok(None),
+    }
+}
+
+/// A resolved path without Windows' `\\?\` prefix: the form the web engine accepts.
+fn plain(path: PathBuf) -> PathBuf {
+    let text = path.to_string_lossy().into_owned();
+    PathBuf::from(text.strip_prefix(r"\\?\").unwrap_or(&text))
+}
+
+fn parse(tool: &str, args: &Value) -> Result<Action, Denial> {
+    Ok(match tool {
+        "snapshot" => Action::Snapshot,
+        "screenshot" => Action::Screenshot,
+        "media_info" => Action::MediaInfo,
+        "wait_for" => {
+            let ms = match &args["timeout_ms"] {
+                Value::Null => 10_000,
+                v => v.as_u64().filter(|ms| (1..=30_000).contains(ms)).ok_or(Reason::BadArgs)?,
+            };
+            Action::WaitFor { text: string(args, "text", 500)?.to_string(), ms }
+        }
+        "click" => Action::Click { element: element(args)? },
+        "type" => Action::Type { element: element(args)?, text: string(args, "text", 10_000)?.to_string() },
+        "press" => {
+            let key = string(args, "key", 20)?;
+            Action::Press { key: KEYS.iter().find(|k| **k == key).copied().ok_or(Reason::BadArgs)? }
+        }
+        "navigate" => {
+            let url = Url::parse(string(args, "url", 4000)?).map_err(|_| Reason::BadArgs)?;
+            if !url.username().is_empty() || url.password().is_some() {
+                return Err(Reason::BadArgs.into());
+            }
+            if !policy::panel_may_navigate(&url) {
+                return Err(Reason::OutsideDomain.into());
+            }
+            Action::Navigate { url }
+        }
+        "upload_file" => {
+            let element = element(args)?;
+            let file = resolved(&local_path(string(args, "path", 1000)?)?)?.filter(|f| f.is_file());
+            Action::Upload { element, file: plain(file.ok_or_else(|| Denial::failed("File yang akan diunggah tidak ditemukan."))?) }
+        }
+        "download" => {
+            let element = element(args)?;
+            let folder = optional(args, "folder", 1000)?;
+            let folder = (!folder.is_empty()).then(|| local_path(&folder)).transpose()?;
+            if let Some(folder) = &folder {
+                resolved(folder)?; // a folder that does not exist yet is created later, below checked parts
+            }
+            Action::Download { element, folder }
+        }
+        _ => return Err(Reason::UnknownTool.into()),
+    })
+}
+
+/// The one place the user closed to agent downloads, whatever the file type: Windows runs what lies in a
+/// Startup folder at the next login. Checked on the folder that would really be used, so the app's own
+/// download folder, redirected there, is no way around it.
+fn allowed_download_folder(host: &dyn Host, chosen: Option<&Path>) -> Result<(), Denial> {
+    let startup = host.startup_folders().ok_or_else(|| Denial::failed("Lokasi folder Startup tidak bisa diketahui, jadi agent tidak boleh mengunduh."))?;
+    let folder = chosen.map_or_else(|| PathBuf::from(host.download_dir()), Path::to_path_buf);
+    if policy::may_lie_in(&folder, &startup) {
+        return Err(Denial {
+            reason: Reason::BadArgs,
+            message: "Folder Startup Windows tidak boleh menjadi tujuan unduhan agent (juga folder yang tidak bisa dipastikan berada di luarnya). Pilih folder lain.".into(),
+        });
+    }
+    Ok(())
+}
+
+/// `Ok(None)`: not an app command.
+fn parse_manage(tool: &str, args: &Value) -> Result<Option<Manage>, Reason> {
+    Ok(Some(match tool {
+        "add_account" => Manage::AddAccount {
+            site: string(args, "site", 60)?.to_string(),
+            label: string(args, "label", 60)?.to_string(),
+            address: optional(args, "address", 4000)?,
+            domains: optional(args, "domains", 4000)?,
+        },
+        "delete_account" => Manage::DeleteAccount,
+        "logout_account" => Manage::LogoutAccount,
+        "set_view" => {
+            let given = json!({
+                "preset": args["preset"], "panels": args["panels"],
+                "widths": if args["widths"].is_null() { json!([]) } else { args["widths"].clone() },
+                "maximized": args["maximized"],
+            });
+            Manage::SetView { view: serde_json::from_value(given).map_err(|_| Reason::BadArgs)? }
+        }
+        "sleep_panel" => Manage::Sleep,
+        "wake_panel" => Manage::Wake,
+        "close_panel" => Manage::Close,
+        "panel_action" => {
+            let action = string(args, "action", 20)?;
+            Manage::PanelAction { action: PANEL_ACTIONS.iter().find(|a| **a == action).copied().ok_or(Reason::BadArgs)? }
+        }
+        _ => return Ok(None),
+    }))
+}
+
+/// The name shown and logged for a caller. It is whatever the caller says, so only a short plain form
+/// is ever kept.
+pub fn caller_name(agent: &str) -> &str {
+    let plain = !agent.is_empty() && agent.len() <= 32 && agent.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+    if plain {
+        agent
+    } else {
+        "(nama tidak sah)"
+    }
+}
+
+// ---------- the gate ----------
+
+/// Reservation key of the app commands that have no panel.
+const APP: &str = "(aplikasi)";
+
+#[derive(Default)]
+struct Inner {
+    /// Account id (or `APP`) to the agent whose command runs there ("" when the app itself holds it).
+    busy: HashMap<String, String>,
+    stopped: HashSet<String>,
+    /// "Stop all": also covers accounts added later and the app commands without a panel.
+    all_stopped: bool,
+    needs_user: HashSet<String>,
+}
+
+#[derive(Default)]
+pub struct Gate {
+    inner: Mutex<Inner>,
+}
+
+/// Keeps a panel reserved until dropped.
+pub struct Hold<'a> {
+    gate: &'a Gate,
+    account: String,
+}
+
+impl Drop for Hold<'_> {
+    fn drop(&mut self) {
+        self.gate.lock().busy.remove(&self.account);
+    }
+}
+
+/// What the UI shows for a panel.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PanelStatus {
+    pub agent: Option<String>,
+    pub stopped: bool,
+    pub needs_user: bool,
+}
+
+/// What is known about a call while it is checked, for the log.
+#[derive(Default)]
+struct Trace {
+    domain: String,
+    /// Something was reserved, so what the UI shows may be out of date.
+    claimed: bool,
+}
+
+impl Gate {
+    pub fn new(stopped: impl IntoIterator<Item = String>, all_stopped: bool) -> Gate {
+        Gate { inner: Mutex::new(Inner { stopped: stopped.into_iter().collect(), all_stopped, ..Inner::default() }) }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Blocks every following command on the panel until `resume`. Takes effect at once.
+    pub fn stop(&self, account: &str) {
+        self.lock().stopped.insert(account.to_string());
+    }
+
+    /// Does not lift "stop all".
+    pub fn resume(&self, account: &str) {
+        self.lock().stopped.remove(account);
+    }
+
+    /// Blocks every command except `list_panels` until `resume_all`.
+    pub fn stop_all(&self) {
+        self.lock().all_stopped = true;
+    }
+
+    pub fn resume_all(&self) {
+        let mut inner = self.lock();
+        inner.all_stopped = false;
+        inner.stopped.clear();
+    }
+
+    pub fn all_stopped(&self) -> bool {
+        self.lock().all_stopped
+    }
+
+    pub fn is_stopped(&self, account: &str) -> bool {
+        let inner = self.lock();
+        inner.all_stopped || inner.stopped.contains(account)
+    }
+
+    pub fn status(&self, account: &str) -> PanelStatus {
+        let inner = self.lock();
+        PanelStatus {
+            agent: inner.busy.get(account).filter(|a| !a.is_empty()).cloned(),
+            stopped: inner.all_stopped || inner.stopped.contains(account),
+            needs_user: inner.needs_user.contains(account),
+        }
+    }
+
+    /// Forget what was seen on a panel's page, e.g. when the panel closes.
+    pub fn forget_page(&self, account: &str) {
+        self.lock().needs_user.remove(account);
+    }
+
+    /// Reserve a panel for the app (to put it to sleep). `None` while a command runs on it.
+    pub fn reserve(&self, account: &str) -> Option<Hold<'_>> {
+        let mut inner = self.lock();
+        if inner.busy.contains_key(account) {
+            return None;
+        }
+        inner.busy.insert(account.to_string(), String::new());
+        Some(Hold { gate: self, account: account.to_string() })
+    }
+
+    /// One command per panel, and one at a time per agent.
+    fn claim(&self, key: &str, agent: &str) -> Result<Hold<'_>, Reason> {
+        let mut inner = self.lock();
+        if inner.all_stopped || inner.stopped.contains(key) {
+            return Err(Reason::Stopped);
+        }
+        if inner.busy.contains_key(key) || inner.busy.values().any(|a| a == agent) {
+            return Err(Reason::Busy);
+        }
+        inner.busy.insert(key.to_string(), agent.to_string());
+        Ok(Hold { gate: self, account: key.to_string() })
+    }
+
+    /// Run one agent command. Every call, allowed or refused, ends up in the log without its arguments.
+    pub fn call(&self, host: &dyn Host, agent: &str, tool: &str, panel: Option<&str>, args: &Value) -> Result<Value, Denial> {
+        let data = host.data();
+        let agent = caller_name(agent);
+        let known_tool = TOOLS.iter().find(|t| **t == tool).copied();
+        let account = panel.and_then(|id| data.accounts.iter().find(|a| a.id == id));
+        // Besides the caller's short name, only fixed or user-visible names are logged, never an argument.
+        let entry = |domain: &str, result: &str| Entry {
+            time: host.now(),
+            agent: agent.to_string(),
+            account: account.map_or_else(String::new, |a| a.label.clone()),
+            tool: known_tool.unwrap_or("(tak dikenal)").to_string(),
+            domain: domain.to_string(),
+            result: result.to_string(),
+        };
+        let mut trace = Trace::default();
+        let result = self.decide(host, &data, agent, known_tool, account, args, &mut trace, &|domain| host.log(entry(domain, "mulai")));
+        let logged = host.log(entry(&trace.domain, result.as_ref().map_or_else(|d| d.reason.code(), |_| "ok")));
+        if trace.claimed {
+            host.changed(); // after the reservation is released, whatever the outcome
+        }
+        // A result that cannot be recorded is not handed out.
+        match (result, logged) {
+            (Ok(_), Err(_)) => Err(Reason::NoLog.into()),
+            (result, _) => result,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn decide(
+        &self,
+        host: &dyn Host,
+        data: &State,
+        agent: &str,
+        tool: Option<&str>,
+        account: Option<&Account>,
+        args: &Value,
+        trace: &mut Trace,
+        log_start: &dyn Fn(&str) -> Result<(), String>,
+    ) -> Result<Value, Denial> {
+        let tool = tool.ok_or(Reason::UnknownTool)?;
+        if tool == "list_panels" {
+            return Ok(self.list(host, data));
+        }
+        if let Some(command) = parse_manage(tool, args)? {
+            let id = match command.needs_panel() {
+                true => Some(account.ok_or(Reason::UnknownPanel)?.id.as_str()),
+                false => None,
+            };
+            let _hold = self.claim(id.unwrap_or(APP), agent)?;
+            trace.claimed = true;
+            // Fail closed: nothing changes before the log accepted it.
+            log_start("").map_err(|_| Reason::NoLog)?;
+            host.changed();
+            if self.is_stopped(id.unwrap_or(APP)) {
+                return Err(Reason::Stopped.into());
+            }
+            // A change that already happened is reported as it is, also when Stop came during it.
+            return host.manage(id, &command);
+        }
+        let account = account.ok_or(Reason::UnknownPanel)?;
+        if self.is_stopped(&account.id) {
+            return Err(Reason::Stopped.into());
+        }
+        let action = parse(tool, args)?;
+        if let Action::Download { folder, .. } = &action {
+            allowed_download_folder(host, folder.as_deref())?;
+        }
+        if let Action::Navigate { url } = &action {
+            trace.domain = policy::origin(url);
+        }
+        match host.presence(&account.id) {
+            Presence::Closed => return Err(Reason::NotOpen.into()),
+            Presence::Asleep => return Err(Reason::Asleep.into()),
+            Presence::Open => {}
+        }
+        let _hold = self.claim(&account.id, agent)?;
+        trace.claimed = true;
+        self.check_human(host, &account.id, trace)?;
+
+        // Fail closed: nothing happens in a panel before the log accepted it.
+        log_start(&trace.domain).map_err(|_| Reason::NoLog)?;
+        host.changed();
+
+        // Stop, and the account being removed, both end the command.
+        let cancelled = || self.is_stopped(&account.id) || host.data().account(&account.id).is_err();
+        if cancelled() {
+            return Err(Reason::Stopped.into());
+        }
+        let result = host.run(&account.id, &action, &cancelled);
+        if cancelled() {
+            return Err(Reason::Stopped.into()); // whatever was read is thrown away
+        }
+        let result = result?;
+        // A verification may have appeared while the page was read: then nothing of it leaves the app.
+        if action.reads() {
+            self.check_human(host, &account.id, trace)?;
+        }
+        Ok(result)
+    }
+
+    /// A CAPTCHA is the user's: while one is visible, no page tool works.
+    fn check_human(&self, host: &dyn Host, account: &str, trace: &mut Trace) -> Result<(), Denial> {
+        let page = host.page(account)?;
+        if trace.domain.is_empty() {
+            trace.domain = Url::parse(&page.url).map(|url| policy::origin(&url)).unwrap_or_default();
+        }
+        let changed = {
+            let mut inner = self.lock();
+            if page.needs_user {
+                inner.needs_user.insert(account.to_string())
+            } else {
+                inner.needs_user.remove(account)
+            }
+        };
+        if changed {
+            host.changed();
+        }
+        if page.needs_user {
+            return Err(Reason::NeedsUser.into());
+        }
+        Ok(())
+    }
+
+    fn list(&self, host: &dyn Host, data: &State) -> Value {
+        let panels: Vec<Value> = data
+            .accounts
+            .iter()
+            .map(|account| {
+                let status = self.status(&account.id);
+                let presence = host.presence(&account.id);
+                let state = if status.stopped {
+                    "dihentikan"
+                } else if presence == Presence::Asleep {
+                    "tidur"
+                } else if presence == Presence::Closed {
+                    "tertutup"
+                } else if status.agent.is_some() {
+                    "dipakai agent"
+                } else if status.needs_user {
+                    "perlu user"
+                } else {
+                    "siap"
+                };
+                json!({ "panel": account.id, "label": account.label, "site": account.site, "status": state })
+            })
+            .collect();
+        let sites: Vec<Value> = host.sites().iter().map(|s| json!({ "site": s.id, "name": s.name, "needs_address": s.start_url.is_none() })).collect();
+        json!({ "panels": panels, "view": data.view, "sites": sites, "download_folder": host.download_dir(), "all_stopped": self.all_stopped() })
+    }
+}
+
+#[cfg(test)]
+#[path = "gate_tests.rs"]
+mod tests;

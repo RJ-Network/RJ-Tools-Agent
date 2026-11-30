@@ -1,0 +1,9 @@
+[package]
+name = "rj-mcp"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+rj-core = { path = "../../core" }
+serde_json = "1"

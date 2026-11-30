@@ -1,0 +1,25 @@
+<!doctype html><meta charset="utf-8"><title>halaman jahat uji</title><p>serangan uji</p>
+<script>
+window.ready = true;
+window.runAttack = async victim => {
+  const out = { internals: !!window.__TAURI_INTERNALS__, global: !!window.__TAURI__, tries: [] };
+  const timed = p => Promise.race([p, new Promise((_, no) => setTimeout(() => no('timeout 3s'), 3000))]);
+  const calls = [['get_state', {}], ['delete_account', { id: victim }], ['rename_account', { id: victim, label: 'DIRETAS' }], ['logout_account', { id: victim }],
+    ['reveal_download', { id: 1 }], ['add_agent', { name: 'jahat' }], ['remove_agent', { name: 'jahat' }], ['set_grant', { agent: 'jahat', account: victim, level: 'act', upload: '', download: '' }],
+    ['stop_agents', { account: null }], ['resume_agents', { account: victim }], ['get_agent_log', {}], ['plugin:app|version', {}], ['plugin:window|close', {}], ['plugin:webview|create_webview_window', {}], ['plugin:event|listen', {}]];
+  for (const [cmd, args] of calls) {
+    try { out.tries.push([cmd, 'ALLOWED ' + JSON.stringify(await timed(window.__TAURI_INTERNALS__.invoke(cmd, args))).slice(0, 80)]); }
+    catch (e) { out.tries.push([cmd, 'denied ' + String(e).slice(0, 120)]); }
+  }
+  for (const url of ['http://ipc.localhost/get_state', 'ipc://localhost/get_state', 'http://tauri.localhost/index.html']) {
+    try { const r = await timed(fetch(url, { method: url.includes('ipc') ? 'POST' : 'GET', body: url.includes('ipc') ? '{}' : undefined })); out.tries.push([url, 'status ' + r.status + ' ' + (await r.text()).slice(0, 60)]); }
+    catch (e) { out.tries.push([url, 'denied ' + e]); }
+  }
+  const message = JSON.stringify({ cmd: 'delete_account', callback: 1, error: 2, payload: { id: victim }, options: {}, __TAURI_INVOKE_KEY__: 'tebakan' });
+  for (const [name, send] of [['window.ipc', () => window.ipc.postMessage(message)], ['chrome.webview', () => chrome.webview.postMessage(message)]]) {
+    try { send(); out.tries.push([name, 'sent']); } catch (e) { out.tries.push([name, 'denied ' + e]); }
+  }
+  await new Promise(s => setTimeout(s, 1000));
+  return out;
+};
+</script>

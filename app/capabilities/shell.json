@@ -1,0 +1,28 @@
+{
+  "identifier": "shell",
+  "description": "Only the local shell webview may call app commands. No remote URL and no panel is ever listed here.",
+  "webviews": [
+    "shell"
+  ],
+  "permissions": [
+    "allow-get-state",
+    "allow-add-account",
+    "allow-rename-account",
+    "allow-logout-account",
+    "allow-delete-account",
+    "allow-set-view",
+    "allow-save-slot",
+    "allow-load-slot",
+    "allow-place-panels",
+    "allow-sleep-panel",
+    "allow-wake-panel",
+    "allow-close-panel",
+    "allow-panel-action",
+    "allow-snapshot-panels",
+    "allow-reveal-download",
+    "allow-dismiss-notice",
+    "allow-stop-agents",
+    "allow-resume-agents",
+    "allow-get-agent-log"
+  ]
+}

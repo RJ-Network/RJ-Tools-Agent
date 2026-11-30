@@ -1,0 +1,10 @@
+{
+  "id": "muse-ai",
+  "name": "muse.ai",
+  "startUrl": "https://muse.ai/",
+  "allowedDomains": ["muse.ai"],
+  "loginDomains": [],
+  "terms": { "url": "https://muse.ai/terms", "checkedOn": "2026-11-30", "manual": "risk-accepted", "agent": "risk-accepted" },
+  "agentMax": "act",
+  "uploadFolders": []
+}

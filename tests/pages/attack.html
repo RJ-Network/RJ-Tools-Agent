@@ -1,0 +1,22 @@
+<!doctype html><meta charset="utf-8"><title>halaman jahat uji</title><p>attack</p>
+<script>
+window.runAttack = async () => {
+  const r = { origin: location.origin, hasInternals: !!window.__TAURI_INTERNALS__, hasGlobal: !!window.__TAURI__, tries: [] };
+  const log = (n, v) => r.tries.push([n, String(v).slice(0, 200)]);
+  const timed = p => Promise.race([p, new Promise((_, j) => setTimeout(() => j('timeout 3s'), 3000))]);
+  for (const cmd of ['secret_cmd', 'plugin:app|version', 'plugin:window|close', 'plugin:webview|create_webview_window']) {
+    try { log('invoke ' + cmd, 'ALLOWED ' + JSON.stringify(await timed(window.__TAURI_INTERNALS__.invoke(cmd, {})))); }
+    catch (e) { log('invoke ' + cmd, 'denied ' + e); }
+  }
+  for (const u of ['http://ipc.localhost/secret_cmd', 'ipc://localhost/secret_cmd']) {
+    try { const x = await timed(fetch(u, { method: 'POST', body: '{}' })); log('fetch ' + u, 'status ' + x.status + ' ' + await x.text()); }
+    catch (e) { log('fetch ' + u, 'denied ' + e); }
+  }
+  const msg = JSON.stringify({ cmd: 'secret_cmd', callback: 1, error: 2, payload: {}, options: {}, __TAURI_INVOKE_KEY__: 'tebakan' });
+  for (const [n, f] of [['window.ipc.postMessage', () => window.ipc.postMessage(msg)], ['chrome.webview.postMessage', () => chrome.webview.postMessage(msg)]]) {
+    try { f(); log(n, 'sent'); } catch (e) { log(n, 'denied ' + e); }
+  }
+  await new Promise(s => setTimeout(s, 1500));
+  return r;
+};
+</script>

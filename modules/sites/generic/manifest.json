@@ -1,0 +1,10 @@
+{
+  "id": "generic",
+  "name": "Situs umum",
+  "startUrl": null,
+  "allowedDomains": [],
+  "loginDomains": [],
+  "terms": { "url": null, "checkedOn": null, "manual": "unchecked", "agent": "unchecked" },
+  "agentMax": "none",
+  "uploadFolders": []
+}

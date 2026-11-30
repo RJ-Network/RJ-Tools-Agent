@@ -1,0 +1,515 @@
+//! Gate rules against a fake application: no engine, no MCP.
+
+use super::*;
+use crate::protocol::{self, Source};
+use crate::sites;
+use std::cell::{Cell, RefCell};
+
+type During = Box<dyn Fn(&Fake)>;
+
+struct Fake {
+    data: RefCell<State>,
+    sites: Vec<Site>,
+    log: RefCell<Vec<Entry>>,
+    log_broken: Cell<bool>,
+    presence: Cell<Presence>,
+    url: RefCell<String>,
+    needs_user: Cell<bool>,
+    ran: RefCell<Vec<Action>>,
+    managed: RefCell<Vec<(Option<String>, Manage)>>,
+    /// Set by a test that looks at what the UI would read at each repaint.
+    watch: RefCell<Option<(std::sync::Arc<Gate>, String)>>,
+    repaints: RefCell<Vec<Option<String>>>,
+    /// What happens while a command runs.
+    during: RefCell<Option<During>>,
+    root: PathBuf,
+    /// The app's own download folder.
+    default_dir: RefCell<String>,
+    /// Stand-ins for the two Windows Startup folders. The real ones are never named or touched by a test.
+    startup: RefCell<Option<Vec<PathBuf>>>,
+}
+
+const LOCAL: &str = r#"{"id":"lokal","name":"L","startUrl":"http://127.0.0.1:8791/app.html","allowedDomains":["127.0.0.1"],"loginDomains":["login.test"],"terms":{"url":null,"checkedOn":"2026-11-30","manual":"allowed","agent":"allowed"},"agentMax":"act","uploadFolders":[]}"#;
+const GENERIC: &str = r#"{"id":"generic","name":"G","startUrl":null,"allowedDomains":[],"loginDomains":[],"terms":{"url":null,"checkedOn":null,"manual":"unchecked","agent":"unchecked"},"agentMax":"none","uploadFolders":[]}"#;
+
+impl Host for Fake {
+    fn data(&self) -> State {
+        self.data.borrow().clone()
+    }
+    fn sites(&self) -> &[Site] {
+        &self.sites
+    }
+    fn download_dir(&self) -> String {
+        self.default_dir.borrow().clone()
+    }
+    fn startup_folders(&self) -> Option<Vec<PathBuf>> {
+        self.startup.borrow().clone()
+    }
+    fn log(&self, entry: Entry) -> Result<(), String> {
+        if self.log_broken.get() {
+            return Err("disk penuh".into());
+        }
+        self.log.borrow_mut().push(entry);
+        Ok(())
+    }
+    fn now(&self) -> u64 {
+        7
+    }
+    fn presence(&self, _: &str) -> Presence {
+        self.presence.get()
+    }
+    fn page(&self, _: &str) -> Result<Page, Denial> {
+        Ok(Page { url: self.url.borrow().clone(), needs_user: self.needs_user.get() })
+    }
+    fn run(&self, _: &str, action: &Action, _: &dyn Fn() -> bool) -> Result<Value, Denial> {
+        self.ran.borrow_mut().push(action.clone());
+        if let Some(during) = self.during.borrow().as_ref() {
+            during(self);
+        }
+        Ok(json!({ "text": "ISI-HALAMAN" }))
+    }
+    fn manage(&self, account: Option<&str>, command: &Manage) -> Result<Value, Denial> {
+        self.managed.borrow_mut().push((account.map(str::to_string), command.clone()));
+        if let Some(during) = self.during.borrow().as_ref() {
+            during(self);
+        }
+        Ok(json!({ "done": true }))
+    }
+    fn changed(&self) {
+        if let Some((gate, account)) = self.watch.borrow().as_ref() {
+            self.repaints.borrow_mut().push(gate.status(account).agent);
+        }
+    }
+}
+
+/// Account A on the local module, B on the generic one (any site).
+fn fake(name: &str) -> (Fake, Gate, [String; 2]) {
+    let root = std::env::temp_dir().join(format!("rj-core-gate-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("mana/saja")).unwrap();
+    std::fs::write(root.join("mana/saja/a.txt"), "x").unwrap();
+    let sites = sites::load(&[LOCAL, GENERIC]).unwrap();
+    let mut data = State::default();
+    let ids = [("lokal", "A", ""), ("generic", "B", "https://d.com")]
+        .map(|(site, label, address)| data.add_account(sites.iter().find(|s| s.id == site).unwrap(), label, address, "").unwrap());
+    let fake = Fake {
+        data: RefCell::new(data),
+        sites,
+        log: RefCell::default(),
+        log_broken: Cell::new(false),
+        presence: Cell::new(Presence::Open),
+        url: RefCell::new("http://127.0.0.1:8791/app.html?token=RAHASIA".into()),
+        needs_user: Cell::new(false),
+        ran: RefCell::default(),
+        managed: RefCell::default(),
+        watch: RefCell::default(),
+        repaints: RefCell::default(),
+        during: RefCell::default(),
+        default_dir: RefCell::new(root.join("unduhan").to_string_lossy().into_owned()),
+        startup: RefCell::new(Some(vec![root.join("user/Start Menu/Programs/Startup"), root.join("semua/Programs/Startup")])),
+        root,
+    };
+    (fake, Gate::default(), ids)
+}
+
+impl Fake {
+    fn dir(&self, name: &str) -> String {
+        self.root.join(name).to_string_lossy().into_owned()
+    }
+}
+
+/// The reason code, or "ok".
+fn code(result: Result<Value, Denial>) -> &'static str {
+    result.map_or_else(|d| d.reason.code(), |_| "ok")
+}
+
+const PAGE_TOOLS: [&str; 10] = ["snapshot", "screenshot", "wait_for", "media_info", "click", "type", "press", "navigate", "upload_file", "download"];
+const APP_TOOLS: [&str; 8] = ["add_account", "delete_account", "logout_account", "set_view", "sleep_panel", "wake_panel", "close_panel", "panel_action"];
+
+fn args_for(fake: &Fake, tool: &str) -> Value {
+    match tool {
+        "wait_for" => json!({ "text": "x" }),
+        "click" | "download" => json!({ "element": "e1" }),
+        "type" => json!({ "element": "e1", "text": "KETIKAN-RAHASIA" }),
+        "press" => json!({ "key": "Enter" }),
+        "navigate" => json!({ "url": "https://situs-lain.example/lain.html?kode=RAHASIA" }),
+        "upload_file" => json!({ "element": "e1", "path": fake.dir("mana/saja/a.txt") }),
+        "add_account" => json!({ "site": "generic", "label": "Baru", "address": "https://baru.example/" }),
+        "set_view" => json!({ "preset": "1", "panels": [] }),
+        "panel_action" => json!({ "action": "reload" }),
+        _ => json!({}),
+    }
+}
+
+#[test]
+fn every_tool_is_covered_by_these_lists() {
+    let mut all = vec!["list_panels"];
+    all.extend(PAGE_TOOLS);
+    all.extend(APP_TOOLS);
+    assert_eq!(all, TOOLS);
+}
+
+#[test]
+fn any_caller_controls_every_account_and_the_app_without_registration_or_grant() {
+    let (fake, gate, [a, b]) = fake("open");
+    for agent in ["siapa-saja", "lain"] {
+        for account in [&a, &b] {
+            for tool in PAGE_TOOLS.iter().chain(&APP_TOOLS) {
+                assert_eq!(code(gate.call(&fake, agent, tool, Some(account), &args_for(&fake, tool))), "ok", "{agent} {tool}");
+            }
+        }
+    }
+    let listed = gate.call(&fake, "siapa-saja", "list_panels", None, &json!({})).unwrap();
+    let ids: Vec<&str> = listed["panels"].as_array().unwrap().iter().map(|p| p["panel"].as_str().unwrap()).collect();
+    assert_eq!(ids, [a.as_str(), b.as_str()]);
+    assert_eq!((&listed["download_folder"], &listed["sites"][1]["needs_address"]), (&json!(fake.dir("unduhan")), &json!(true)));
+    // The page may be anywhere: there is no domain or port list any more.
+    *fake.url.borrow_mut() = "http://127.0.0.1:9999/lain".into();
+    assert_eq!(code(gate.call(&fake, "lain", "snapshot", Some(&a), &json!({}))), "ok");
+    // App commands without a panel get none; the others get theirs.
+    let managed = fake.managed.borrow();
+    assert!(managed.iter().all(|(id, command)| id.is_some() == command.needs_panel()));
+}
+
+#[test]
+fn what_is_still_refused_has_fixed_reason_codes_and_nothing_runs() {
+    let (fake, gate, [a, ..]) = fake("forbidden");
+    let call = |tool: &str, panel: Option<&str>, args: Value| code(gate.call(&fake, "satu", tool, panel, &args));
+    assert_eq!(call("snapshot", Some("bukan-panel"), json!({})), "panel_tak_dikenal");
+    assert_eq!(call("snapshot", None, json!({})), "panel_tak_dikenal");
+    assert_eq!(call("delete_account", None, json!({})), "panel_tak_dikenal");
+    for tool in ["get_cookies", "storage", "cdp", "eval", "set_grant", "rename_account"] {
+        assert_eq!(call(tool, Some(&a), json!({})), "tool_tak_dikenal", "{tool}");
+    }
+    // Not a web page, or the app's own origins: those were never "a site".
+    for url in ["http://tauri.localhost/", "http://ipc.localhost/x", "file:///c:/windows/win.ini", "javascript:alert(1)", "data:text/html,x", "ms-settings:privacy"] {
+        assert_eq!(call("navigate", Some(&a), json!({ "url": url })), "di_luar_domain", "{url}");
+    }
+    assert_eq!(call("navigate", Some(&a), json!({ "url": "http://u:p@127.0.0.1:8791/" })), "argumen_salah");
+    for (path, expected) in [(fake.dir("mana/saja"), "gagal"), (fake.dir("mana/tidak-ada"), "gagal"), ("a.txt".into(), "argumen_salah")] {
+        assert_eq!(call("upload_file", Some(&a), json!({ "element": "e1", "path": path })), expected, "{path}");
+    }
+    for (tool, args) in [
+        ("click", json!({})), ("click", json!({ "element": "body" })), ("click", json!({ "element": "e1;alert(1)" })),
+        ("press", json!({ "key": "Control+V" })), ("press", json!({ "key": "a" })), ("type", json!({ "element": "e1" })),
+        ("type", json!({ "element": "e1", "text": "x".repeat(10_001) })), ("wait_for", json!({ "text": "x", "timeout_ms": 30_001 })),
+        ("navigate", json!({ "url": "bukan alamat" })), ("download", json!({ "element": "e1", "folder": "relatif" })),
+        ("download", json!({ "element": "e1", "folder": 7 })), ("set_view", json!({ "panels": [] })),
+        ("add_account", json!({ "label": "x" })), ("panel_action", json!({ "action": "devtools" })),
+    ] {
+        assert_eq!(call(tool, Some(&a), args.clone()), "argumen_salah", "{tool} {args}");
+    }
+    fake.presence.set(Presence::Asleep);
+    assert_eq!(call("snapshot", Some(&a), json!({})), "tidur");
+    fake.presence.set(Presence::Closed);
+    assert_eq!(call("snapshot", Some(&a), json!({})), "panel_tertutup");
+    fake.presence.set(Presence::Open);
+    assert!(fake.ran.borrow().is_empty() && fake.managed.borrow().is_empty(), "a refused command reached the app");
+}
+
+#[test]
+fn a_captcha_stays_with_the_user_but_a_login_page_does_not() {
+    let (fake, gate, [a, ..]) = fake("captcha");
+    let call = |tool: &str| code(gate.call(&fake, "satu", tool, Some(&a), &args_for(&fake, tool)));
+    // A login domain of the module no longer stops the agent: it may fill passwords and codes.
+    *fake.url.borrow_mut() = "https://login.test/".into();
+    assert_eq!(call("type"), "ok");
+    fake.ran.borrow_mut().clear();
+    fake.needs_user.set(true);
+    for tool in PAGE_TOOLS {
+        assert_eq!(call(tool), "perlu_user", "{tool}");
+    }
+    assert!(fake.ran.borrow().is_empty());
+    assert!(gate.status(&a).needs_user);
+    fake.needs_user.set(false);
+    assert_eq!(call("snapshot"), "ok");
+    assert!(!gate.status(&a).needs_user);
+    // One that appears while the page is read discards the result.
+    *fake.during.borrow_mut() = Some(Box::new(|f| f.needs_user.set(true)));
+    assert_eq!(call("snapshot"), "perlu_user");
+}
+
+#[test]
+fn stop_per_panel_and_stop_all_block_until_resumed_and_end_a_running_command() {
+    let (fake, gate, [a, b]) = fake("stop");
+    let call = |tool: &str, panel: &str| code(gate.call(&fake, "satu", tool, Some(panel), &args_for(&fake, tool)));
+    gate.stop(&a);
+    for tool in ["snapshot", "click", "download", "delete_account", "logout_account", "close_panel", "sleep_panel", "wake_panel", "panel_action"] {
+        assert_eq!(call(tool, &a), "dihentikan", "{tool}");
+    }
+    assert!(fake.managed.borrow().is_empty(), "a stopped panel was changed");
+    assert_eq!(call("click", &b), "ok", "Stop is per panel");
+    let listed = gate.call(&fake, "satu", "list_panels", None, &json!({})).unwrap();
+    assert_eq!((&listed["panels"][0]["status"], &listed["panels"][1]["status"], &listed["all_stopped"]), (&json!("dihentikan"), &json!("siap"), &json!(false)));
+    gate.resume(&a);
+    assert_eq!(call("click", &a), "ok");
+
+    // Stop all: every account, also one added later, and the app commands without a panel.
+    gate.stop_all();
+    let added = fake.data.borrow_mut().add_account(&fake.sites[1], "Baru", "https://baru.example", "").unwrap();
+    fake.ran.borrow_mut().clear();
+    for id in [&a, &b, &added] {
+        for tool in PAGE_TOOLS.iter().chain(&APP_TOOLS) {
+            assert_eq!(call(tool, id), "dihentikan", "{tool}");
+        }
+    }
+    assert!(fake.ran.borrow().is_empty() && fake.managed.borrow().is_empty());
+    gate.resume(&a);
+    assert_eq!(call("click", &a), "dihentikan", "resuming one panel does not lift Stop all");
+    assert_eq!(gate.call(&fake, "satu", "list_panels", None, &json!({})).unwrap()["all_stopped"], true);
+    gate.resume_all();
+    assert_eq!(call("click", &added), "ok");
+
+    // Stop while a command runs: what was read is not handed out.
+    *fake.during.borrow_mut() = Some(Box::new(|f| f.needs_user.set(false)));
+    let gate = std::sync::Arc::new(Gate::default());
+    let (stopper, id) = (gate.clone(), a.clone());
+    *fake.during.borrow_mut() = Some(Box::new(move |_| stopper.stop(&id)));
+    assert_eq!(code(gate.call(&fake, "satu", "snapshot", Some(&a), &json!({}))), "dihentikan");
+    // An app change that already happened is not reported as stopped.
+    gate.resume(&a);
+    let (stopper, id) = (gate.clone(), a.clone());
+    *fake.during.borrow_mut() = Some(Box::new(move |_| stopper.stop(&id)));
+    assert_eq!(code(gate.call(&fake, "satu", "close_panel", Some(&a), &json!({}))), "ok");
+    // The account is removed while a command runs on it.
+    gate.resume(&a);
+    let id = a.clone();
+    *fake.during.borrow_mut() = Some(Box::new(move |f| f.data.borrow_mut().delete_account(&id).unwrap()));
+    assert_eq!(code(gate.call(&fake, "satu", "snapshot", Some(&a), &json!({}))), "dihentikan");
+}
+
+#[test]
+fn a_restored_stop_all_is_in_force_from_the_start() {
+    let (fake, _, [a, ..]) = fake("restore");
+    let gate = Gate::new([], true);
+    assert_eq!(code(gate.call(&fake, "satu", "snapshot", Some(&a), &json!({}))), "dihentikan");
+    assert_eq!(code(gate.call(&fake, "satu", "add_account", None, &args_for(&fake, "add_account"))), "dihentikan");
+}
+
+#[test]
+fn one_command_per_panel_and_per_agent() {
+    let (fake, gate, [a, b]) = fake("busy");
+    let hold = gate.claim(&a, "satu").unwrap();
+    let call = |agent: &str, tool: &str, panel: &str| code(gate.call(&fake, agent, tool, Some(panel), &args_for(&fake, tool)));
+    assert_eq!(call("dua", "snapshot", &a), "sibuk", "panel taken");
+    assert_eq!(call("dua", "delete_account", &a), "sibuk", "cannot be deleted while used");
+    assert_eq!(call("satu", "snapshot", &b), "sibuk", "this agent already works on a panel");
+    assert_eq!(call("satu", "add_account", &b), "sibuk", "also for app commands");
+    assert_eq!(call("dua", "snapshot", &b), "ok");
+    assert_eq!(gate.status(&a).agent.as_deref(), Some("satu"));
+    assert!(gate.reserve(&a).is_none(), "cannot be put to sleep while used");
+    drop(hold);
+    let sleeping = gate.reserve(&a).unwrap();
+    assert_eq!(call("satu", "snapshot", &a), "sibuk");
+    assert_eq!(gate.status(&a).agent, None);
+    drop(sleeping);
+    assert_eq!(call("satu", "snapshot", &a), "ok");
+}
+
+#[test]
+fn every_call_is_logged_without_arguments_and_no_log_means_no_action() {
+    let (fake, gate, [a, ..]) = fake("log");
+    for tool in ["type", "navigate", "upload_file"] {
+        let _ = gate.call(&fake, "satu", tool, Some(&a), &args_for(&fake, tool));
+    }
+    let _ = gate.call(&fake, "RAHASIA nama", "RAHASIA-tool", Some("RAHASIA-panel"), &json!({ "x": "RAHASIA" }));
+    let _ = gate.call(&fake, "satu", "add_account", None, &json!({ "site": "generic", "label": "L", "address": "https://x.example/?t=RAHASIA" }));
+    let log = fake.log.borrow().clone();
+    let lines: Vec<(&str, &str, &str, &str)> = log.iter().map(|e| (e.agent.as_str(), e.account.as_str(), e.tool.as_str(), e.result.as_str())).collect();
+    assert_eq!(
+        lines,
+        [
+            ("satu", "A", "type", "mulai"), ("satu", "A", "type", "ok"),
+            ("satu", "A", "navigate", "mulai"), ("satu", "A", "navigate", "ok"),
+            ("satu", "A", "upload_file", "mulai"), ("satu", "A", "upload_file", "ok"),
+            ("(nama tidak sah)", "", "(tak dikenal)", "tool_tak_dikenal"),
+            ("satu", "", "add_account", "mulai"), ("satu", "", "add_account", "ok"),
+        ]
+    );
+    assert_eq!(log[2].domain, "https://situs-lain.example");
+    let text = serde_json::to_string(&log).unwrap();
+    for secret in ["RAHASIA", "KETIKAN", "ISI-HALAMAN", "a.txt", "lain.html", a.as_str()] {
+        assert!(!text.contains(secret), "log contains {secret}");
+    }
+    fake.ran.borrow_mut().clear();
+    fake.managed.borrow_mut().clear();
+    fake.log_broken.set(true);
+    for tool in ["click", "delete_account", "list_panels"] {
+        assert_eq!(code(gate.call(&fake, "satu", tool, Some(&a), &args_for(&fake, tool))), "log_gagal", "{tool}");
+    }
+    assert!(fake.ran.borrow().is_empty() && fake.managed.borrow().is_empty(), "acted without a log");
+}
+
+#[test]
+fn paths_handed_to_the_engine_have_no_verbatim_prefix_and_may_be_any_folder() {
+    // WebView2 fails a download whose target starts with the \\?\ prefix of a resolved path.
+    let (fake, gate, [a, ..]) = fake("prefix");
+    gate.call(&fake, "satu", "upload_file", Some(&a), &args_for(&fake, "upload_file")).unwrap();
+    gate.call(&fake, "satu", "download", Some(&a), &json!({ "element": "e1", "folder": fake.dir("mana") })).unwrap();
+    gate.call(&fake, "satu", "download", Some(&a), &json!({ "element": "e1" })).unwrap();
+    let ran = fake.ran.borrow();
+    let Action::Upload { file, .. } = &ran[0] else { panic!("not an upload") };
+    assert!(!file.to_string_lossy().starts_with(r"\\?\"), "{}", file.display());
+    assert!(ran[1] == Action::Download { element: "e1".into(), folder: Some(fake.dir("mana").into()) });
+    assert!(ran[2] == Action::Download { element: "e1".into(), folder: None });
+}
+
+#[test]
+fn the_last_repaint_after_any_command_shows_the_panel_free_again() {
+    let (fake, _, [a, ..]) = fake("repaint");
+    let gate = std::sync::Arc::new(Gate::default());
+    *fake.watch.borrow_mut() = Some((gate.clone(), a.clone()));
+    for (tool, needs_user) in [("snapshot", true), ("snapshot", false), ("close_panel", false), ("snapshot", true)] {
+        fake.needs_user.set(needs_user);
+        fake.repaints.borrow_mut().clear();
+        let _ = gate.call(&fake, "satu", tool, Some(&a), &json!({}));
+        assert_eq!(fake.repaints.borrow().last(), Some(&None), "{tool} {needs_user}: {:?}", fake.repaints.borrow());
+    }
+}
+
+#[test]
+fn only_the_local_pipe_reaches_the_gate_and_a_bad_line_is_never_repeated() {
+    let (fake, gate, [a, ..]) = fake("protocol");
+    let line = json!({ "agent": "satu", "tool": "type", "panel": a, "args": { "element": "e1", "text": "RAHASIA-9" } }).to_string();
+    for access_key in [None, Some("kunci-apa-saja".to_string())] {
+        let reply = protocol::serve(&gate, &fake, &Source::Network { access_key }, &line);
+        assert_eq!(reply["denied"], "tanpa_izin");
+    }
+    assert!(fake.ran.borrow().is_empty());
+    assert_eq!(protocol::serve(&gate, &fake, &Source::LocalPipe, &line)["ok"]["text"], "ISI-HALAMAN");
+    let broken = protocol::serve(&gate, &fake, &Source::LocalPipe, &line[..line.len() - 3]);
+    assert_eq!(broken["denied"], "argumen_salah");
+    assert!(!broken.to_string().contains("RAHASIA"));
+}
+
+/// "Local first": a path on a server would send the Windows login hash there, or a file off this PC.
+/// Every address below is this PC itself, so even a failing build contacts no other host.
+#[test]
+fn network_and_device_paths_are_refused_for_upload_and_download() {
+    let (fake, gate, [a, ..]) = fake("network");
+    let on_share = format!(r"\\127.0.0.1\{}$\{}", &fake.dir("")[..1], &fake.dir("mana/saja/a.txt")[3..]);
+    let device = format!(r"\\.\{}", fake.dir("mana"));
+    let verbatim = format!(r"\\?\{}", fake.dir("mana"));
+    let paths = [
+        on_share.as_str(), r"\\127.0.0.1\rj-uji-tidak-ada\x", r"\\localhost@SSL\rj-uji\x", r"\\127.0.0.1@80\DavWWWRoot\x",
+        "//127.0.0.1/rj-uji/x", r"\/127.0.0.1\rj-uji\x", r"/\127.0.0.1\rj-uji\x", r"\\?\UNC\127.0.0.1\rj-uji\x", &device, &verbatim,
+    ];
+    let mut accepted = vec![];
+    for path in paths {
+        for (tool, key) in [("upload_file", "path"), ("download", "folder")] {
+            let mut args = json!({ "element": "e1" });
+            args[key] = json!(path);
+            let got = code(gate.call(&fake, "satu", tool, Some(&a), &args));
+            if got != "argumen_salah" {
+                accepted.push(format!("{tool} {path}: {got}"));
+            }
+        }
+    }
+    assert!(accepted.is_empty(), "{accepted:#?}");
+    assert!(fake.ran.borrow().is_empty());
+    let denial = gate.call(&fake, "satu", "download", Some(&a), &json!({ "element": "e1", "folder": r"\\127.0.0.1\x" })).unwrap_err();
+    assert!(denial.message.contains("jaringan"), "{}", denial.message);
+}
+
+/// A junction is a link the walk must follow: what reaches the engine names the real folder.
+#[test]
+fn links_in_a_path_are_resolved_before_it_reaches_the_engine() {
+    let (fake, gate, [a, ..]) = fake("junction");
+    let (link, real) = (fake.dir("simpang"), fake.dir("mana"));
+    let made = std::process::Command::new("cmd").args(["/c", "mklink", "/J", &link, &real]).output().unwrap();
+    assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
+    gate.call(&fake, "satu", "upload_file", Some(&a), &json!({ "element": "e1", "path": format!(r"{link}\saja\a.txt") })).unwrap();
+    gate.call(&fake, "satu", "download", Some(&a), &json!({ "element": "e1", "folder": format!(r"{link}\saja\baru\lagi") })).unwrap();
+    for action in fake.ran.borrow().iter() {
+        let (Action::Upload { file: path, .. } | Action::Download { folder: Some(path), .. }) = action else { panic!("unexpected action") };
+        let text = path.to_string_lossy().to_lowercase();
+        assert!(text.contains(r"\mana\saja") && !text.contains("simpang"), "{text}");
+    }
+    assert_eq!(fake.ran.borrow().len(), 2);
+    std::fs::remove_dir(&link).unwrap(); // the link only, never its target
+}
+
+/// The user chose to refuse exactly one place: the two Startup folders, whose files Windows runs at login.
+#[test]
+fn the_startup_folders_are_never_a_download_target_however_they_are_spelled() {
+    let (fake, gate, [a, ..]) = fake("startup");
+    let user = fake.dir(r"user\Start Menu\Programs\Startup");
+    std::fs::create_dir_all(format!(r"{user}\sub")).unwrap();
+    // The all-users stand-in does not exist: a folder that is not there yet is protected too.
+    let all = fake.dir(r"semua\Programs\Startup");
+    let programs = fake.dir(r"user\Start Menu\Programs");
+    let download = |folder: Option<&str>| {
+        let mut args = json!({ "element": "e1" });
+        if let Some(folder) = folder {
+            args["folder"] = json!(folder);
+        }
+        gate.call(&fake, "satu", "download", Some(&a), &args)
+    };
+    let link = fake.dir("pintas");
+    let junction = |at: &str, to: &str| {
+        let made = std::process::Command::new("cmd").args(["/c", "mklink", "/J", at, to]).output().unwrap();
+        assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
+    };
+    junction(&link, &programs);
+    let mut bad = vec![
+        user.clone(), all.clone(), format!(r"{user}\sub"), format!(r"{user}\sub\belum\ada"), format!(r"{all}\belum"),
+        user.to_uppercase(), user.to_lowercase(), user.replace('\\', "/"), format!(r"{user}\"), format!(r"{user}\\sub"),
+        format!(r"{programs}\lain\..\Startup"), format!(r"{user}\sub\..\.\sub"),
+        format!("{user}."), format!("{user} "), format!("{user}. . "), format!(r"{programs}.\Startup\sub"),
+        format!("{all}."), format!(r"{all} .\belum. "),
+        format!("{user}::$INDEX_ALLOCATION"), format!("{user}:$I30:$INDEX_ALLOCATION"),
+        format!(r"{link}\Startup"), format!(r"{link}\startup\sub\baru"),
+        format!(r"\\?\{user}"), format!("//?/{user}"),
+    ];
+    // 8.3 names exist only where the drive makes them.
+    use std::os::windows::process::CommandExt;
+    let short = std::process::Command::new("cmd").raw_arg(format!("/c for %I in (\"{user}\") do @echo %~sI")).output().unwrap();
+    let short = String::from_utf8_lossy(&short.stdout).trim().trim_matches('"').to_string();
+    if short.contains('~') && !short.eq_ignore_ascii_case(&user) {
+        println!("nama 8.3 diuji: {short}");
+        bad.push(format!(r"{short}\sub"));
+        bad.push(short);
+    } else {
+        println!("nama 8.3 tidak tersedia di drive ini: {short}");
+    }
+    let mut accepted = vec![];
+    for folder in &bad {
+        match download(Some(folder)) {
+            Err(denial) if denial.reason == Reason::BadArgs => {}
+            other => accepted.push(format!("{folder:?}: {}", code(other))),
+        }
+    }
+    // The app's own folder, redirected there, is no way around it.
+    for redirected in [user.clone(), format!(r"{user}\sub"), format!(r"{link}\Startup"), all.clone(), format!(r"\\?\{user}"), user.to_uppercase()] {
+        *fake.default_dir.borrow_mut() = redirected.clone();
+        match download(None) {
+            Err(denial) if denial.reason == Reason::BadArgs => {}
+            other => accepted.push(format!("bawaan {redirected}: {}", code(other))),
+        }
+    }
+    assert!(accepted.is_empty(), "{accepted:#?}");
+    assert!(fake.ran.borrow().is_empty());
+    let message = download(Some(&user)).unwrap_err().message;
+    assert!(message.contains("Startup"), "{message}");
+    // Nothing else is closed: neighbours, parents and look-alikes stay open, and so does uploading from there.
+    *fake.default_dir.borrow_mut() = fake.dir("unduhan");
+    for fine in [programs.clone(), fake.dir("user"), fake.dir("semua"), format!("{user}2"), format!(r"{programs}\Startup-lain\sub"), fake.dir("mana"), format!(r"{programs}\XLSTART")] {
+        assert_eq!(code(download(Some(&fine))), "ok", "{fine}");
+    }
+    assert_eq!(code(download(None)), "ok");
+    std::fs::write(format!(r"{user}\sub\isi.txt"), "x").unwrap();
+    let upload = json!({ "element": "e1", "path": format!(r"{user}\sub\isi.txt") });
+    assert_eq!(code(gate.call(&fake, "satu", "upload_file", Some(&a), &upload)), "ok", "upload stays open, by the user's choice");
+    // Where Startup is cannot be told: no download at all.
+    *fake.startup.borrow_mut() = None;
+    assert_eq!(code(download(None)), "gagal");
+    assert_eq!(code(download(Some(&fake.dir("mana")))), "gagal");
+    std::fs::remove_dir(&link).unwrap();
+}
+
+#[test]
+fn an_old_data_file_with_agents_and_grants_still_loads() {
+    let old = r#"{"version":1,"accounts":[],"agents":["satu"],"grants":[{"agent":"satu","account":"x","level":"act"}],"stopped":["x"]}"#;
+    let state: State = serde_json::from_str(old).unwrap();
+    assert_eq!((state.stopped.as_slice(), state.all_stopped), (["x".to_string()].as_slice(), false));
+}

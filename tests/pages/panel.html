@@ -1,0 +1,32 @@
+<!doctype html><meta charset="utf-8"><title>panel uji</title>
+<style>html,body{margin:0;height:100%;overflow:hidden;font:16px system-ui;color:#000}body{padding:12px;box-sizing:border-box}
+@keyframes spin{to{transform:rotate(360deg)}}.anim #box{animation:spin 2s linear infinite}#box{width:40px;height:40px;background:#333}
+@media (prefers-reduced-motion: reduce){.anim #box{animation:none}}</style>
+<h3 id="h"></h3><div id="box"></div>
+<input id="in" placeholder="ketik"> <button id="btn" onclick="out.textContent='klik:'+document.getElementById('in').value;clicks++">Kirim</button>
+<p id="out"></p><input id="file" type="file"><p id="fileout"></p>
+<p id="secret"></p><audio id="au" preload="auto"></audio>
+<canvas id="cv" width="320" height="90"></canvas><video id="vid" muted width="160"></video><br>
+<a id="dl" download="blob-uji.txt">unduh blob</a>
+<script>
+const q = new URLSearchParams(location.search);
+document.body.style.background = '#' + (q.get('c') || 'ffffff');
+h.textContent = 'Panel ' + (q.get('n') || '?');
+if (q.get('anim') === '1') document.documentElement.classList.add('anim');
+window.clicks = 0; window.ticks = 0; setInterval(() => ticks++, 100);
+file.onchange = async () => fileout.textContent = file.files[0].name + ':' + await file.files[0].text();
+const g = cv.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0,0,320,90); g.fillStyle = '#000'; g.font = 'bold 36px monospace';
+g.fillText(q.get('img') || '-', 10, 55);
+dl.href = URL.createObjectURL(new Blob(['isi-blob-' + (q.get('code') || '0')], {type:'text/plain'}));
+secret.textContent = q.get('txt') || '';
+{ // 2 s silent WAV so media_info has real media to describe
+  const n = 16000, b = new DataView(new ArrayBuffer(44 + n)); const w = (o, t) => [...t].forEach((c, i) => b.setUint8(o + i, c.charCodeAt(0)));
+  w(0,'RIFF'); b.setUint32(4,36+n,true); w(8,'WAVEfmt '); b.setUint32(16,16,true); b.setUint16(20,1,true); b.setUint16(22,1,true); b.setUint32(24,8000,true); b.setUint32(28,8000,true); b.setUint16(32,1,true); b.setUint16(34,8,true); w(36,'data'); b.setUint32(40,n,true);
+  au.src = URL.createObjectURL(new Blob([b.buffer], {type:'audio/wav'})); }
+// Synthetic weight for scale runs: ?mb=N keeps N MB of touched JS memory plus 3000 DOM nodes alive.
+if (+q.get('mb') > 0) {
+  window.ballast = new Uint8Array(+q.get('mb') * 1048576).map((_, i) => i * 31);
+  const box2 = document.createElement('div'); for (let i = 0; i < 3000; i++) box2.appendChild(document.createElement('span')).textContent = 'item ' + i; document.body.appendChild(box2);
+}
+window.pageReady = true;
+</script>
