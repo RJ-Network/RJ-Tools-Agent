@@ -40,4 +40,6 @@ Beberapa komentar kode menyebut dokumen internal di `docs/` yang tidak dipublika
 
 ## Lisensi
 
-**Belum dipilih.** Selama belum ada berkas lisensi, hak cipta tetap pada pemiliknya dan tidak ada izin untuk memakai, mengubah, atau menyebarkan kode ini, di luar yang diizinkan ketentuan platform tempat kode ini dipajang. Dependensi dari crates.io tetap tunduk pada lisensinya masing-masing.
+Kode buatan proyek ini yang ada di repositori berlisensi **MIT**, © 2026 RJ_Network. Lihat [LICENSE](LICENSE).
+
+**Antarmuka dan tema tidak disertakan di repositori ini dan tidak dilisensikan.** Lisensi MIT tidak mencakup berkas tampilan, tema, font, gambar, atau bahan pihak ketiga apa pun yang tidak ada di sini. Dependensi dari crates.io, termasuk loader WebView2 milik Microsoft yang dibawa `webview2-com-sys`, tetap tunduk pada lisensinya masing-masing. Nama dan merek situs yang disebut di modul milik pemiliknya.
