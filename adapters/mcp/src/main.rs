@@ -51,6 +51,10 @@ fn describe(tool: &str) -> (&'static str, &'static [&'static str]) {
         "wake_panel" => ("Wake a sleeping panel.", &["panel"]),
         "close_panel" => ("Unload a panel to free memory. Sign-ins that last only for the session are lost.", &["panel"]),
         "panel_action" => ("A panel's own button: reload, home (start address), popup (open the blocked popup) or dismiss-popup.", &["panel", "action"]),
+        "add_category" => ("Add a category that groups accounts in the list. list_panels returns the categories and the category id of each panel.", &["name"]),
+        "rename_category" => ("Rename a category.", &["category", "name"]),
+        "delete_category" => ("Delete a category. Its accounts are kept and become uncategorised.", &["category"]),
+        "set_category" => ("Move an account to a category. Without category (or empty) it becomes uncategorised.", &["panel"]),
         _ => ("", &[]),
     }
 }
@@ -61,6 +65,7 @@ fn optional(tool: &str) -> &'static [&'static str] {
         "download" => &["folder"],
         "add_account" => &["address", "domains"],
         "set_view" => &["widths", "maximized"],
+        "set_category" => &["category"],
         _ => &[],
     }
 }

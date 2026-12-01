@@ -32,12 +32,25 @@
 !/app/icons/icon.ico
 !/app/src/agent.rs
 !/app/src/commands.rs
+!/app/src/cookie_import.rs
 !/app/src/e2e.rs
 !/app/src/main.rs
 !/app/src/panels.rs
 !/app/src/pipe.rs
+!/app/src/sync.rs
+!/app/src/sync_apply.js
+!/app/src/sync_capture.js
+!/app/src/sync_shared.js
 !/app/src/webview2.rs
 !/app/ui/grid.js
+!/app/web/index.html
+!/app/web/package.json
+!/app/web/package-lock.json
+!/app/web/vite.config.js
+!/app/web/src/App.jsx
+!/app/web/src/app.css
+!/app/web/src/main.jsx
+!/app/web/src/controller.js
 
 !/modules/registry.rs
 !/modules/features/README.md

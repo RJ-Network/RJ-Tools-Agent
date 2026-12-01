@@ -1,0 +1,285 @@
+/* RJ Tools layout on top of the demo stylesheet (demo/base.css, loaded first). Colours, buttons, tabs, dock,
+   segmented control, pills, fields and the modal come from the demo; this file sizes them around the native
+   panels. Anything that decides where a panel is drawn lives here. */
+
+@font-face { font-family: "Urbanist"; src: url("./urbanist-latin.woff2") format("woff2"); font-weight: 400 700; font-display: swap; }
+
+html, body { height: 100%; overflow: hidden; }
+body { --gap: 12px; }
+#root { height: 100%; }
+[hidden] { display: none !important; }
+ul { list-style: none; margin: 0; padding: 0; }
+
+.shell { display: grid; grid-template: "top top" auto "side main" minmax(0, 1fr) / 244px minmax(0, 1fr); gap: var(--gap); height: 100%; padding: 10px 16px 12px calc(var(--dock-w) + 22px); }
+body.rail-mini .shell { grid-template-columns: 72px minmax(0, 1fr); }
+
+/* ---------- top bar (one row at every window size, to keep the height for the panels) ---------- */
+.shell > .top { grid-area: top; grid-template-columns: 1fr auto 1fr; margin: 0; }
+.shell > .top .tabs { grid-area: auto; justify-self: center; }
+.shell > .top .brand { min-height: 40px; }
+button.tab { border: 0; }
+.tabs__track > button.tab:hover:not([aria-pressed="true"]) { background: var(--card-2); }
+.tabs__track .tab { padding: 8px 18px; }
+
+/* ---------- dock ---------- */
+.shell > .dock { top: 0; bottom: 0; left: 10px; }
+.dock__btn:focus-visible { outline-color: var(--ink); }
+/* the demo lights up a dock button with an open menu; "list expanded" is the normal state, not that */
+.dock #rail[aria-expanded="true"]:not(:hover, :focus-visible) { background: transparent; }
+
+/* ---------- side list ---------- */
+.side { grid-area: side; display: flex; flex-direction: column; min-width: 0; min-height: 0; padding: 14px; overflow: hidden; background: var(--card); border-radius: var(--r-lg); box-shadow: inset 0 0 0 1px var(--line), var(--shadow); }
+.sidetab { display: flex; flex: 1; flex-direction: column; gap: 8px; min-height: 0; }
+.sidetab p { font-size: var(--fs-xs); overflow-wrap: anywhere; }
+.search-wrap { flex: none; }
+#search::placeholder { color: var(--muted); opacity: 1; }
+.side-quick { display: flex; flex: none; gap: 6px; }
+.side-cookie-btn { width: 100%; height: 32px; justify-content: center; gap: 6px; font-size: var(--fs-xs); padding: 0 10px; }
+#accounts, #downloads { display: flex; flex: 1; flex-direction: column; gap: 2px; min-height: 0; overflow: auto; }
+#accounts .group { flex: none; }
+#accounts ul { display: flex; flex-direction: column; gap: 2px; }
+#accounts .section-label { display: flex; justify-content: space-between; gap: 8px; margin: 8px 8px 4px; overflow-wrap: anywhere; }
+#accounts .group:first-child .section-label { margin-top: 2px; }
+#accounts li { flex: none; border-radius: 16px; transition: background-color .15s var(--ease), box-shadow .15s var(--ease); }
+#accounts li.open { background: var(--card-2); box-shadow: inset 0 0 0 1px var(--line); }
+#accounts li.is-selected { background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent); }
+#accounts li.is-selected .sitem:hover { background: transparent; }
+.sitem-row { display: flex; align-items: center; gap: 4px; padding-left: 4px; }
+.sitem { display: flex; flex: 1; align-items: center; gap: 10px; min-width: 0; width: 100%; min-height: 48px; padding: 5px 8px 5px 5px; border-radius: 14px; text-align: left; transition: background-color .2s var(--ease); }
+.sitem:hover { background: var(--card-2); }
+.sitem .meta { flex: 1; }
+.sel-check { width: 18px; height: 18px; border-radius: 5px; flex: none; opacity: .72; transition: opacity .15s var(--ease), background-color .15s var(--ease); }
+.sel-check svg { width: 12px; height: 12px; }
+.sitem-row:hover .sel-check, .top-row:hover .sel-check, .sel-check[aria-checked="true"], .sel-check:focus-visible { opacity: 1; }
+.sync-chip { display: inline-flex; align-items: center; margin-left: 6px; padding: 0 6px; border-radius: 99px; font-size: 10.5px; font-weight: 700; line-height: 1.5; vertical-align: middle; }
+.sync-chip--accent { background: var(--accent-soft); color: var(--accent-text); }
+.sync-chip--good { background: var(--good-soft); color: var(--good); }
+.sync-chip--warn { background: var(--warn-soft); color: var(--warn); }
+.dot { width: 8px; height: 8px; flex: none; border: 1px solid var(--muted); border-radius: 50%; }
+li[data-st="terlihat"] .dot { background: var(--good); border-color: transparent; }
+li[data-st="hidup"] .dot { background: var(--info); border-color: transparent; }
+li[data-st="tidur"] .dot { background: var(--muted); border-color: transparent; }
+#accounts .detail { display: none; padding: 2px 6px 8px; }
+#accounts li.open .detail { display: block; }
+#accounts .detail .muted { margin-bottom: 6px; }
+.actions { display: flex; flex-wrap: wrap; gap: 4px; }
+/* the account's main actions using the theme's .allpages__new / .allpages__btn pattern; 2 columns so every Indonesian label fits in full */
+.actions.quick { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; margin-bottom: 0; }
+.actions.quick .allpages__btn { min-width: 0; overflow: hidden; padding: 6px 6px; text-align: center; line-height: 1.2; transition: background-color .18s var(--ease), color .18s var(--ease); }
+.actions.quick .allpages__btn:last-child:nth-child(odd) { grid-column: 1 / -1; flex-direction: row; min-height: 40px; gap: 8px; }
+.actions.quick .allpages__btn span { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.actions.quick .allpages__btn:hover { background: var(--accent); color: var(--accent-ink); }
+.actions.quick .allpages__btn.btn--primary { background: var(--accent); color: var(--accent-ink); box-shadow: 0 8px 18px -10px var(--accent); }
+.actions.quick .allpages__btn.btn--primary:hover { background: var(--accent-hi); }
+.menu-list { margin-top: 6px; }
+
+/* ---------- categories ---------- */
+.catbar { display: flex; flex: none; align-items: center; gap: 6px; flex-wrap: nowrap; min-width: 0; }
+.catbar .select { flex: 1; min-width: 0; width: 0; overflow: hidden; text-overflow: ellipsis; }
+.catbar > .ibtn { flex: none; }
+#dialog-fields .section-label { margin: 16px 0 8px; }
+.cat-list { max-height: 240px; overflow-y: auto; padding-right: 2px; }
+.cat-row { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+.cat-row:first-of-type { margin-top: 0; }
+.cat-row .input { flex: 1; min-width: 0; }
+.cat-row .cat-remove { cursor: pointer; color: var(--bad); }
+.cat-remove input { position: absolute; opacity: 0; pointer-events: none; }
+.cat-remove:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
+.cat-row .cat-remove:has(:checked) { background: var(--bad); color: var(--card); }
+.cat-row:has(:checked) > .input { text-decoration: line-through; opacity: .6; }
+#downloads li { flex: none; display: flex; flex-direction: column; align-items: flex-start; gap: 3px; padding: 8px 4px; border-bottom: 1px solid var(--line); font-size: var(--fs-xs); overflow-wrap: anywhere; transition: background-color .2s var(--ease); }
+#downloads li:hover { background: var(--card-2); }
+#tab-agents { overflow-y: auto; }
+#tab-agents > * { flex-shrink: 0; }
+#agent-command { display: block; font-size: 11px; overflow-wrap: anywhere; user-select: all; }
+#agent-log { flex: 1 0 150px; height: 150px; overflow: auto; font-size: 11.5px; }
+#agent-log li { padding: 4px; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+body.rail-mini .side { padding: 12px 8px; }
+body.rail-mini :is(#counts, .search-wrap, .side-quick, .catbar, .sel-check, #accounts .section-label, .sitem .meta, .sitem .dot, #accounts .detail, #tab-downloads, #tab-agents) { display: none !important; }
+body.rail-mini .sitem-row { padding-left: 0; }
+body.rail-mini .sitem { justify-content: center; padding: 5px 0; }
+body.rail-mini #tab-accounts { display: flex !important; }
+
+/* ---------- page head ---------- */
+main { grid-area: main; display: flex; flex-direction: column; gap: 8px; min-width: 0; min-height: 0; }
+.shell .head { flex: none; flex-wrap: wrap; gap: 8px 20px; margin: 0; }
+.shell .head__title { font-size: 28px; }
+.shell .head__actions { flex-wrap: wrap; gap: 8px; }
+.shell .head__actions .seg button { padding: 0 12px; }
+/* in the demo sheet a later rule paints the pressed text dark, which is hard to read on the green thumb */
+.shell .seg--accent button[aria-pressed="true"] { color: var(--accent-ink); }
+#overflow { width: 100%; font-size: var(--fs-sm); }
+#overflow:empty { display: none; }
+/* The three figures of the demo need a wide window; below that the toolbar would wrap and shrink the panels. */
+.shell .head__stats { display: none; }
+@media (min-width: 1500px) { .shell .head__stats { display: flex; width: auto; } .shell .head__title { margin-right: 12px; } }
+#pending { flex: none; padding: 6px 12px; border: 1px solid var(--bad); border-radius: 14px; color: var(--bad); font-weight: 600; }
+
+/* ---------- sync & selection bar ---------- */
+.syncbar { display: flex; flex: none; align-items: center; justify-content: space-between; gap: 6px 10px; flex-wrap: wrap; min-height: 40px; padding: 5px 12px; border-radius: 16px; background: var(--card); box-shadow: inset 0 0 0 1px var(--line-2), var(--shadow); }
+.syncbar.is-active { box-shadow: inset 0 0 0 1.5px var(--accent), var(--shadow); }
+.syncbar__info { display: flex; align-items: center; gap: 8px; min-width: 0; flex-wrap: wrap; }
+.syncbar__count { font-size: var(--fs-sm); font-weight: 600; color: var(--ink); white-space: nowrap; }
+.syncbar__actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-left: auto; }
+.syncbar .btn--sm { height: 30px; padding: 0 11px; font-size: var(--fs-xs); gap: 5px; }
+.marquee-box { position: fixed; z-index: 65; pointer-events: none; border: 1.5px solid var(--accent); background: var(--accent-soft); border-radius: 6px; }
+
+/* ---------- grid ---------- */
+#grid { position: relative; display: grid; flex: 1; gap: var(--gap); min-height: 0; }
+#grid > .card { container-type: size; display: flex; flex-direction: column; min-width: 0; min-height: 0; padding: 0; overflow: hidden; }
+#grid > .card:focus-within { box-shadow: inset 0 0 0 1.5px var(--accent), var(--shadow); }
+#grid > .card.is-selected { box-shadow: inset 0 0 0 2px var(--accent), var(--shadow); }
+#grid > .card.drop { box-shadow: inset 0 0 0 2px var(--accent); }
+.card header { display: flex; flex: 0 0 auto; flex-direction: column; gap: 4px; min-width: 0; padding: 9px 11px 6px; }
+.top-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.card .title { display: flex; flex: 1; flex-direction: column; min-width: 0; overflow: hidden; white-space: nowrap; line-height: 1.25; cursor: grab; touch-action: none; user-select: none; }
+.card .title b { overflow: hidden; text-overflow: ellipsis; font-size: 15px; }
+/* There is no address bar, so a long origin is cut at the START: the real domain is at its end. */
+.origin { display: block; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; direction: rtl; text-align: left; color: var(--muted); font-size: 12px; }
+.origin bdi { unicode-bidi: isolate; }
+.card .pill { flex: none; }
+.card .tools { display: flex; flex-wrap: nowrap; gap: 2px; min-width: 0; }
+.card .tools .ibtn { flex: none; }
+.card .tools .ibtn:disabled { opacity: .5; cursor: default; }
+/* Stop is marked only while there is something to stop or to resume. */
+.card .tools .ibtn.is-alert { color: var(--bad); box-shadow: inset 0 0 0 1.5px var(--bad); }
+.card .tools .ibtn[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); }
+/* closing a panel loses its session data: it sits apart from the harmless buttons */
+.card .tools [data-do="close"] { margin-left: auto; }
+.pop { max-height: calc(100vh - 20px); overflow-y: auto; }
+.pop .menu__item { display: flex; }
+.card .sync-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.card .sync-pill { height: 20px; font-size: 11px; padding: 0 8px; }
+.card .sync-resync { height: 22px; padding: 0 9px; font-size: 11px; border-radius: 999px; }
+.card .popup { display: flex; gap: 4px; min-width: 0; white-space: nowrap; }
+.card .popup button:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* The native web panel is drawn exactly over .body. Nothing that must stay visible may go there. */
+.card .body { position: relative; display: grid; flex: 1 1 0; place-content: center; justify-items: center; gap: 8px; min-height: 0; margin: 0 8px 8px; overflow: hidden; border-radius: 8px; text-align: center; background: var(--card-2); }
+.card .body img { position: absolute; inset: 0; width: 100%; height: 100%; }
+.card .body .note { display: grid; justify-items: center; gap: 8px; padding: 14px 18px; border-radius: 18px; background: var(--blk-amber); color: var(--on-amber); }
+.card .body .note p { padding: 0 8px; }
+@container (max-height: 240px) { .card .tile, .card .pill .pill-text { display: none; } .card header { padding: 3px 4px; gap: 2px; } .card .body { margin: 0 4px 4px; } .card .title b { font-size: 13px; } }
+/* A sleeping panel in a very small card keeps only its button, so it is never cut off. */
+@container (max-height: 190px) { .card .body .note { padding: 0; background: transparent; color: inherit; } .card .body .note p { display: none; } }
+@container (max-width: 300px) { .card .tile, .card .pill .pill-text { display: none; } .card header { padding-right: 6px; padding-left: 6px; } .card .tools { gap: 0; } }
+@container (max-width: 218px) { .card .tools .ibtn { width: 28px; height: 28px; } .card .card-sel { width: 16px; height: 16px; } }
+@container (max-width: 195px) { .card header { padding-right: 4px; padding-left: 4px; } .card .tools .ibtn { width: 25px; height: 25px; } .card .tools .ibtn svg { width: 15px; height: 15px; } }
+@container (max-height: 240px) { .card .pill { padding: 0 3px; gap: 0; } }
+@container (max-width: 300px) { .card .pill { padding: 0 3px; gap: 0; } }
+#grid > .empty { grid-column: 1 / -1; place-self: center; }
+.gutter { position: absolute; top: 0; bottom: 0; width: var(--gap); border-radius: 4px; cursor: col-resize; touch-action: none; }
+.gutter:hover, .gutter:focus-visible { background: linear-gradient(90deg, transparent, var(--accent), transparent); }
+
+/* ---------- message bar ---------- */
+.msgbar { display: flex; flex: none; align-items: center; gap: 12px; min-height: 38px; padding: 3px 16px; border-radius: 999px; background: var(--card); box-shadow: inset 0 0 0 1px var(--line), var(--shadow); }
+/* An empty message bar keeps its height (panels must not move) but is not drawn. */
+.msgbar:not(:has(#agent-state:not(:empty), #status:not(:empty), #notice:not(:empty))) { background: transparent; box-shadow: none; }
+#agent-state { flex: none; max-width: 40%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 600; }
+#agent-state:empty, #status:empty { display: none; }
+#status, #notice { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+/* the demo's toast, kept inside the bar: a floating one would be hidden under a native panel */
+#status.toast { display: block; padding: 5px 16px; border-radius: 999px; box-shadow: none; animation: fade-up .3s var(--ease) both; }
+#status.toast:empty { display: none; }
+#notice { flex: 1; color: var(--bad); }
+
+/* ---------- dialog (demo .modal on a native <dialog>) ---------- */
+dialog.modal { width: min(500px, calc(100vw - 40px)); margin: auto; padding: 0; border: 0; color: var(--ink); }
+dialog.modal:not([open]) { display: none; }
+dialog.modal::backdrop { background: #14120e5c; }
+:root[data-theme="gelap"] dialog.modal::backdrop { background: #0009; }
+dialog.modal[open]::backdrop { animation: fade-in .3s ease both; }
+#dialog-form { display: flex; flex-direction: column; min-height: 0; overflow: auto; }
+#dialog-fields .field { margin-top: 10px; }
+#dialog-error { min-height: 18px; margin-top: 6px; color: var(--bad); font-size: var(--fs-sm); }
+.btn--primary.is-danger, .btn--primary.is-danger:hover { background: var(--bad); color: var(--card); box-shadow: none; }
+
+:root[data-theme="terang"] { --danger: #b3301b; }
+:root[data-theme="gelap"] { --danger: #ff8b74; }
+
+/* narrow window: three card columns need the width */
+@media (max-width: 1000px) {
+  :root { --dock-w: 48px; }
+  body { --gap: 8px; }
+  .shell { grid-template-columns: 220px minmax(0, 1fr); padding-right: 8px; padding-left: 62px; }
+  .shell > .dock { left: 6px; padding: 4px; }
+  .shell .dock__btn { width: 38px; height: 38px; }
+  .shell .head__actions { gap: 6px; }
+  .shell .head__actions .btn { padding: 0 14px; }
+  .side { padding: 10px; }
+}
+/* very narrow window (<880px, e.g. 1280px at Windows 150% scale or 820px tablet): keep toolbar compact and non-overlapping */
+@media (max-width: 880px) {
+  .shell .head__actions { gap: 4px; }
+  .shell .head__actions .seg button { padding: 0 9px; font-size: var(--fs-xs); }
+  .shell #slot { max-width: 136px; padding-right: 26px; padding-left: 10px; font-size: var(--fs-xs); }
+  .shell .head__actions .btn { padding: 0 11px; font-size: var(--fs-xs); }
+  .syncbar { min-height: 34px; padding: 4px 10px; gap: 4px 8px; }
+  .syncbar .btn--sm { height: 26px; padding: 0 9px; }
+}
+/* touch / coarse pointer: keep accessible targets without covering buttons or clipping narrow cards / short windows */
+@media (pointer: coarse) {
+  .shell .dock__btn { width: 44px; height: 44px; }
+  .gutter::before { content: ""; position: absolute; inset: 0 -4px; }
+  .card .tools { overflow-x: auto; scrollbar-width: none; }
+  .card .tools::-webkit-scrollbar { display: none; }
+  .sel-check { width: 22px; height: 22px; opacity: 1; }
+  .menu-list .menu__item, .pop .menu__item { min-height: 44px; }
+}
+@media (pointer: coarse) and (max-width: 1000px) {
+  :root { --dock-w: 54px; }
+  .shell { padding-left: 68px; }
+}
+@media (pointer: coarse) and (max-height: 700px) {
+  body { --gap: 8px; }
+  .shell { gap: 8px; padding-top: 6px; padding-bottom: 8px; }
+  .shell .tabs__track .tab { padding: 7px 16px; }
+  .shell .head { gap: 6px 12px; }
+  .shell .head__title { font-size: 22px; }
+  .shell .head__actions { gap: 6px; }
+  .shell .head__actions .btn { padding: 0 14px; }
+  .shell .head__actions .btn, .shell #slot, .shell .head__actions .seg button { min-height: 36px; height: 36px; }
+  .shell #slot { font-size: var(--fs-sm) !important; }
+  .card .tools .ibtn { width: 34px; height: 34px; }
+  .msgbar { min-height: 28px; }
+}
+@media (pointer: coarse) and (max-height: 640px) {
+  .shell .head__actions .btn, .shell #slot, .shell .head__actions .seg button { min-height: 34px; height: 34px; }
+}
+/* keep narrow-card button sizing after coarse/short-window overrides so 6 buttons never overflow */
+@media (pointer: coarse) {
+  @container (max-width: 285px) { .card .tools .ibtn { width: 34px; height: 34px; } }
+  @container (max-width: 218px) { .card .tools .ibtn { width: 28px; height: 28px; } .card .card-sel { width: 16px; height: 16px; } }
+  @container (max-width: 195px) { .card .tools .ibtn { width: 25px; height: 25px; } }
+}
+/* short window: the height goes to the panels */
+@media (max-height: 640px) {
+  .shell { gap: 8px; padding-top: 6px; padding-bottom: 8px; }
+  .shell > .top .brand { min-height: 32px; }
+  .shell .brand__mark { width: 32px; height: 32px; }
+  .shell .tabs__track { padding: 3px; }
+  .shell .tabs__pill { padding: 3px; }
+  .shell .tabs__track .tab { padding: 5px 16px; }
+  .shell .head__title, .shell .head__stats { display: none; }
+  .shell .head__actions { margin-left: 0; }
+  .shell .head__actions .btn, .shell #slot { height: 32px; }
+  .shell .head__actions .seg button { height: 26px; }
+  .syncbar { min-height: 34px; padding: 3px 10px; }
+  .syncbar .btn--sm { height: 26px; padding: 0 9px; }
+  .shell .dock__sep { display: block; }
+  dialog.modal .modal__head { padding-top: 12px; }
+  dialog.modal .modal__head p { font-size: 12px; line-height: 1.35; }
+  dialog.modal .modal__body { padding-top: 4px; padding-bottom: 6px; }
+  dialog.modal #dialog-fields .field { gap: 2px; margin-top: 5px; }
+  dialog.modal .input, dialog.modal .select { height: 32px; }
+  dialog.modal .modal__foot { padding-top: 4px; padding-bottom: 10px; }
+}
+
+/* masuk sekali saja. Pada kartu hanya kepala yang bergeser, agar area panel native tidak berubah. */
+#grid > .card.enter { animation: fade-in .55s var(--ease) both; animation-delay: var(--delay, 0ms); }
+.card.enter header { animation: fade-up .55s var(--ease) both; animation-delay: var(--delay, 0ms); }
+@keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes fade-up { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after, dialog.modal::backdrop { animation: none !important; transition: none !important; }
+}

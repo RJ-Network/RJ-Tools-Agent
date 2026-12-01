@@ -12,7 +12,7 @@ use rj_core::policy::same_file;
 use tauri::{Url, Webview};
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
-    CallDevToolsProtocolMethodCompletedHandler, CapturePreviewCompletedHandler, DownloadStartingEventHandler, LaunchingExternalUriSchemeEventHandler, NavigationStartingEventHandler,
+    CallDevToolsProtocolMethodCompletedHandler, CapturePreviewCompletedHandler, DevToolsProtocolEventReceivedEventHandler, DownloadStartingEventHandler, LaunchingExternalUriSchemeEventHandler, NavigationStartingEventHandler,
     PermissionRequestedEventHandler, SaveFileSecurityCheckStartingEventHandler, ScreenCaptureStartingEventHandler, StateChangedEventHandler,
     TrySuspendCompletedHandler,
 };
@@ -397,6 +397,28 @@ pub fn devtools(w: &Webview, method: &'static str, params: serde_json::Value) ->
     })
     .map_err(text)?;
     serde_json::from_str(&rx.recv_timeout(Duration::from_secs(20)).map_err(|_| format!("{method}: waktu habis"))??).map_err(text)
+}
+
+/// Forward one DevTools protocol event of this webview, in process. Lasts as long as the webview. `f` runs on
+/// the UI thread: it must not call into a webview.
+pub fn on_devtools_event(w: &Webview, event: &'static str, f: impl Fn(serde_json::Value) + Send + 'static) -> R<()> {
+    on_ui(w, move |p| unsafe {
+        let receiver = p.controller().CoreWebView2()?.GetDevToolsProtocolEventReceiver(&HSTRING::from(event))?;
+        let mut token = 0i64;
+        receiver.add_DevToolsProtocolEventReceived(
+            &DevToolsProtocolEventReceivedEventHandler::create(Box::new(move |_, args| {
+                if let Some(args) = args {
+                    let mut raw = PWSTR::null();
+                    args.ParameterObjectAsJson(&mut raw)?;
+                    if let Ok(value) = serde_json::from_str(&webview2_com::take_pwstr(raw)) {
+                        f(value);
+                    }
+                }
+                Ok(())
+            })),
+            &mut token,
+        )
+    })
 }
 
 /// Sleep a hidden panel. `Ok(false)` means the engine refused.

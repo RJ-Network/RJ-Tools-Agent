@@ -17,9 +17,10 @@ use std::sync::{Mutex, MutexGuard};
 use url::Url;
 
 /// Every tool that exists. There is none for cookies, storage, raw engine commands or free script.
-pub const TOOLS: [&str; 19] = [
+pub const TOOLS: [&str; 23] = [
     "list_panels", "snapshot", "screenshot", "wait_for", "media_info", "click", "type", "press", "navigate", "upload_file", "download",
     "add_account", "delete_account", "logout_account", "set_view", "sleep_panel", "wake_panel", "close_panel", "panel_action",
+    "add_category", "rename_category", "delete_category", "set_category",
 ];
 
 /// Keys without modifiers only: no clipboard, save, print or window shortcuts.
@@ -134,11 +135,19 @@ pub enum Manage {
     Wake,
     Close,
     PanelAction { action: &'static str },
+    AddCategory { name: String },
+    RenameCategory { category: String, name: String },
+    DeleteCategory { category: String },
+    /// `None`: take the account out of its category.
+    SetCategory { category: Option<String> },
 }
 
 impl Manage {
     fn needs_panel(&self) -> bool {
-        !matches!(self, Manage::AddAccount { .. } | Manage::SetView { .. })
+        !matches!(
+            self,
+            Manage::AddAccount { .. } | Manage::SetView { .. } | Manage::AddCategory { .. } | Manage::RenameCategory { .. } | Manage::DeleteCategory { .. }
+        )
     }
 }
 
@@ -302,6 +311,10 @@ fn parse_manage(tool: &str, args: &Value) -> Result<Option<Manage>, Reason> {
             address: optional(args, "address", 4000)?,
             domains: optional(args, "domains", 4000)?,
         },
+        "add_category" => Manage::AddCategory { name: string(args, "name", 40)?.to_string() },
+        "rename_category" => Manage::RenameCategory { category: string(args, "category", 64)?.to_string(), name: string(args, "name", 40)?.to_string() },
+        "delete_category" => Manage::DeleteCategory { category: string(args, "category", 64)?.to_string() },
+        "set_category" => Manage::SetCategory { category: Some(optional(args, "category", 64)?).filter(|id| !id.is_empty()) },
         "delete_account" => Manage::DeleteAccount,
         "logout_account" => Manage::LogoutAccount,
         "set_view" => {
@@ -602,11 +615,11 @@ impl Gate {
                 } else {
                     "siap"
                 };
-                json!({ "panel": account.id, "label": account.label, "site": account.site, "status": state })
+                json!({ "panel": account.id, "label": account.label, "site": account.site, "status": state, "category": account.category })
             })
             .collect();
         let sites: Vec<Value> = host.sites().iter().map(|s| json!({ "site": s.id, "name": s.name, "needs_address": s.start_url.is_none() })).collect();
-        json!({ "panels": panels, "view": data.view, "sites": sites, "download_folder": host.download_dir(), "all_stopped": self.all_stopped() })
+        json!({ "panels": panels, "categories": data.categories, "view": data.view, "sites": sites, "download_folder": host.download_dir(), "all_stopped": self.all_stopped() })
     }
 }
 

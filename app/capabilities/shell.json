@@ -7,6 +7,12 @@
   "permissions": [
     "allow-get-state",
     "allow-add-account",
+    "allow-preview-cookies",
+    "allow-discard-cookie-preview",
+    "allow-import-cookies",
+    "allow-import-cookies-to-account",
+    "allow-set-sync-control",
+    "allow-resync-account",
     "allow-rename-account",
     "allow-logout-account",
     "allow-delete-account",
@@ -23,6 +29,11 @@
     "allow-dismiss-notice",
     "allow-stop-agents",
     "allow-resume-agents",
-    "allow-get-agent-log"
+    "allow-get-agent-log",
+    "allow-add-category",
+    "allow-rename-category",
+    "allow-delete-category",
+    "allow-set-account-category",
+    "allow-save-categories"
   ]
 }

@@ -123,6 +123,10 @@ fn manage(app: &AppHandle, shared: &Shared, id: &str, command: &Manage) -> Resul
         Manage::Wake => panels::wake(app, id).map(|_| done)?,
         Manage::Close => panels::close(app, id).map(|_| done)?,
         Manage::PanelAction { action } => panels::action(app, id, action).map(|_| done)?,
+        Manage::AddCategory { name } => json!({ "category": lock(&shared.store).change(|s| s.add_category(name))? }),
+        Manage::RenameCategory { category, name } => lock(&shared.store).change(|s| s.rename_category(category, name)).map(|_| done)?,
+        Manage::DeleteCategory { category } => lock(&shared.store).change(|s| s.delete_category(category)).map(|_| done)?,
+        Manage::SetCategory { category } => lock(&shared.store).change(|s| s.set_account_category(id, category.as_deref())).map(|_| done)?,
     })
 }
 

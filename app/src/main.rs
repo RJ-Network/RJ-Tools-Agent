@@ -3,10 +3,12 @@
 
 mod agent;
 mod commands;
+mod cookie_import;
 #[cfg(feature = "e2e")]
 mod e2e;
 mod panels;
 mod pipe;
+mod sync;
 mod webview2;
 
 #[path = "../../modules/registry.rs"]
@@ -67,7 +69,10 @@ fn main() {
 
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
-            commands::get_state, commands::add_account, commands::rename_account, commands::logout_account, commands::delete_account,
+            commands::get_state, commands::add_account, commands::preview_cookies, commands::discard_cookie_preview, commands::import_cookies,
+            commands::import_cookies_to_account, commands::set_sync_control, commands::resync_account,
+            commands::rename_account, commands::logout_account, commands::delete_account,
+            commands::add_category, commands::rename_category, commands::delete_category, commands::set_account_category, commands::save_categories,
             commands::set_view, commands::save_slot, commands::load_slot, commands::place_panels, commands::sleep_panel,
             commands::wake_panel, commands::close_panel, commands::panel_action, commands::snapshot_panels, commands::reveal_download,
             commands::dismiss_notice, commands::stop_agents,
@@ -100,6 +105,7 @@ fn main() {
                 engine_dir: engine_dir.clone(),
                 download_dir,
             });
+            sync::start(app.handle());
             let handle = app.handle().clone();
             // Own thread: creating a child webview from an event handler deadlocks on Windows.
             std::thread::spawn(move || {

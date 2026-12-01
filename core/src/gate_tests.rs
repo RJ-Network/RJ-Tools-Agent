@@ -124,7 +124,44 @@ fn code(result: Result<Value, Denial>) -> &'static str {
 }
 
 const PAGE_TOOLS: [&str; 10] = ["snapshot", "screenshot", "wait_for", "media_info", "click", "type", "press", "navigate", "upload_file", "download"];
-const APP_TOOLS: [&str; 8] = ["add_account", "delete_account", "logout_account", "set_view", "sleep_panel", "wake_panel", "close_panel", "panel_action"];
+const APP_TOOLS: [&str; 12] = [
+    "add_account", "delete_account", "logout_account", "set_view", "sleep_panel", "wake_panel", "close_panel", "panel_action",
+    "add_category", "rename_category", "delete_category", "set_category",
+];
+
+#[test]
+fn category_commands_are_validated_and_listed() {
+    let (fake, gate, [a, b]) = fake("categories");
+    let id = fake.data.borrow_mut().add_category("Kerja").unwrap();
+    fake.data.borrow_mut().set_account_category(&a, Some(&id)).unwrap();
+    let call = |tool: &str, panel: Option<&str>, args: Value| code(gate.call(&fake, "satu", tool, panel, &args));
+    assert_eq!(call("add_category", None, json!({ "name": "Baru" })), "ok");
+    assert_eq!(call("rename_category", None, json!({ "category": id, "name": "Lain" })), "ok");
+    assert_eq!(call("set_category", Some(&b), json!({ "category": id })), "ok");
+    assert_eq!(call("set_category", Some(&b), json!({})), "ok", "no category: take it out");
+    assert_eq!(call("delete_category", None, json!({ "category": id })), "ok");
+    assert_eq!(call("set_category", None, json!({ "category": id })), "panel_tak_dikenal");
+    for (tool, args) in [
+        ("add_category", json!({})), ("add_category", json!({ "name": "x".repeat(41) })), ("rename_category", json!({ "name": "x" })),
+        ("delete_category", json!({})), ("set_category", json!({ "category": 7 })),
+    ] {
+        assert_eq!(call(tool, Some(&a), args.clone()), "argumen_salah", "{tool} {args}");
+    }
+    let commands: Vec<Manage> = fake.managed.borrow().iter().map(|(_, c)| c.clone()).collect();
+    assert_eq!(commands, [
+        Manage::AddCategory { name: "Baru".into() },
+        Manage::RenameCategory { category: id.clone(), name: "Lain".into() },
+        Manage::SetCategory { category: Some(id.clone()) },
+        Manage::SetCategory { category: None },
+        Manage::DeleteCategory { category: id.clone() },
+    ]);
+    // A stopped account cannot be moved.
+    gate.stop(&b);
+    assert_eq!(call("set_category", Some(&b), json!({})), "dihentikan");
+    let listed = gate.call(&fake, "satu", "list_panels", None, &json!({})).unwrap();
+    assert_eq!(listed["categories"], json!([{ "id": id, "name": "Kerja" }]));
+    assert_eq!((&listed["panels"][0]["category"], &listed["panels"][1]["category"]), (&json!(id), &Value::Null));
+}
 
 fn args_for(fake: &Fake, tool: &str) -> Value {
     match tool {
@@ -136,6 +173,9 @@ fn args_for(fake: &Fake, tool: &str) -> Value {
         "upload_file" => json!({ "element": "e1", "path": fake.dir("mana/saja/a.txt") }),
         "add_account" => json!({ "site": "generic", "label": "Baru", "address": "https://baru.example/" }),
         "set_view" => json!({ "preset": "1", "panels": [] }),
+        "add_category" => json!({ "name": "Baru" }),
+        "rename_category" => json!({ "category": "c1", "name": "Lain" }),
+        "delete_category" => json!({ "category": "c1" }),
         "panel_action" => json!({ "action": "reload" }),
         _ => json!({}),
     }

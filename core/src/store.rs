@@ -12,6 +12,7 @@ pub const PRESETS: [(&str, usize); 4] = [("1", 1), ("2", 2), ("2x2", 2), ("3", 3
 pub const MAX_IN_GRID: usize = 9;
 pub const SLOTS: usize = 3;
 const MAX_DOWNLOADS: usize = 200;
+/// A file with another version is set aside, so new fields get `serde(default)` and this stays 1.
 const VERSION: u32 = 1;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -24,6 +25,15 @@ pub struct Account {
     pub site: String,
     pub start_url: String,
     pub domains: Vec<String>,
+    /// A `Category` id, only for grouping the list.
+    #[serde(default)]
+    pub category: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Category {
+    pub id: String,
+    pub name: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -56,6 +66,7 @@ pub struct Download {
 pub struct State {
     pub version: u32,
     pub accounts: Vec<Account>,
+    pub categories: Vec<Category>,
     pub view: View,
     pub slots: [Option<View>; SLOTS],
     pub downloads: Vec<Download>,
@@ -93,7 +104,79 @@ fn clean_label(label: &str) -> Result<String, String> {
     Ok(label.to_string())
 }
 
+fn missing_category() -> String {
+    "Kategori tidak ditemukan.".to_string()
+}
+
 impl State {
+    /// The cleaned name, refused when another category (not `except`) already has it in any letter case.
+    fn category_name(&self, name: &str, except: Option<&str>) -> Result<String, String> {
+        let name = name.trim();
+        if name.is_empty() || name.chars().count() > 40 || name.chars().any(char::is_control) {
+            return Err("Nama kategori wajib diisi, paling panjang 40 karakter.".into());
+        }
+        if self.categories.iter().any(|c| Some(c.id.as_str()) != except && c.name.to_lowercase() == name.to_lowercase()) {
+            return Err("Kategori dengan nama itu sudah ada.".into());
+        }
+        Ok(name.to_string())
+    }
+
+    pub fn add_category(&mut self, name: &str) -> Result<String, String> {
+        let name = self.category_name(name, None)?;
+        let id = new_id()?;
+        self.categories.push(Category { id: id.clone(), name });
+        Ok(id)
+    }
+
+    pub fn rename_category(&mut self, id: &str, name: &str) -> Result<(), String> {
+        let name = self.category_name(name, Some(id))?;
+        self.categories.iter_mut().find(|c| c.id == id).ok_or_else(missing_category)?.name = name;
+        Ok(())
+    }
+
+    /// Its accounts stay and become uncategorised.
+    pub fn delete_category(&mut self, id: &str) -> Result<(), String> {
+        let at = self.categories.iter().position(|c| c.id == id).ok_or_else(missing_category)?;
+        self.categories.remove(at);
+        for account in self.accounts.iter_mut().filter(|a| a.category.as_deref() == Some(id)) {
+            account.category = None;
+        }
+        Ok(())
+    }
+
+    /// Everything the manage dialog saves. Names are checked as they will be afterwards, so two can be
+    /// swapped. Run it inside `Store::change`: an error then leaves nothing changed. A category that is
+    /// already gone is skipped.
+    pub fn save_categories(&mut self, remove: &[String], rename: &[Category], add: Option<&str>) -> Result<(), String> {
+        for id in remove {
+            if self.categories.iter().any(|c| &c.id == id) {
+                self.delete_category(id)?;
+            }
+        }
+        for wanted in rename {
+            if let Some(category) = self.categories.iter_mut().find(|c| c.id == wanted.id) {
+                category.name = wanted.name.clone();
+            }
+        }
+        for wanted in rename {
+            if let Some(name) = self.categories.iter().find(|c| c.id == wanted.id).map(|c| c.name.clone()) {
+                self.rename_category(&wanted.id, &name)?;
+            }
+        }
+        if let Some(name) = add {
+            self.add_category(name)?;
+        }
+        Ok(())
+    }
+
+    pub fn set_account_category(&mut self, account: &str, category: Option<&str>) -> Result<(), String> {
+        if category.is_some_and(|id| !self.categories.iter().any(|c| c.id == id)) {
+            return Err(missing_category());
+        }
+        self.account_mut(account)?.category = category.map(str::to_string);
+        Ok(())
+    }
+
     pub fn account(&self, id: &str) -> Result<&Account, String> {
         self.accounts.iter().find(|a| a.id == id).ok_or_else(|| "Akun tidak ditemukan.".to_string())
     }
@@ -114,8 +197,37 @@ impl State {
             }
         };
         let id = new_id()?;
-        self.accounts.push(Account { id: id.clone(), profile: new_id()?, label, site: site.id.clone(), start_url: start.into(), domains });
+        self.accounts.push(Account { id: id.clone(), profile: new_id()?, label, site: site.id.clone(), start_url: start.into(), domains, category: None });
         Ok(id)
+    }
+
+    /// Add an account with an id already held by the agent gate, so no command can race its setup.
+    pub fn add_account_with_id(&mut self, id: &str, site: &Site, label: &str, address: &str, domains: &str) -> Result<(), String> {
+        if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) || self.accounts.iter().any(|a| a.id == id) {
+            return Err("ID akun tidak valid.".into());
+        }
+        let label = clean_label(label)?;
+        let (start, domains) = match &site.start_url {
+            Some(fixed) => (parse_start_url(fixed)?, site.allowed_domains.clone()),
+            None => {
+                let start = parse_start_url(address)?;
+                let domains = parse_domains(domains, &start)?;
+                (start, domains)
+            }
+        };
+        self.accounts.push(Account { id: id.into(), profile: new_id()?, label, site: site.id.clone(), start_url: start.into(), domains, category: None });
+        Ok(())
+    }
+
+    /// Add domains an account's list does not cover yet (itself or a parent domain).
+    pub fn add_domains(&mut self, id: &str, more: &[String]) -> Result<(), String> {
+        let account = self.account_mut(id)?;
+        for domain in more {
+            if !account.domains.iter().any(|d| domain == d || domain.ends_with(&format!(".{d}"))) {
+                account.domains.push(domain.clone());
+            }
+        }
+        Ok(())
     }
 
     pub fn rename_account(&mut self, id: &str, label: &str) -> Result<(), String> {
@@ -222,6 +334,12 @@ impl Store {
         };
         state.version = VERSION;
         state.view = state.clean_view(&state.view);
+        let categories = &state.categories;
+        for account in &mut state.accounts {
+            if account.category.as_ref().is_some_and(|id| !categories.iter().any(|c| &c.id == id)) {
+                account.category = None;
+            }
+        }
         for d in state.downloads.iter_mut().filter(|d| d.status == "running") {
             d.status = "failed".into(); // the app closed while it was in progress
         }
@@ -275,12 +393,110 @@ mod tests {
         let a = s.add_account(&site(), " A ", "https://example.com/x?token=SECRET", "").unwrap();
         let b = s.add_account(&site(), "B", "example.com", "").unwrap();
         assert_ne!(s.account(&a).unwrap().profile, s.account(&b).unwrap().profile);
+        let imported = new_id().unwrap();
+        s.add_account_with_id(&imported, &site(), "Impor", "example.com", "").unwrap();
+        assert_ne!(s.account(&imported).unwrap().profile, s.account(&a).unwrap().profile);
         assert_eq!(s.account(&a).unwrap().label, "A");
         assert!(!serde_json::to_string(&s).unwrap().contains("SECRET"));
         assert!(s.add_account(&site(), "  ", "example.com", "").is_err());
         assert!(s.rename_account(&a, &"x".repeat(61)).is_err());
         s.rename_account(&a, "Baru").unwrap();
         assert_eq!(s.account(&a).unwrap().label, "Baru");
+    }
+
+    #[test]
+    fn added_domains_skip_what_is_already_covered() {
+        let mut s = State::default();
+        let a = s.add_account(&site(), "A", "example.com", "").unwrap();
+        let before = s.account(&a).unwrap().domains.len();
+        s.add_domains(&a, &["example.com".into(), "sub.example.com".into(), "badexample.com".into()]).unwrap();
+        assert_eq!(s.account(&a).unwrap().domains.len(), before + 1);
+        assert!(s.account(&a).unwrap().domains.contains(&"badexample.com".to_string()));
+        assert!(s.add_domains("tidak-ada", &[]).is_err());
+    }
+
+    #[test]
+    fn a_state_file_from_before_categories_still_loads() {
+        let dir = temp("old-file");
+        let path = dir.join("state.json");
+        let old = r#"{"version":1,"accounts":[{"id":"a","profile":"00000000000000000000000000000000","label":"Lama","site":"generic","startUrl":"https://a.com/","domains":["a.com"]}],
+            "view":{"preset":"2","panels":["a"],"widths":[1,1],"maximized":null},"slots":[null,null,null],"downloads":[],"trash":[],"stopped":[],"allStopped":true}"#;
+        std::fs::write(&path, old).unwrap();
+        let (store, warning) = Store::open(&path).unwrap();
+        assert_eq!(warning, None, "the old file must not be set aside");
+        assert_eq!(store.state.accounts[0].label, "Lama");
+        assert_eq!(store.state.accounts[0].category, None);
+        assert!(store.state.categories.is_empty());
+        assert!(store.state.all_stopped);
+    }
+
+    #[test]
+    fn categories_group_accounts_and_never_delete_them() {
+        let mut s = State::default();
+        let a = s.add_account(&site(), "A", "a.com", "").unwrap();
+        let b = s.add_account(&site(), "B", "b.com", "").unwrap();
+        let work = s.add_category(" Kerja ").unwrap();
+        let home = s.add_category("Pribadi").unwrap();
+        assert_eq!(s.categories[0].name, "Kerja");
+        assert!(s.add_category("  ").is_err());
+        assert!(s.add_category(&"x".repeat(41)).is_err());
+        assert!(s.add_category("a\nb").is_err());
+        assert!(s.add_category("kerja").is_err(), "the same name twice cannot be told apart");
+        assert!(s.rename_category(&home, "KERJA").is_err());
+        s.rename_category(&home, "pribadi").unwrap(); // only its own letter case
+        assert!(s.rename_category("tidak-ada", "Z").is_err());
+        s.set_account_category(&a, Some(&work)).unwrap();
+        s.set_account_category(&b, Some(&home)).unwrap();
+        assert!(s.set_account_category(&a, Some("tidak-ada")).is_err());
+        assert!(s.set_account_category("tidak-ada", Some(&work)).is_err());
+        assert_eq!(s.account(&a).unwrap().category.as_deref(), Some(work.as_str()));
+        s.set_account_category(&b, None).unwrap();
+        assert_eq!(s.account(&b).unwrap().category, None);
+        s.delete_category(&work).unwrap();
+        assert!(s.delete_category(&work).is_err());
+        assert_eq!(s.accounts.len(), 2, "deleting a category keeps its accounts");
+        assert_eq!(s.account(&a).unwrap().category, None);
+        assert_eq!(s.categories.len(), 1);
+    }
+
+    #[test]
+    fn saving_categories_is_all_or_nothing() {
+        let dir = temp("save-categories");
+        let mut store = Store::open(&dir.join("state.json")).unwrap().0;
+        let a = store.change(|s| s.add_account(&site(), "A", "a.com", "")).unwrap();
+        let one = store.change(|s| s.add_category("Satu")).unwrap();
+        let two = store.change(|s| s.add_category("Dua")).unwrap();
+        store.change(|s| s.set_account_category(&a, Some(&one))).unwrap();
+        let before = store.state.clone();
+        let name = |id: &str, name: &str| Category { id: id.into(), name: name.into() };
+        let gone = [one.clone()];
+        for (rename, add) in [(vec![name(&two, "  ")], None), (vec![], Some("dua")), (vec![name(&two, "Tiga")], Some("tiga"))] {
+            assert!(store.change(|s| s.save_categories(&gone, &rename, add)).is_err(), "{rename:?} {add:?}");
+            assert_eq!(store.state, before, "nothing may change, also not the deletion");
+        }
+        let three = store.change(|s| s.add_category("Tiga")).unwrap();
+        store.change(|s| s.save_categories(&[], &[name(&two, " Tiga "), name(&three, "Dua")], None)).unwrap();
+        assert_eq!(store.state.categories.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["Satu", "Tiga", "Dua"]);
+        store.change(|s| s.save_categories(&["sudah-hilang".into(), one.clone()], &[name("sudah-hilang", "X")], Some("Satu"))).unwrap();
+        assert_eq!(store.state.account(&a).unwrap().category, None);
+        assert_eq!(store.state.categories.len(), 3);
+    }
+
+    #[test]
+    fn opening_drops_a_category_that_no_longer_exists() {
+        let dir = temp("orphan-category");
+        let path = dir.join("state.json");
+        let mut state = State { version: VERSION, ..Default::default() };
+        let a = state.add_account(&site(), "A", "a.com", "").unwrap();
+        let kept = state.add_category("Ada").unwrap();
+        let b = state.add_account(&site(), "B", "b.com", "").unwrap();
+        state.set_account_category(&b, Some(&kept)).unwrap();
+        state.accounts[0].category = Some("hilang".into());
+        write_atomic(&path, &state).unwrap();
+        let (store, warning) = Store::open(&path).unwrap();
+        assert_eq!(warning, None);
+        assert_eq!(store.state.account(&a).unwrap().category, None);
+        assert_eq!(store.state.account(&b).unwrap().category, Some(kept));
     }
 
     #[test]

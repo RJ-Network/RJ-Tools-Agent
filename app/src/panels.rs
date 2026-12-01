@@ -3,6 +3,7 @@
 //! Locking: engine callbacks run on the UI thread and take `store` or `live` briefly. So neither lock may
 //! be held while calling into a webview. `ops` serialises lifecycle commands and is never taken by callbacks.
 
+use crate::sync;
 use crate::webview2::{self, Accepted};
 use rj_core::agentlog::Log;
 use rj_core::gate::Gate;
@@ -250,6 +251,15 @@ fn download_end(app: &AppHandle, name: &str, id: u64, ok: bool, why: Option<&str
 
 /// Create the account's panel if it is not live yet. The site loads only after the engine rules are in place.
 pub fn ensure_live(app: &AppHandle, account: &str) -> Result<Webview, String> {
+    ensure_live_inner(app, account, true)
+}
+
+/// Create and harden a fresh-profile panel while it stays at about:blank for cookie setup.
+pub fn ensure_live_blank(app: &AppHandle, account: &str) -> Result<Webview, String> {
+    ensure_live_inner(app, account, false)
+}
+
+fn ensure_live_inner(app: &AppHandle, account: &str, navigate_start: bool) -> Result<Webview, String> {
     let shared = app.state::<Shared>();
     if let Some(existing) = webview(app, account) {
         // Never hand out a view without its rules, and never create a second one over it.
@@ -291,7 +301,7 @@ pub fn ensure_live(app: &AppHandle, account: &str) -> Result<Webview, String> {
                 .map_err(|e| e.to_string())
                 .and_then(|_| webview2::harden(&view, true))
                 .and_then(|_| downloads())
-                .and_then(|_| view.navigate(start).map_err(|e| e.to_string()));
+                .and_then(|_| if navigate_start { view.navigate(start).map_err(|e| e.to_string()) } else { Ok(()) });
             match ready {
                 Ok(()) => Ok(view),
                 Err(err) => {
@@ -314,6 +324,7 @@ pub fn ensure_live(app: &AppHandle, account: &str) -> Result<Webview, String> {
 /// Destroy the account's webview. Its profile stays on disk.
 pub fn close(app: &AppHandle, account: &str) -> Result<(), String> {
     app.state::<Shared>().gate.forget_page(account);
+    sync::panel_closed(app, account);
     let Some(view) = webview(app, account) else {
         lock(&app.state::<Shared>().live).panels.remove(account);
         return Ok(());
@@ -391,6 +402,7 @@ pub fn action(app: &AppHandle, account: &str, action: &str) -> Result<(), String
 /// Returns false when old session data is still on disk: it stays queued, the shell shows a lasting
 /// warning, and nobody may claim the data is gone.
 pub fn logout(app: &AppHandle, account: &str) -> Result<bool, String> {
+    sync::account_removed(app, account);
     close(app, account)?;
     lock(&app.state::<Shared>().store).change(|s| s.reset_profile(account))?;
     Ok(empty_trash(app).is_ok())
@@ -398,10 +410,24 @@ pub fn logout(app: &AppHandle, account: &str) -> Result<bool, String> {
 
 /// Same return value as `logout`.
 pub fn delete(app: &AppHandle, account: &str) -> Result<bool, String> {
+    delete_settling(app, account, SETTLE)
+}
+
+/// `delete` for a panel made moments ago: its engine profile is still starting up and rewrites the
+/// folder about 1.4 s after the deletion.
+pub fn delete_fresh(app: &AppHandle, account: &str) -> Result<bool, String> {
+    delete_settling(app, account, FRESH_SETTLE)
+}
+
+fn delete_settling(app: &AppHandle, account: &str, settle: Duration) -> Result<bool, String> {
+    sync::account_removed(app, account);
     close(app, account)?;
     lock(&app.state::<Shared>().store).change(|s| s.delete_account(account))?;
-    Ok(empty_trash(app).is_ok())
+    Ok(empty_trash_settling(app, settle).is_ok())
 }
+
+const SETTLE: Duration = Duration::from_millis(500);
+const FRESH_SETTLE: Duration = Duration::from_secs(3);
 
 /// True while the profile folder, or the copy Tauri renamed for deletion, still exists.
 /// An unreadable engine folder counts as "still there": never claim a deletion that cannot be checked.
@@ -419,6 +445,10 @@ fn profile_remains(engine_dir: &std::path::Path, profile: &str) -> bool {
 
 /// Delete profiles queued by logout and delete. What cannot be removed now stays queued for the next start.
 pub fn empty_trash(app: &AppHandle) -> Result<(), String> {
+    empty_trash_settling(app, SETTLE)
+}
+
+fn empty_trash_settling(app: &AppHandle, settle: Duration) -> Result<(), String> {
     let shared = app.state::<Shared>();
     let queued = lock(&shared.store).state.trash.clone();
     let mut failure = None;
@@ -437,6 +467,15 @@ pub fn empty_trash(app: &AppHandle) -> Result<(), String> {
             // the disk is the only proof. Keeping the id queued makes the next call retry the renamed folder.
             if result.is_ok() && profile_remains(&shared.engine_dir, &profile) {
                 result = Err("sebagian file masih ada di disk".into());
+            }
+            // A profile closed just before still shuts down in the engine's browser process, which writes
+            // new files (DIPS, LevelDB folders) under the old path about 80 ms after the deletion.
+            // shortcut: a fixed settle window, not a signal from the engine; raise it if leftovers appear later.
+            if result.is_ok() {
+                std::thread::sleep(settle);
+                if profile_remains(&shared.engine_dir, &profile) {
+                    result = Err("mesin menulis ulang file profil setelah dihapus".into());
+                }
             }
             if result.is_ok() {
                 break;

@@ -79,6 +79,7 @@ pub fn serve(app: AppHandle) {
                 let method = match request["method"].as_str() {
                     Some("Input.dispatchKeyEvent") => "Input.dispatchKeyEvent",
                     Some("Input.insertText") => "Input.insertText",
+                    Some("Input.dispatchMouseEvent") => "Input.dispatchMouseEvent",
                     Some("Emulation.setEmulatedMedia") => "Emulation.setEmulatedMedia",
                     other => return Err(format!("method not allowed: {other:?}")),
                 };
