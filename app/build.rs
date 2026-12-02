@@ -3,8 +3,9 @@ const COMMANDS: &[&str] = &[
     "get_state", "add_account", "rename_account", "logout_account", "delete_account", "set_view", "save_slot", "load_slot",
     "place_panels", "sleep_panel", "wake_panel", "close_panel", "panel_action", "snapshot_panels", "reveal_download", "dismiss_notice",
     "stop_agents", "resume_agents", "get_agent_log", "add_category", "rename_category", "delete_category", "set_account_category", "save_categories",
-    "preview_cookies", "discard_cookie_preview", "import_cookies",
-    "import_cookies_to_account", "set_sync_control", "resync_account",
+    "import_cookie_text", "save_site", "delete_site",
+    "set_sync_control", "resync_account", "save_script", "delete_script", "run_script",
+    "save_credentials", "reveal_password", "create_accounts", "rename_accounts", "move_accounts_platform", "set_accounts_category", "delete_accounts", "export_accounts", "preview_import", "apply_import",
 ];
 
 fn main() {

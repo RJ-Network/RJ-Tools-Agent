@@ -254,7 +254,7 @@ pub fn ensure_live(app: &AppHandle, account: &str) -> Result<Webview, String> {
     ensure_live_inner(app, account, true)
 }
 
-/// Create and harden a fresh-profile panel while it stays at about:blank for cookie setup.
+/// Create and harden a panel that stays at about:blank for cookie setup.
 pub fn ensure_live_blank(app: &AppHandle, account: &str) -> Result<Webview, String> {
     ensure_live_inner(app, account, false)
 }
@@ -410,24 +410,25 @@ pub fn logout(app: &AppHandle, account: &str) -> Result<bool, String> {
 
 /// Same return value as `logout`.
 pub fn delete(app: &AppHandle, account: &str) -> Result<bool, String> {
-    delete_settling(app, account, SETTLE)
-}
-
-/// `delete` for a panel made moments ago: its engine profile is still starting up and rewrites the
-/// folder about 1.4 s after the deletion.
-pub fn delete_fresh(app: &AppHandle, account: &str) -> Result<bool, String> {
-    delete_settling(app, account, FRESH_SETTLE)
-}
-
-fn delete_settling(app: &AppHandle, account: &str, settle: Duration) -> Result<bool, String> {
     sync::account_removed(app, account);
     close(app, account)?;
     lock(&app.state::<Shared>().store).change(|s| s.delete_account(account))?;
-    Ok(empty_trash_settling(app, settle).is_ok())
+    Ok(empty_trash(app).is_ok())
 }
 
-const SETTLE: Duration = Duration::from_millis(500);
-const FRESH_SETTLE: Duration = Duration::from_secs(3);
+/// Remove several accounts: close their panels, take them out of the list in one write, and delete their
+/// saved sessions from disk only when `drop_sessions`. Returns `{ removed, sessionsRemain }`.
+pub fn delete_many(app: &AppHandle, ids: &[String], drop_sessions: bool) -> Result<serde_json::Value, String> {
+    let shared = app.state::<Shared>();
+    let known: Vec<String> = ids.iter().filter(|id| lock(&shared.store).state.account(id).is_ok()).cloned().collect();
+    for id in &known {
+        sync::account_removed(app, id);
+        close(app, id)?;
+    }
+    let removed = lock(&shared.store).change(|s| s.remove_accounts(&known, drop_sessions))?;
+    let sessions_remain = drop_sessions && empty_trash(app).is_err();
+    Ok(serde_json::json!({ "removed": removed, "sessionsRemain": sessions_remain, "sessionsKept": !drop_sessions }))
+}
 
 /// True while the profile folder, or the copy Tauri renamed for deletion, still exists.
 /// An unreadable engine folder counts as "still there": never claim a deletion that cannot be checked.
@@ -445,10 +446,6 @@ fn profile_remains(engine_dir: &std::path::Path, profile: &str) -> bool {
 
 /// Delete profiles queued by logout and delete. What cannot be removed now stays queued for the next start.
 pub fn empty_trash(app: &AppHandle) -> Result<(), String> {
-    empty_trash_settling(app, SETTLE)
-}
-
-fn empty_trash_settling(app: &AppHandle, settle: Duration) -> Result<(), String> {
     let shared = app.state::<Shared>();
     let queued = lock(&shared.store).state.trash.clone();
     let mut failure = None;
@@ -472,7 +469,7 @@ fn empty_trash_settling(app: &AppHandle, settle: Duration) -> Result<(), String>
             // new files (DIPS, LevelDB folders) under the old path about 80 ms after the deletion.
             // shortcut: a fixed settle window, not a signal from the engine; raise it if leftovers appear later.
             if result.is_ok() {
-                std::thread::sleep(settle);
+                std::thread::sleep(Duration::from_millis(500));
                 if profile_remains(&shared.engine_dir, &profile) {
                     result = Err("mesin menulis ulang file profil setelah dihapus".into());
                 }

@@ -32,7 +32,7 @@ fn ask_app(pipe: &str, request: &Value) -> Result<Value, String> {
 
 fn describe(tool: &str) -> (&'static str, &'static [&'static str]) {
     match tool {
-        "list_panels" => ("List every account panel with its status, the grid layout, the site modules and the default download folder.", &[]),
+        "list_panels" => ("List every account panel with its status, the grid layout, the registered platforms and the default download folder.", &[]),
         "snapshot" => ("Visible text and interactive elements of a panel. Element ids (e1, e2, ...) work until the page changes.", &["panel"]),
         "screenshot" => ("PNG picture of a panel.", &["panel"]),
         "wait_for" => ("Wait until the text is on the page. timeout_ms: 1 to 30000, default 10000.", &["panel", "text"]),
@@ -43,7 +43,7 @@ fn describe(tool: &str) -> (&'static str, &'static [&'static str]) {
         "navigate" => ("Open a web address in the panel.", &["panel", "url"]),
         "upload_file" => ("Put a file from this PC into a file field. path is a full path.", &["panel", "element", "path"]),
         "download" => ("Click an element and save the file it downloads, of any type. folder is a full path (default: download_folder of list_panels); the Windows Startup folders are refused. The file is only saved, never opened.", &["panel", "element"]),
-        "add_account" => ("Add an account. site is a site module of list_panels; address (and domains) only for a module with needs_address.", &["site", "label"]),
+        "add_account" => ("Add an account. site is a platform id from list_panels (the platforms the user registered); address (and domains) only for the entry with needs_address.", &["site", "label"]),
         "delete_account" => ("Delete an account and its local session data.", &["panel"]),
         "logout_account" => ("Remove an account's local session data. It does not end the session on the site's server.", &["panel"]),
         "set_view" => ("Set the grid: preset 1, 2, 2x2 or 3, and the panel ids to show. A listed panel is opened; wait until list_panels says siap.", &["preset", "panels"]),

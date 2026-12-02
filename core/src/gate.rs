@@ -618,7 +618,10 @@ impl Gate {
                 json!({ "panel": account.id, "label": account.label, "site": account.site, "status": state, "category": account.category })
             })
             .collect();
-        let sites: Vec<Value> = host.sites().iter().map(|s| json!({ "site": s.id, "name": s.name, "needs_address": s.start_url.is_none() })).collect();
+        // The user's platforms (editable in the app), then the one built-in entry that takes an address.
+        let sites: Vec<Value> = data.modules.iter().map(|m| json!({ "site": m.id, "name": m.name, "needs_address": false, "start_url": m.start_url }))
+            .chain(host.sites().iter().filter(|s| s.start_url.is_none()).map(|s| json!({ "site": s.id, "name": s.name, "needs_address": true })))
+            .collect();
         json!({ "panels": panels, "categories": data.categories, "view": data.view, "sites": sites, "download_folder": host.download_dir(), "all_stopped": self.all_stopped() })
     }
 }

@@ -81,6 +81,7 @@ pub fn serve(app: AppHandle) {
                     Some("Input.insertText") => "Input.insertText",
                     Some("Input.dispatchMouseEvent") => "Input.dispatchMouseEvent",
                     Some("Emulation.setEmulatedMedia") => "Emulation.setEmulatedMedia",
+                    Some("Page.getLayoutMetrics") => "Page.getLayoutMetrics",
                     other => return Err(format!("method not allowed: {other:?}")),
                 };
                 devtools(&v, method, request["params"].clone())
@@ -93,6 +94,7 @@ pub fn serve(app: AppHandle) {
             "resize" => app.get_window("main").ok_or("no window".to_string()).and_then(|w| {
                 w.set_size(tauri::LogicalSize::new(request["w"].as_f64().unwrap_or(1280.0), request["h"].as_f64().unwrap_or(820.0))).map_err(|e| e.to_string()).map(|_| Value::Null)
             }),
+            "window_visible" => app.get_window("main").ok_or("no window".to_string()).and_then(|w| w.is_visible().map(|v| json!(v)).map_err(|e| e.to_string())),
             "quit" => app.get_window("main").ok_or("no window".to_string()).and_then(|w| w.close().map(|_| Value::Null).map_err(|e| e.to_string())),
             other => Err(format!("unknown op {other}")),
         };

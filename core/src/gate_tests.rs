@@ -202,7 +202,12 @@ fn any_caller_controls_every_account_and_the_app_without_registration_or_grant()
     let listed = gate.call(&fake, "siapa-saja", "list_panels", None, &json!({})).unwrap();
     let ids: Vec<&str> = listed["panels"].as_array().unwrap().iter().map(|p| p["panel"].as_str().unwrap()).collect();
     assert_eq!(ids, [a.as_str(), b.as_str()]);
-    assert_eq!((&listed["download_folder"], &listed["sites"][1]["needs_address"]), (&json!(fake.dir("unduhan")), &json!(true)));
+    assert_eq!((&listed["download_folder"], &listed["sites"][0]["needs_address"]), (&json!(fake.dir("unduhan")), &json!(true)));
+    // Built-in sites with a fixed address are not listed: only the user's platforms are.
+    assert_eq!(listed["sites"].as_array().unwrap().len(), 1);
+    fake.data.borrow_mut().modules.push(crate::store::Module { id: "u-1".into(), name: "Toko".into(), start_url: "https://toko.example.org/".into(), domains: vec!["toko.example.org".into()] });
+    let again = gate.call(&fake, "siapa-saja", "list_panels", None, &json!({})).unwrap();
+    assert_eq!((again["sites"][0]["site"].clone(), again["sites"][0]["needs_address"].clone(), again["sites"].as_array().unwrap().len()), (json!("u-1"), json!(false), 2));
     // The page may be anywhere: there is no domain or port list any more.
     *fake.url.borrow_mut() = "http://127.0.0.1:9999/lain".into();
     assert_eq!(code(gate.call(&fake, "lain", "snapshot", Some(&a), &json!({}))), "ok");

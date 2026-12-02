@@ -1,7 +1,17 @@
 // Panel controller, ported from the old app.js. React draws from `ui`; this module owns everything that has
 // to stay in step with the native web panels: freezing to still pictures, placement, glides and drags.
 import * as G from '../../ui/grid.js';
-import { shake } from './demo/motion';
+import { gsap } from 'gsap';
+import { Flip } from 'gsap/Flip';
+import { dealCards, shake } from './demo/motion';
+
+// Theme values, copied as they are: the exit from components/kit.tsx (PageSwap), the toast exit from
+// components/Overlays.tsx, and the card board's FLIP and drag from pages/Prescriptions.tsx.
+const SWAP_OUT = { opacity: 0, y: 8, scale: 0.985, duration: 0.18, ease: 'power2.in' };
+export const TOAST_OUT = { y: 16, opacity: 0, duration: 0.25, ease: 'power2.in' };
+const FLIP = { duration: 0.55, ease: 'power3.inOut', absolute: false, nested: true, scale: false };
+const LIFT = { scale: 1.04, duration: 0.25, ease: 'power3.out' };
+const DROP = { x: 0, y: 0, scale: 1, rotation: 0, duration: 0.5, ease: 'back.out(1.8)', clearProps: 'transform' };
 
 export { G };
 
@@ -10,14 +20,15 @@ export const ui = {
   grid: null,        // what the grid currently shows; replaced only by renderGrid()
   gutters: [],       // left offset of every column border
   frozen: false,     // true while native panels are hidden behind still pictures
-  stills: {},        // account id -> data URL
+  moving: false,     // true while panels are in motion: no "Memuat panel…" note may show then
+  stills: {},        // live panel session key -> data URL
   tooSmall: new Set(),
+  placed: new Set(), // panels the app has already put on screen: they are never "loading" again until closed
   tab: 'accounts',
   openRow: null,
   category: 'all',   // the sidebar filter: 'all', 'uncategorized', or a category id
-  menu: null,        // the open menu: { id, kind: 'card' | 'context', x?, y?, key }
-  selected: new Set(),
-  lastSelectedId: null,
+  menu: null,        // the open menu: { kind: 'card' | 'context' | 'category' | 'layouts', id?, anchor?, x?, y?, key }
+  selected: new Set(), // ids of the selected grid panels
   search: '',
   mini: false,
   theme: 'terang',
@@ -26,7 +37,8 @@ export const ui = {
   log: null,
   dialog: null,
   dialogError: '',
-  cookiePreview: null,
+  // The full-screen account manager. `sel` and `shown` hold ids only: a revealed password is kept just while shown.
+  mgr: { open: false, view: 'list', search: '', platform: '', category: '', sort: 'name', sel: new Set(), shown: {} },
   submitting: false,
 };
 
@@ -35,7 +47,7 @@ let paint = () => {};
 export function connect(fn) { paint = fn; }
 export const update = patch => { Object.assign(ui, patch); paint(); };
 
-const invoke = (cmd, args) => window.__TAURI_INTERNALS__.invoke(cmd, args);
+export const invoke = (cmd, args) => window.__TAURI_INTERNALS__.invoke(cmd, args);
 const $ = id => document.getElementById(id);
 const account = id => ui.state.accounts.find(a => a.id === id);
 const reducedMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -46,7 +58,14 @@ let toast = 0;
 function say(text) {
   clearTimeout(toast);
   update({ status: { text, seq: ui.status.seq + 1 } });
-  if (text) toast = setTimeout(() => update({ status: { text: '', seq: ui.status.seq } }), 2800);
+  if (!text) return;
+  const clear = () => update({ status: { text: '', seq: ui.status.seq } });
+  toast = setTimeout(() => {
+    const node = $('status');
+    if (!node || reducedMotion()) return clear();
+    gsap.to(node, TOAST_OUT);
+    toast = setTimeout(() => { clear(); gsap.set(node, { clearProps: 'transform,opacity' }); }, 260);
+  }, 2800);
 }
 function problem(error) { update({ error: String(error?.message ?? error) }); }
 
@@ -72,19 +91,68 @@ function entranceDelays(ids) {
 }
 
 let drawn = ''; // the view the grid currently shows
-function renderGrid() {
+/** What decides which cards are where; column widths are left out (a gutter drag writes them itself). */
+const layoutKey = view => JSON.stringify([view.preset, view.maximized, G.shownIds(view)]);
+let drawnLayout = '';
+const cardNodes = () => [...document.querySelectorAll('#grid .card')];
+
+// Anything that measures a card must wait: a transform in flight would put the native panel in the wrong place.
+let settling = Promise.resolve();
+/** Resolves when the tweens end. The timer covers a window that is not being painted: they are then finished at once. */
+function settle(tweens, ms) {
+  const done = Promise.race([Promise.all(tweens.map(t => new Promise(end => { t.then(() => end()); }))), new Promise(end => setTimeout(end, ms))])
+    .then(() => { for (const t of tweens) t.progress(1); });
+  settling = Promise.all([settling, done]);
+  return done;
+}
+
+/** A leaving element lives on as an inert copy, so the real one goes at once: the action never waits for
+ *  the effect, and the effect cannot bring a closed panel back. */
+export function ghostOut(node, vars = SWAP_OUT) {
+  if (!node || reducedMotion()) return;
+  const box = node.getBoundingClientRect();
+  if (!box.width) return;
+  const copy = node.cloneNode(true);
+  for (const n of [copy, ...copy.querySelectorAll('*')]) for (const name of ['id', 'data-account', 'data-do', 'data-id', 'data-flip-id']) n.removeAttribute(name);
+  copy.classList.add('exit-copy');
+  copy.inert = true;
+  copy.setAttribute('aria-hidden', 'true');
+  Object.assign(copy.style, { position: 'fixed', left: `${box.left}px`, top: `${box.top}px`, width: `${box.width}px`, height: `${box.height}px`, margin: '0' });
+  document.body.append(copy);
+  const tween = gsap.to(copy, { ...vars, onComplete: () => copy.remove() });
+  setTimeout(() => { tween.kill(); copy.remove(); }, vars.duration * 1000 + 300);
+}
+
+/** Draw the grid from the state. With `animate`: cards that leave fade out, cards that stay glide to their new
+ *  place, new ones are dealt in. The native panels must be frozen for that. */
+function renderGrid(animate = false) {
   const view = ui.state.view;
   const ids = G.shownIds(view);
   drawn = JSON.stringify(view);
+  drawnLayout = layoutKey(view);
+  const move = animate && !reducedMotion();
+  const old = move ? cardNodes() : [];
+  const before = old.length ? Flip.getState(old) : null;
+  for (const node of old) if (!ids.includes(node.dataset.account)) ghostOut(node);
+  const was = new Set(old.map(n => n.dataset.account));
   const active = document.activeElement?.closest?.('#grid .card');
   const focus = active && { id: active.dataset.account, act: document.activeElement.dataset.do };
-  update({ grid: { view, ids, enter: entranceDelays(ids), shape: G.shape(view) }, gutters: [] });
+  const enter = entranceDelays(ids); // kept up to date even when the theme's motion replaces it
+  update({ grid: { view, ids, enter: move ? {} : enter, shape: G.shape(view) }, gutters: [] });
   if (focus) {
     // Moving a focused node in the DOM drops the focus: put it back.
     const card = document.querySelector(`#grid .card[data-account="${focus.id}"]`);
     (card?.querySelector(focus.act ? `[data-do="${focus.act}"]` : '.title') ?? card?.querySelector('.title'))?.focus();
   }
   placeGutters();
+  if (!move) return Promise.resolve();
+  const nodes = cardNodes();
+  const kept = nodes.filter(n => was.has(n.dataset.account)), fresh = nodes.filter(n => !was.has(n.dataset.account));
+  const tweens = [];
+  if (before && kept.length) tweens.push(Flip.from(before, { ...FLIP, targets: kept }));
+  if (fresh.length) tweens.push(dealCards(fresh));
+  if (!tweens.length) return Promise.resolve();
+  return settle(tweens, 1500).then(() => { gsap.set(cardNodes(), { clearProps: 'transform,opacity,width,height' }); placeGutters(); });
 }
 function placeGutters() {
   const columns = ui.grid?.ids.length ? ui.grid.shape.columns : 0;
@@ -101,11 +169,14 @@ let rendered = '';
 
 function render() {
   rendered = signature(ui.state);
+  // Any change of the layout glides, also one that comes from a closed dialog or from an agent.
+  if (!ui.frozen && !motion && ui.grid && drawnLayout !== layoutKey(ui.state.view) && startGlide()) return paint();
   paint();
   if (!ui.frozen && !motion) {
-    ui.stills = {};
     renderGrid();
-    place();
+    // As in runGlide: the native panels come back on top of the stills first. Dropping the stills
+    // before would show "Memuat panel…" on every card until its panel is placed, e.g. after a dialog.
+    place().then(() => { if (!ui.frozen && !motion) update({ stills: {} }); });
   }
 }
 
@@ -114,12 +185,14 @@ let queue = Promise.resolve();
 /** Tell the app where each native panel goes. Calls are serialised so an older layout never wins. */
 function place() {
   queue = queue.then(async () => {
+    await settling;
     const places = {};
     const tooSmall = new Set();
     if (!ui.frozen) {
+      const wanted = new Set(G.shownIds(ui.state.view));
       for (const section of document.querySelectorAll('#grid .card')) {
         const a = account(section.dataset.account);
-        if (!a || a.asleep) continue;
+        if (!a || a.asleep || !wanted.has(a.id)) continue;
         const r = section.querySelector('.body').getBoundingClientRect();
         if (r.width < 24 || r.height < 24) { tooSmall.add(a.id); continue; }
         places[a.id] = { x: r.x, y: r.y, w: r.width, h: r.height };
@@ -127,18 +200,19 @@ function place() {
       update({ tooSmall });
     }
     await invoke('place_panels', { places });
+    const fresh = Object.keys(places).filter(id => !ui.placed.has(id));
+    if (fresh.length) update({ placed: new Set([...ui.placed, ...fresh]) });
   }).catch(problem);
   return queue;
 }
 
-export function schedulePlace() {
-  if (ui.state && !ui.frozen && !drag && !marquee?.active && !motion) {
-    placeGutters();
-    return place();
-  }
+let refreshing = null, again = false, forced = false;
+/** Only panels that are in the grid can stay selected. */
+function pruneSelection() {
+  const inGrid = new Set(ui.state?.view.panels ?? []);
+  for (const id of [...ui.selected]) if (!inGrid.has(id)) ui.selected.delete(id);
 }
 
-let refreshing = null, again = false, forced = false;
 /** `force` redraws even when nothing changed, e.g. to bring the native panels back after a dialog. */
 export function refresh(force = false) {
   forced ||= force;
@@ -146,12 +220,13 @@ export function refresh(force = false) {
   refreshing = (async () => {
     do {
       again = false;
-      ui.state = await invoke('get_state');
-      const validIds = new Set((ui.state?.accounts ?? []).map(a => a.id));
-      for (const id of [...ui.selected]) if (!validIds.has(id)) ui.selected.delete(id);
-      if (ui.lastSelectedId && !validIds.has(ui.lastSelectedId)) ui.lastSelectedId = null;
+      const next = await invoke('get_state');
+      if (again) continue; // asked again meanwhile: this answer may be older than the change, never draw it
+      ui.state = next;
+      syncStillSessions(next.accounts);
+      pruneSelection();
       // An agent deleted the account whose menu is open: the menu goes with it and must release the panels.
-      if (ui.menu && !account(ui.menu.id)) closeMenu(); // not awaited: it refreshes too
+      if (ui.menu?.id && !account(ui.menu.id)) closeMenu(); // not awaited: it refreshes too
       if (forced || signature(ui.state) !== rendered) { forced = false; render(); }
       else paint();
       if (ui.tab === 'agents') await loadLog();
@@ -163,42 +238,33 @@ export function refresh(force = false) {
 async function loadLog() { update({ log: await invoke('get_agent_log') }); }
 
 // ---------- layout motion (FLIP) ----------
-// Native panels cannot move with CSS, so cards glide while the panels are swapped for still pictures.
-const GLIDE = { duration: 340, easing: 'cubic-bezier(.2, .8, .2, 1)' };
+// Native panels cannot move with HTML, so cards move while the panels are swapped for still pictures.
 let motion = null; // set while cards are gliding; the grid is then drawn only by runGlide()
-const cardRects = () => new Map([...document.querySelectorAll('#grid .card')].map(n => [n.dataset.account, n.getBoundingClientRect()]));
 
 async function runGlide() {
   if (!ui.frozen) await freeze();
   do {
     if (asking) return; // a dialog owns the frozen grid now; closing it redraws everything
-    const before = cardRects();
-    renderGrid();
-    const moves = [...document.querySelectorAll('#grid .card')].flatMap(node => {
-      const from = before.get(node.dataset.account);
-      if (!from) return [];
-      const to = node.getBoundingClientRect(), dx = from.left - to.left, dy = from.top - to.top;
-      return Math.abs(dx) < 1 && Math.abs(dy) < 1 ? [] : [node.animate([{ transform: `translate(${dx}px, ${dy}px)` }, { transform: 'translate(0, 0)' }], GLIDE)];
-    });
-    // The timer covers a window that is not being painted.
-    await Promise.race([Promise.allSettled(moves.map(a => a.finished)), new Promise(done => setTimeout(done, GLIDE.duration + 300))]);
+    await renderGrid(true);
   } while (drawn !== JSON.stringify(ui.state.view)); // the layout changed again while moving
   if (asking) return;
   motion = null;
   update({ frozen: false });
   await place(); // the native panels come back on top of the stills first, so nothing blinks
-  if (!ui.frozen && !motion) update({ stills: {} });
+  if (!ui.frozen && !motion) update({ stills: {}, moving: false });
 }
 
 /** Call before the next render(): from here on the old grid stays on screen until runGlide() replaces it. */
 function startGlide() {
   if (motion) return true; // the running glide picks the new layout up
-  if (asking || reducedMotion() || !document.querySelector('#grid .card')) return false;
+  if (asking || reducedMotion() || !ui.grid) return false;
+  ui.moving = true;
   let run;
   motion = run = Promise.resolve().then(runGlide).catch(problem).finally(() => {
     if (motion !== run && motion !== null) return;
     motion = null;
-    if (!asking && !drag && !marquee?.active && ui.frozen) unfreeze(); // never stay frozen after a failure
+    if (!asking && !drag && !marquee?.active && ui.frozen) { ui.moving = false; unfreeze(); } // never stay frozen after a failure
+    else if (ui.moving && !ui.frozen) update({ moving: false });
   });
   return true;
 }
@@ -212,6 +278,7 @@ function unfreeze() {
 
 async function setView(view, { glide = false } = {}) {
   ui.state = { ...ui.state, view };
+  pruneSelection();
   const gliding = glide && startGlide();
   if (!gliding && ui.frozen && !asking && !motion) ui.frozen = false;
   render();
@@ -219,11 +286,47 @@ async function setView(view, { glide = false } = {}) {
   await refresh();
 }
 
+/** Still pictures belong to one live panel session, not to the reusable account id. */
+const lastStills = new Map();
+const stillSessions = new Map();
+let localSession = 0;
+const stillKey = a => a ? `${a.id}:${a.sessionId ?? stillSessions.get(a.id) ?? ''}` : '';
+export const stillFor = a => ui.stills[stillKey(a)];
+function forgetStill(id) {
+  const prefix = `${id}:`;
+  for (const key of lastStills.keys()) if (key.startsWith(prefix)) lastStills.delete(key);
+  for (const key of Object.keys(ui.stills)) if (key.startsWith(prefix)) delete ui.stills[key];
+  stillSessions.delete(id);
+  ui.placed.delete(id);
+}
+function syncStillSessions(accounts) {
+  const live = new Set(accounts.filter(a => a.live).map(a => a.id));
+  for (const id of new Set([...stillSessions.keys(), ...ui.placed])) if (!live.has(id)) forgetStill(id);
+  for (const a of accounts) {
+    if (!a.live) continue;
+    const next = a.sessionId ?? stillSessions.get(a.id) ?? `shell-${++localSession}`;
+    if (stillSessions.get(a.id) !== next) {
+      forgetStill(a.id);
+      stillSessions.set(a.id, next);
+    }
+  }
+}
+
 /** Native panels draw above all HTML, so swap them for still pictures while something must cover them. */
 async function freeze() {
   await queue;
   const pictures = await invoke('snapshot_panels').catch(() => ({}));
-  update({ stills: pictures });
+  for (const [id, picture] of Object.entries(pictures)) {
+    const a = account(id), key = stillKey(a);
+    if (a?.live && key) lastStills.set(key, picture);
+  }
+  const stills = {};
+  for (const id of G.shownIds(ui.state.view)) {
+    const a = account(id), key = stillKey(a);
+    if (!a?.live || !key) continue;
+    if (lastStills.has(key)) stills[key] = lastStills.get(key);
+  }
+  update({ stills });
   await Promise.all([...document.querySelectorAll('#grid .card .body img')].map(image => image.decode().catch(() => {})));
   await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
   update({ frozen: true });
@@ -233,20 +336,21 @@ async function freeze() {
 // ---------- card menu ----------
 // A native panel would hide a menu drawn over it, so the menu freezes the panels exactly as a dialog does.
 let menuClosing = null;
-/** Set by <CardMenu>: its closing animation. */
+/** Set by <PopMenu>: its closing animation. */
 let animateMenuOut = async () => {};
 export function connectMenu(fn) { animateMenuOut = fn; }
 
-const moreButton = id => document.querySelector(`#grid .card[data-account="${id}"] [data-do="more"]`);
-
-async function openMenu(id) {
+async function openMenu(menu) {
   await motion; // a press while the cards still glide must not be lost
   if (asking || drag || marquee?.active || motion || $('dialog').open) return;
   asking = true; // no glide, redraw or dialog may bring the panels back over the menu
   await freeze().catch(error => { asking = false; ui.frozen = false; throw error; });
-  update({ menu: { id, kind: 'card', key: performance.now() } });
-  if (!account(id) || !moreButton(id)) await closeMenu(); // an agent removed the card meanwhile
+  update({ menu: { ...menu, key: performance.now() } });
+  // an agent removed the card meanwhile
+  if ((menu.id && !account(menu.id)) || (menu.anchor && !document.querySelector(menu.anchor))) await closeMenu();
 }
+
+const toggleMenu = menu => (ui.menu ? closeMenu({ focus: true }) : openMenu(menu));
 
 async function openContextMenu(id, x, y) {
   await motion;
@@ -256,17 +360,13 @@ async function openContextMenu(id, x, y) {
     update({ menu: { id, kind: 'context', x, y, key: performance.now() } });
     return;
   }
-  if (asking) return;
-  asking = true;
-  await freeze().catch(error => { asking = false; ui.frozen = false; throw error; });
-  update({ menu: { id, kind: 'context', x, y, key: performance.now() } });
-  if (!account(id)) await closeMenu();
+  await openMenu({ id, kind: 'context', x, y });
 }
 
 /** Resolves once the panels are on their way back; `focus` returns to the button that opened the menu. */
 export function closeMenu({ focus = false } = {}) {
   if (!ui.menu) return menuClosing ?? Promise.resolve();
-  if (focus && ui.menu.kind !== 'context') moreButton(ui.menu.id)?.focus();
+  if (focus && ui.menu.anchor) document.querySelector(ui.menu.anchor)?.focus();
   menuClosing ??= (async () => {
     // The timer covers a window that is not being painted.
     if (!reducedMotion()) await Promise.race([animateMenuOut(), new Promise(done => setTimeout(done, 200))]);
@@ -307,15 +407,16 @@ let animateOut = async () => {};
 export function connectDialog(fn) { animateOut = fn; }
 
 /** Show the dialog; `submit(values)` runs on OK and may throw to keep the dialog open with the message. */
+let managing = false; // the account manager is open: its dialogs ride on top of it and must not unfreeze the panels
 async function ask(spec) {
-  if (asking || $('dialog').open) return;
+  if ((asking && !managing) || $('dialog').open) return;
   asking = true;
   const opener = document.activeElement;
-  await freeze().catch(error => { asking = false; ui.frozen = false; throw error; });
+  await freeze().catch(error => { asking = managing; ui.frozen = managing; throw error; });
   update({ dialog: { title: '', text: '', fields: [], ok: 'OK', danger: false, ...spec, opener, key: performance.now() }, dialogError: '' });
   $('dialog').showModal();
   // For a destructive confirmation the safe button gets the focus.
-  (spec.danger && !spec.fields?.length ? $('dialog-cancel') : $('dialog-fields').querySelector('input, select') ?? $('dialog-ok')).focus();
+  (spec.danger && !spec.fields?.length ? $('dialog-cancel') : $('dialog-fields').querySelector('input, select, textarea') ?? $('dialog-ok')).focus();
 }
 
 export async function submitDialog(event) {
@@ -354,33 +455,232 @@ export function cancelDialog(event) {
   if (!ui.submitting) closeDialog();
 }
 export async function dialogClosed() {
-  const isCookieImport = ui.dialog?.cookieImport;
-  asking = false;
-  ui.frozen = false;
-  if (isCookieImport) {
-    ui.cookiePreview = null;
-    await invoke('discard_cookie_preview').catch(() => {});
-  }
+  // Pasted cookies do not stay behind in the closed dialog.
+  for (const box of $('dialog').querySelectorAll('textarea')) box.value = '';
+  asking = managing;
+  ui.frozen = managing;
   await refresh(true);
 }
 
-const selectedCategoryValue = () => (ui.category === 'all' || ui.category === 'uncategorized') ? '' : ui.category;
-const hostOf = origin => { try { return new URL(origin).hostname; } catch { return ''; } };
+// ---------- account manager ----------
+const MGR_ROW = 40;
+export { MGR_ROW };
+export function categoryName(id) { return ui.state?.categories.find(c => c.id === id)?.name ?? ''; }
 
-function addDialog() {
+/** The accounts the manager shows now: filtered, then sorted (numbers inside names sort as numbers). */
+export function mgrRows() {
+  const m = ui.mgr, q = m.search.trim().toLowerCase();
+  const key = { name: a => a.label, platform: a => a.siteName, category: a => categoryName(a.category) }[m.sort] ?? (a => a.label);
+  const same = (x, y) => x.localeCompare(y, 'id', { numeric: true, sensitivity: 'base' });
+  return ui.state.accounts
+    .filter(a => (!m.platform || a.site === m.platform) && (!m.category || (m.category === '-' ? !a.category : a.category === m.category)) && (!q || `${a.label} ${a.username ?? ''} ${a.siteName}`.toLowerCase().includes(q)))
+    .sort((x, y) => same(key(x), key(y)) || same(x.label, y.label));
+}
+
+const mgr = patch => update({ mgr: { ...ui.mgr, ...patch } });
+const selection = () => ui.state.accounts.filter(a => ui.mgr.sel.has(a.id));
+
+async function openManager() {
+  if (asking || $('dialog').open || managing) return;
+  asking = true; managing = true;
+  await freeze().catch(error => { asking = managing = false; ui.frozen = false; throw error; });
+  mgr({ open: true, view: 'list', shown: {} });
+  $('manager').showModal();
+}
+export function closeManager() { if (managing && $('manager').open) $('manager').close(); }
+export function cancelManager(event) { event.preventDefault(); if (!$('dialog').open) closeManager(); }
+export async function managerClosed() {
+  if (!managing) return;
+  managing = false; asking = false; ui.frozen = false;
+  mgr({ open: false, shown: {} });
+  await refresh(true);
+}
+
+/** Changes made in the manager: draw them, forget ids that are gone, and say in one line what happened. */
+async function mgrDone(text, report) {
+  await refresh(true);
+  const ids = new Set(ui.state.accounts.map(a => a.id));
+  mgr({ sel: new Set([...ui.mgr.sel].filter(id => ids.has(id))) });
+  const failed = report?.failed ?? [];
+  say(text);
+  if (failed.length) problem(`${failed.length} akun gagal: ${failed.slice(0, 3).map(f => `${f.label} (${f.error})`).join('; ')}${failed.length > 3 ? '; ...' : ''}`);
+}
+
+function hideLater(id) {
+  setTimeout(() => { if (ui.mgr.shown[id] !== undefined) { const shown = { ...ui.mgr.shown }; delete shown[id]; mgr({ shown }); } }, 30000);
+}
+
+async function copyPassword(id) {
+  const text = await invoke('reveal_password', { id });
+  await navigator.clipboard.writeText(text);
+  say('Password disalin. Clipboard dibersihkan otomatis dalam 30 detik, tetapi Riwayat Clipboard Windows (Win+V) atau sinkron clipboard bisa menyimpannya.');
+  setTimeout(async () => {
+    // Only wipe what is still our password; if the clipboard cannot be read, wipe anyway (a secret must not linger).
+    try { if ((await navigator.clipboard.readText()) !== text) return; } catch { /* cannot read: wipe */ }
+    try { await navigator.clipboard.writeText(''); } catch { /* window closed */ }
+  }, 30000);
+}
+
+function credentialsDialog(a) {
   return ask({
-    title: 'Tambah akun', ok: 'Tambah',
-    text: 'Sesi tiap akun terpisah. Login Anda ketik sendiri di panel; RJ Tools tidak menyimpan password atau kode.',
+    title: `Data akun: ${a.label}`, ok: 'Simpan',
+    text: 'Password disimpan terenkripsi di PC ini (Windows DPAPI) dan tidak dikirim lewat MCP/agent RJ Tools, log, atau panel lain. Program atau agent lain yang berjalan sebagai pengguna Windows yang sama tetap bisa membuka data terenkripsi itu. Kosongkan kolom password untuk tidak mengubahnya.',
     fields: [
-      { name: 'site', label: 'Modul situs', options: ui.state.sites.map(s => ({ value: s.id, label: s.name })) },
-      { name: 'label', label: 'Nama akun (bebas)', max: 60 },
-      ...(ui.state.categories.length ? [{ name: 'category', label: 'Kategori', options: categoryOptions(), value: selectedCategoryValue() }] : []),
-      { name: 'address', label: 'Alamat situs', placeholder: 'https://contoh.com', needsAddress: true },
-      { name: 'domains', label: 'Daftar domain (opsional, pisahkan dengan koma)', needsAddress: true },
-      { name: 'cookie-import', type: 'button', label: 'Tempel cookie', action: 'cookie-import' },
+      { name: 'name', label: 'Nama akun', value: a.label, max: 60 },
+      { name: 'username', label: 'Username atau email (opsional)', value: a.username ?? '', max: 120 },
+      { name: 'password', type: 'password', label: a.hasPassword ? 'Password baru (kosong = tetap)' : 'Password (opsional)', max: 256 },
+      ...(a.hasPassword ? [{ name: 'clear', type: 'check', label: 'Hapus password yang tersimpan' }] : []),
     ],
     submit: async v => {
-      const id = await invoke('add_account', { site: v.site, label: v.label, address: v.address ?? '', domains: v.domains ?? '' });
+      if (v.name.trim() !== a.label) await invoke('rename_account', { id: a.id, label: v.name });
+      await invoke('save_credentials', { id: a.id, username: v.username, password: v.clear ? '' : (v.password || null) });
+      await mgrDone(`Data "${v.name.trim()}" disimpan.`);
+    },
+  });
+}
+
+function pickDialog({ title, text, label, options, ok, submit }) {
+  return ask({ title, ok, text, fields: [{ name: 'pick', label, options }], submit: async v => submit(v.pick) });
+}
+
+const mgrActions = {
+  'mgr-open': openManager,
+  'mgr-close': closeManager,
+  'mgr-view': (_, id) => mgr({ view: id }),
+  'mgr-toggle': (_, id) => { const sel = new Set(ui.mgr.sel); sel.has(id) ? sel.delete(id) : sel.add(id); mgr({ sel }); },
+  'mgr-all': () => { const rows = mgrRows(); const all = rows.length && rows.every(a => ui.mgr.sel.has(a.id)); mgr({ sel: all ? new Set() : new Set(rows.map(a => a.id)) }); },
+  'mgr-clear': () => mgr({ sel: new Set() }),
+  'mgr-pw-show': async (_, id) => {
+    if (ui.mgr.shown[id] !== undefined) { const shown = { ...ui.mgr.shown }; delete shown[id]; return mgr({ shown }); }
+    const text = await invoke('reveal_password', { id });
+    mgr({ shown: { ...ui.mgr.shown, [id]: text } });
+    hideLater(id);
+  },
+  'mgr-pw-copy': (_, id) => copyPassword(id),
+  'mgr-edit': (a) => credentialsDialog(a),
+  'mgr-open-panels': async () => {
+    const ids = [...ui.mgr.sel];
+    if (!ids.length) return;
+    const room = ui.state.maxInGrid;
+    closeManager();
+    await new Promise(done => setTimeout(done, 400));
+    await setView(ids.slice(0, room).reduce(restored, ui.state.view), { glide: true });
+    say(ids.length > room ? `${room} panel dibuka (batas grid ${room} panel); ${ids.length - room} akun lain tidak dibuka.` : `${ids.length} panel dibuka.`);
+  },
+  'mgr-rename': () => {
+    const picked = selection();
+    if (!picked.length) return;
+    return ask({
+      title: `Ubah nama ${picked.length} akun`, ok: 'Ubah nama',
+      text: 'Pakai {n} untuk nomor urut (1, 2, 3 ...) menurut urutan di tabel, misalnya akun-{n}. Nama lama diganti.',
+      fields: [{ name: 'pattern', label: 'Pola nama', value: 'akun-{n}', max: 60 }],
+      submit: async v => {
+        const ids = mgrRows().filter(a => ui.mgr.sel.has(a.id)).map(a => a.id);
+        const report = await invoke('rename_accounts', { ids, pattern: v.pattern });
+        await mgrDone(`${report.done} akun diganti namanya.`, report);
+      },
+    });
+  },
+  'mgr-platform': () => {
+    const picked = selection();
+    if (!picked.length) return;
+    return pickDialog({
+      title: `Ubah platform ${picked.length} akun`, ok: 'Ubah platform', label: 'Platform baru',
+      text: 'Akun memakai alamat dan domain platform baru itu. Akun yang panelnya masih terbuka ditolak: tutup panelnya dulu. Sesi login tidak dihapus, tetapi situs lain bisa meminta login ulang.',
+      options: ui.state.sites.map(s => ({ value: s.id, label: s.name })),
+      submit: async site => { const report = await invoke('move_accounts_platform', { ids: [...ui.mgr.sel], site }); await mgrDone(`${report.done} akun dipindah platform.`, report); },
+    });
+  },
+  'mgr-category': () => {
+    const picked = selection();
+    if (!picked.length) return;
+    return pickDialog({
+      title: `Ubah kategori ${picked.length} akun`, ok: 'Ubah kategori', label: 'Kategori',
+      options: [{ value: '', label: 'Tanpa kategori' }, ...ui.state.categories.map(c => ({ value: c.id, label: c.name }))],
+      submit: async category => { const report = await invoke('set_accounts_category', { ids: [...ui.mgr.sel], category: category || null }); await mgrDone(`${report.done} akun diubah kategorinya.`, report); },
+    });
+  },
+  'mgr-delete': () => {
+    const picked = selection();
+    if (!picked.length) return;
+    const open = picked.filter(a => a.live).length;
+    return ask({
+      title: `Hapus ${picked.length} akun?`, ok: 'Hapus akun', danger: true,
+      text: `${picked.length} akun dihapus dari daftar${open ? `; ${open} panel yang terbuka ikut ditutup` : ''}. Secara bawaan sesi login dan data panelnya tetap tersimpan di PC ini (tidak bisa dipakai lagi dari RJ Tools). Centang kotak di bawah hanya bila sesi juga harus dihapus; itu tidak bisa dibatalkan.`,
+      fields: [{ name: 'drop', type: 'check', label: 'Hapus juga sesi login dan data panelnya dari PC ini' }],
+      submit: async v => {
+        const report = await invoke('delete_accounts', { ids: picked.map(a => a.id), dropSessions: Boolean(v.drop) });
+        await mgrDone(`${report.removed} akun dihapus${v.drop ? (report.sessionsRemain ? '; sebagian data sesi belum terhapus dari disk' : ' beserta sesinya') : ', sesi tetap tersimpan di PC'}.`);
+      },
+    });
+  },
+};
+
+// ---------- platforms ----------
+function siteDialog(site) {
+  return ask({
+    title: site ? `Ubah platform: ${site.name}` : 'Tambah platform', ok: 'Simpan',
+    text: 'Akun baru dari platform ini langsung memakai alamat dan domain di sini; tidak perlu mengisinya lagi. Akun yang sudah ada tidak berubah alamat atau domainnya.',
+    fields: [
+      { name: 'name', label: 'Nama platform', value: site?.name ?? '', max: 60 },
+      { name: 'address', label: 'Alamat awal', value: site?.startUrl ?? '', placeholder: 'https://contoh.com' },
+      { name: 'domains', label: 'Daftar domain (opsional, pisahkan dengan koma)', value: site?.domains?.join(', ') ?? '' },
+    ],
+    submit: async v => {
+      await invoke('save_site', { id: site?.id ?? null, name: v.name, address: v.address, domains: v.domains });
+      say(`Platform "${v.name.trim()}" disimpan.`);
+    },
+  });
+}
+
+// ---------- scripts ----------
+function scriptDialog(script) {
+  return ask({
+    title: script ? `Ubah skrip: ${script.name}` : 'Tambah skrip', ok: 'Simpan',
+    text: 'Tempel skrip Anda (boleh berawalan javascript:). Skrip berjalan sebagai halaman yang sedang login di akun yang dipilih, hanya saat Anda menekan tombolnya. Skrip tempelan dari orang lain bisa mencuri sesi atau akun Anda: jangan tempel skrip yang tidak Anda baca dan percaya.',
+    fields: [
+      { name: 'name', label: 'Nama (muncul di tombol)', value: script?.name ?? '', max: 40 },
+      { name: 'code', type: 'area', label: 'Isi skrip', value: script?.code ?? '', placeholder: 'javascript:(function(){ ... })()' },
+    ],
+    submit: async v => {
+      await invoke('save_script', { id: script?.id ?? null, name: v.name, code: v.code });
+      say(`Skrip "${v.name.trim()}" disimpan.`);
+    },
+  });
+}
+
+/** One panel only: the one selected (exactly one), else the only one shown. The backend checks it again. */
+async function runScript(id) {
+  const open = G.shownIds(ui.state.view).filter(x => account(x)?.live);
+  const picked = open.filter(x => ui.selected.has(x));
+  const targets = picked.length ? picked : open;
+  if (targets.length !== 1) throw new Error('Pilih satu panel dulu (menu panel, Pilih panel), lalu tekan tombol skrip. Skrip hanya jalan di satu panel.');
+  const script = ui.state.scripts.find(x => x.id === id), target = account(targets[0]);
+  const run = async () => { await invoke('run_script', { id, account: target.id }); say(`Skrip "${script.name}" dijalankan di "${target.label}".`); };
+  if (picked.length) return run(); // the user picked this panel themselves
+  // Nothing picked: the only panel shown is the target. Name it first, so a click never runs on a panel by surprise.
+  return ask({
+    title: `Jalankan "${script.name}" di "${target.label}"?`, ok: 'Jalankan',
+    text: `Tidak ada panel yang dipilih, jadi skrip akan jalan di satu-satunya panel yang tampil: "${target.label}" (${target.origin}). Skrip berjalan sebagai halaman yang sedang login di akun itu dan bisa membaca atau mengubah apa pun di sana.`,
+    submit: run,
+  });
+}
+
+const selectedCategoryValue = () => (ui.category === 'all' || ui.category === 'uncategorized') ? '' : ui.category;
+function addDialog() {
+  if (!ui.state.sites.length) { update({ tab: 'sites' }); return problem('Belum ada platform. Tambah dulu di tab Platform, lalu tambah akun.'); }
+  return ask({
+    title: 'Tambah akun', ok: 'Tambah',
+    text: 'Sesi tiap akun terpisah. Username dan password bersifat opsional; password disimpan terenkripsi di PC ini (Windows DPAPI) dan tidak dikirim lewat MCP/agent RJ Tools, log, atau panel lain, tetapi program atau agent lain yang berjalan sebagai pengguna Windows yang sama bisa membuka data terenkripsi itu. Tidak ada isi otomatis ke halaman: login tetap Anda ketik sendiri di panel. Kode (OTP) tidak disimpan.',
+    fields: [
+      { name: 'site', label: 'Platform', options: ui.state.sites.map(s => ({ value: s.id, label: s.name })) },
+      { name: 'label', label: 'Nama akun (bebas)', max: 60 },
+      { name: 'username', label: 'Username atau email (opsional)', max: 120 },
+      { name: 'password', type: 'password', label: 'Password (opsional)', max: 256 },
+      ...(ui.state.categories.length ? [{ name: 'category', label: 'Kategori', options: categoryOptions(), value: selectedCategoryValue() }] : []),
+    ],
+    submit: async v => {
+      const id = await invoke('add_account', { site: v.site, label: v.label, address: '', domains: '', username: v.username || null, password: v.password || null });
       // The account exists now: failing here must not keep the dialog open, or a retry would add it twice.
       if (v.category) await invoke('set_account_category', { id, category: v.category }).catch(problem);
       ui.state = await invoke('get_state');
@@ -390,82 +690,23 @@ function addDialog() {
   });
 }
 
-function cookieImportDialog() {
-  ui.cookiePreview = null;
-  const spec = {
-    title: 'Tempel cookie', ok: 'Impor', cookieImport: true,
-    text: 'Tempel hanya cookie milik Anda atau yang Anda berwenang pakai. Clipboard dibaca sekali setelah tombol Tempel diklik. Cookie setara kunci akun; Windows mungkin menyimpan riwayat atau sinkronisasi clipboard.',
-    fields: [
-      { name: 'label', label: 'Nama akun', max: 60 },
-      ...(ui.state?.categories?.length ? [{ name: 'category', label: 'Kategori', options: categoryOptions(), value: selectedCategoryValue() }] : []),
-      { name: 'address', label: 'Alamat awal', placeholder: 'https://contoh.test/', cookieInput: true },
-      { name: 'domains', label: 'Domain yang diizinkan', placeholder: 'contoh.test', cookieInput: true },
-      { name: 'format', label: 'Format clipboard', options: [{ value: 'json', label: 'JSON array cookie' }, { value: 'header', label: 'Cookie header' }], value: 'json', cookieInput: true },
-      { name: 'origin', label: 'Origin target HTTPS (wajib untuk header)', placeholder: 'https://contoh.test', cookieInput: true },
-      { name: 'authorized', label: 'Akun ini milik saya atau saya berwenang memakainya', type: 'checkbox', required: true },
-    ],
-    submit: async values => {
-      if (values.authorized !== 'on') throw new Error('Centang pernyataan kepemilikan atau izin.');
-      if (!ui.cookiePreview?.token) throw new Error('Tempel dan periksa cookie sebelum impor.');
-      const result = await invoke('import_cookies', { token: ui.cookiePreview.token, label: values.label, category: values.category || null });
-      ui.cookiePreview = null;
-      ui.state = await invoke('get_state');
-      say(`${result.written} cookie ditulis. Status login belum dijamin; periksa panel.`);
-    },
-  };
-  if (asking && $('dialog').open) {
-    update({ dialog: { ...spec, opener: ui.dialog?.opener, key: performance.now() }, dialogError: '' });
-    requestAnimationFrame(() => $('dialog-fields').querySelector('input, select')?.focus());
-  } else return ask(spec);
-}
-
-function cookieImportAccountDialog(a) {
+/** One box to paste into, one button: the cookies go into the page this account has open. The app takes the
+ *  address and the allowed domains from that panel, and refuses if its origin is no longer the one shown here.
+ *  The pasted text is handed straight on: never kept in `ui`, shown, or logged. */
+function cookieDialog(a) {
   if (!a) return;
-  ui.cookiePreview = null;
-  const host = hostOf(a.origin);
   return ask({
-    title: `Tempel cookie: ${a.label}`, ok: 'Impor', cookieImport: true,
-    text: 'Cookie akan ditulis ke sesi akun ini. Tempel hanya cookie milik Anda atau yang Anda berwenang pakai. Clipboard dibaca sekali setelah tombol Tempel diklik.',
-    fields: [
-      { name: 'address', label: 'Alamat awal', value: a.origin, placeholder: 'https://contoh.test/', cookieInput: true },
-      { name: 'domains', label: 'Domain yang diizinkan', value: host, placeholder: 'contoh.test', cookieInput: true },
-      { name: 'format', label: 'Format clipboard', options: [{ value: 'json', label: 'JSON array cookie' }, { value: 'header', label: 'Cookie header' }], value: 'json', cookieInput: true },
-      { name: 'origin', label: 'Origin target HTTPS (wajib untuk header)', value: a.origin, placeholder: 'https://contoh.test', cookieInput: true },
-      { name: 'authorized', label: 'Akun ini milik saya atau saya berwenang memakainya', type: 'checkbox', required: true },
-    ],
+    title: 'Impor cookie', ok: 'Impor',
+    text: 'Tempel hanya cookie milik Anda atau yang berwenang Anda pakai. Cookie setara kunci akun, dan cookie yang sudah tertulis tidak bisa dibatalkan.',
+    target: { label: a.label, origin: a.origin },
+    fields: [{ name: 'cookies', type: 'cookies', label: 'Cookie' }],
     submit: async values => {
-      if (values.authorized !== 'on') throw new Error('Centang pernyataan kepemilikan atau izin.');
-      if (!ui.cookiePreview?.token) throw new Error('Tempel dan periksa cookie sebelum impor.');
-      const result = await invoke('import_cookies_to_account', { id: a.id, token: ui.cookiePreview.token });
-      ui.cookiePreview = null;
+      if (!values.cookies.trim()) throw new Error('Kolom cookie masih kosong. Tempel cookie, lalu tekan Impor.');
+      const result = await invoke('import_cookie_text', { id: a.id, origin: a.origin, text: values.cookies });
       ui.state = await invoke('get_state');
-      say(`${result?.written ?? 0} cookie ditulis ke "${a.label}". Status login belum dijamin; periksa panel.`);
+      say(`${result.written} cookie ditulis ke "${a.label}"${result.skipped ? `, ${result.skipped} dilewati` : ''}. Periksa panel untuk memastikan sudah login.`);
     },
   });
-}
-
-async function pasteCookies() {
-  const values = Object.fromEntries(new FormData($('dialog-form')));
-  update({ cookiePreview: null, dialogError: '' });
-  try {
-    const preview = await invoke('preview_cookies', {
-      format: values.format,
-      address: values.address ?? '',
-      origin: values.origin ?? '',
-      domains: values.domains ?? '',
-    });
-    update({ cookiePreview: preview });
-  } catch (error) {
-    // The dock's notice line is behind the modal: the message belongs inside the dialog.
-    update({ dialogError: String(error?.message ?? error) });
-  }
-}
-
-export async function invalidateCookiePreview() {
-  if (!ui.dialog?.cookieImport || !ui.cookiePreview) return;
-  ui.cookiePreview = null;
-  update({ cookiePreview: null });
-  await invoke('discard_cookie_preview');
 }
 
 // ---------- sidebar ----------
@@ -479,8 +720,10 @@ async function toggleRail() {
   const mini = !ui.mini;
   localStorage.setItem('rj-rail', mini ? 'mini' : 'penuh');
   await freeze();
+  const columns = [document.querySelector('.side'), document.querySelector('main')];
+  const before = reducedMotion() ? null : Flip.getState(columns);
   applyRail(mini);
-  await new Promise(done => setTimeout(done, reducedMotion() ? 30 : 260));
+  if (before) await settle([Flip.from(before, { ...FLIP, targets: columns })], 900).then(() => gsap.set(columns, { clearProps: 'transform,width,height' }));
   await unfreeze();
 }
 
@@ -491,23 +734,88 @@ function showTab(name) {
 
 // ---------- multi-select & sync ----------
 function toggleSelect(id) {
-  if (!id || !account(id)) return;
+  if (!id || !ui.state?.view.panels.includes(id)) return;
   const next = new Set(ui.selected);
   if (next.has(id)) next.delete(id);
   else next.add(id);
-  update({ selected: next, lastSelectedId: id });
+  anchor = id;
+  update({ selected: next });
+}
+let anchor = null; // where Shift+click starts its range
+function selectRange(id) {
+  const ids = G.shownIds(ui.state.view);
+  const from = ids.indexOf(anchor), to = ids.indexOf(id);
+  if (from < 0) return toggleSelect(id);
+  update({ selected: new Set([...ui.selected, ...ids.slice(Math.min(from, to), Math.max(from, to) + 1)]) });
 }
 
-function rangeSelect(id) {
-  if (!id || !account(id)) return;
-  const ids = [...document.querySelectorAll('#accounts li[data-account]')].map(n => n.dataset.account);
-  const from = ids.indexOf(ui.lastSelectedId), to = ids.indexOf(id);
-  if (from < 0 || to < 0) return toggleSelect(id);
-  const next = new Set(ui.selected);
-  const lo = Math.min(from, to), hi = Math.max(from, to);
-  for (let i = lo; i <= hi; i++) next.add(ids[i]);
-  update({ selected: next, lastSelectedId: id });
+// ---------- one or many panels ----------
+/** Minimize: out of the grid but still alive; the panels wait in the tray at the bottom. */
+async function minimize(ids) {
+  const targets = ids.filter(id => ui.state.view.panels.includes(id));
+  if (!targets.length) return;
+  for (const id of targets) minimizedAt.set(id, ui.state.view.panels.indexOf(id));
+  await setView(targets.reduce(G.hide, ui.state.view), { glide: true });
 }
+
+function restored(view, id) {
+  let next = G.show(view, id, ui.state.maxInGrid);
+  const was = minimizedAt.get(id);
+  if (was !== undefined && !view.panels.includes(id)) next = G.move(next, id, was - next.panels.indexOf(id));
+  minimizedAt.delete(id);
+  return next;
+}
+
+async function restoreAll() {
+  const hidden = ui.state.accounts.filter(a => a.live && !ui.state.view.panels.includes(a.id)).map(a => a.id)
+    .sort((a, b) => (minimizedAt.get(a) ?? Infinity) - (minimizedAt.get(b) ?? Infinity));
+  const room = Math.max(0, ui.state.maxInGrid - ui.state.view.panels.length);
+  if (!hidden.length) return;
+  await setView(hidden.slice(0, room).reduce(restored, ui.state.view), { glide: true });
+  if (hidden.length > room) say(`${room} panel dipulihkan (batas grid ${ui.state.maxInGrid} panel).`);
+}
+
+/** Closing only unloads panels: accounts and their saved data stay. One question covers all of them. */
+function closePanels(ids, linked = 0) {
+  const targets = ids.map(account).filter(a => a && (a.live || ui.state.view.panels.includes(a.id)));
+  if (!targets.length) return;
+  const one = targets.length === 1;
+  const names = targets.map(a => a.label).join(', ');
+  return ask({
+    title: one ? `Tutup panel: ${targets[0].label}?` : `Tutup ${targets.length} panel?`, ok: one ? 'Tutup panel' : `Tutup ${targets.length} panel`, danger: true,
+    text: `${linked ? `Kendali bersama aktif: ${linked} panel lain ikut tertutup. ` : ''}${one ? '' : `${names}. Akun dan data tersimpannya tidak dihapus. `}Memori panel dibebaskan. Cookie sesi dan data sementara situs hilang, sehingga akun bisa keluar sendiri; isian dan posisi halaman juga hilang. Untuk menghemat memori tanpa risiko itu, pakai "Tidurkan".`,
+    submit: async () => {
+      // Out of the layout first, and the cards off the screen at once: a card left behind shows
+      // "Memuat panel…", and placing it would open the panel again.
+      const open = targets.map(a => a.id).filter(id => account(id));
+      if (open.some(id => ui.state.view.panels.includes(id))) await invoke('set_view', { view: open.reduce(G.hide, ui.state.view) });
+      ui.state = await invoke('get_state');
+      pruneSelection();
+      for (const id of open) { minimizedAt.delete(id); forgetStill(id); }
+      renderGrid(true); // the panels are frozen under the dialog, so only the HTML cards move
+      const failed = [];
+      for (const id of open) await invoke('close_panel', { id }).catch(error => failed.push(`${account(id)?.label ?? id}: ${error?.message ?? error}`));
+      ui.state = await invoke('get_state');
+      if (failed.length) throw new Error(failed.join(' · '));
+      say(one ? 'Panel ditutup. Akun tetap tersimpan.' : `${open.length} panel ditutup. Akun tetap tersimpan.`);
+    },
+  });
+}
+const others = id => ui.state.view.panels.filter(p => p !== id);
+
+/** The synced followers of a panel that leads (or of any synced panel while nobody leads yet): a control on the
+ *  leader runs in them too. A control on a follower acts on that follower only. */
+function followersOf(a) {
+  const s = ui.state?.sync;
+  if (!a || !s?.enabled || s.paused || !s.accounts.includes(a.id) || (s.leader && s.leader !== a.id)) return [];
+  return s.accounts.filter(id => id !== a.id && s.statuses?.[id] === 'synced' && account(id));
+}
+
+
+const selectAll = () => update({ selected: new Set(G.shownIds(ui.state.view)) });
+
+/** Where a minimized panel was, so restoring puts it back there. */
+const minimizedAt = new Map();
 
 function setsEqual(a, b) {
   if (a.size !== b.size) return false;
@@ -516,34 +824,19 @@ function setsEqual(a, b) {
 }
 
 const actions = {
+  ...mgrActions,
   add: addDialog,
-  'cookie-import': cookieImportDialog,
-  'cookie-import-account': a => cookieImportAccountDialog(a),
-  'paste-cookies': pasteCookies,
-  'toggle-select': (_, id, event) => { if (event?.shiftKey) rangeSelect(id); else toggleSelect(id); },
-  'select-all-panels': () => {
-    const shown = ui.state ? G.shownIds(ui.state.view) : [];
-    const ids = shown.length ? shown : [...document.querySelectorAll('#accounts li[data-account]')].map(n => n.dataset.account);
-    update({ selected: new Set(ids), lastSelectedId: ids.at(-1) ?? null });
-  },
-  'clear-select': () => update({ selected: new Set(), lastSelectedId: null }),
-  'show-selected': async () => {
-    if (!ui.state || !ui.selected.size) return;
-    let view = ui.state.view;
-    let added = 0, skipped = 0;
-    for (const id of ui.selected) {
-      if (!account(id)) continue;
-      if (view.panels.includes(id)) {
-        view = G.show(view, id, ui.state.maxInGrid);
-        continue;
-      }
-      if (view.panels.length >= ui.state.maxInGrid) { skipped++; continue; }
-      view = G.show(view, id, ui.state.maxInGrid);
-      added++;
-    }
-    await setView(view, { glide: true });
-    if (skipped > 0) say(`${added} panel ditampilkan (batas grid ${ui.state.maxInGrid} panel).`);
-  },
+  'cookie-import-account': a => cookieDialog(a),
+  'toggle-select': (_, id) => toggleSelect(id),
+  'select-all-panels': selectAll,
+  'clear-select': () => update({ selected: new Set() }),
+  'minimize-selected': () => minimize([...ui.selected]),
+  'close-selected': () => closePanels([...ui.selected]),
+  'minimize-others': a => minimize(others(a.id)),
+  'close-others': a => closePanels(others(a.id)),
+  'restore-all': restoreAll,
+  first: async a => setView(G.move(ui.state.view, a.id, -ui.state.view.panels.length), { glide: true }),
+  last: async a => setView(G.move(ui.state.view, a.id, ui.state.view.panels.length), { glide: true }),
   'sync-start': async () => {
     if (ui.selected.size < 2) return;
     await invoke('set_sync_control', { accounts: [...ui.selected], enabled: true, paused: false });
@@ -584,7 +877,38 @@ const actions = {
     if (ui.mini) { update({ openRow: id }); await toggleRail(); }
     document.querySelector(`#accounts li[data-account="${id}"] .sitem`)?.focus();
   },
-  more: a => (ui.menu ? closeMenu({ focus: true }) : openMenu(a.id)),
+  more: a => toggleMenu({ kind: 'card', id: a.id, anchor: `#grid .card[data-account="${a.id}"] [data-do="more"]` }),
+  'category-menu': () => toggleMenu({ kind: 'category', anchor: '#category-filter', value: $('category-filter').value }),
+  layouts: () => toggleMenu({ kind: 'layouts', anchor: '#layouts' }),
+  'columns-menu': () => toggleMenu({ kind: 'columns', anchor: '#columns-btn', value: ui.state.view.preset }),
+  'set-columns': async (_, id) => {
+    const preset = `custom:${id}`;
+    if (G.isPreset(preset)) await setView(G.withPreset(ui.state.view, preset), { glide: true });
+  },
+  'site-add': () => siteDialog(null),
+  'site-edit': (_, id) => siteDialog(ui.state.sites.find(s => s.id === id)),
+  'site-delete': (_, id) => {
+    const site = ui.state.sites.find(s => s.id === id);
+    if (!site) return;
+    const used = ui.state.accounts.filter(a => a.site === site.id).length;
+    return ask({
+      title: `Hapus platform: ${site.name}?`, ok: 'Hapus platform', danger: true,
+      text: `${used ? `${used} akun terdampak: akun, sesi, dan datanya tetap ada, dengan alamat dan domain yang sudah tersimpan di akun itu. ` : 'Belum ada akun dari platform ini. '}Yang hilang hanya platformnya, jadi akun baru tidak bisa dibuat darinya lagi.`,
+      submit: async () => { await invoke('delete_site', { id: site.id }); say(`Platform "${site.name}" dihapus.`); },
+    });
+  },
+  'script-add': () => scriptDialog(null),
+  'script-edit': (_, id) => scriptDialog(ui.state.scripts.find(x => x.id === id)),
+  'script-delete': (_, id) => {
+    const script = ui.state.scripts.find(x => x.id === id);
+    if (!script) return;
+    return ask({
+      title: `Hapus skrip: ${script.name}?`, ok: 'Hapus skrip', danger: true,
+      text: 'Teks skrip ini dihapus dari PC ini. Halaman yang sudah menjalankannya tidak berubah.',
+      submit: async () => { await invoke('delete_script', { id: script.id }); say(`Skrip "${script.name}" dihapus.`); },
+    });
+  },
+  'script-run': (_, id) => runScript(id),
   categories: () => categoriesDialog(),
   filter: (_, id) => update({ category: id }),
   move: a => ask({
@@ -607,6 +931,7 @@ const actions = {
     text: 'Data sesi akun ini di PC dihapus dan Anda harus login lagi. Ini belum tentu mencabut sesi di server situs: untuk itu logout juga di situsnya.',
     submit: async () => {
       const gone = await invoke('logout_account', { id: a.id });
+      forgetStill(a.id);
       say(gone ? 'Sesi lokal dihapus.' : 'Akun sudah logout di RJ Tools, tetapi data sesi lama belum terhapus seluruhnya.');
     },
   }),
@@ -615,40 +940,49 @@ const actions = {
     text: 'Entri akun dan seluruh data sesinya di PC dihapus permanen. File yang sudah diunduh tetap ada, begitu juga riwayatnya di daftar Unduhan (nama akun dan alamat situs). Ini belum tentu mencabut sesi di server situs.',
     submit: async () => {
       const gone = await invoke('delete_account', { id: a.id });
+      forgetStill(a.id);
       say(gone ? 'Akun dihapus.' : 'Akun dihapus dari daftar, tetapi data sesinya belum terhapus seluruhnya.');
     },
   }),
-  close: a => ask({
-    title: `Tutup panel: ${a.label}?`, ok: 'Tutup panel', danger: true,
-    text: 'Memori panel dibebaskan. Cookie sesi dan data sementara situs hilang, sehingga akun bisa keluar sendiri; isian dan posisi halaman juga hilang. Untuk menghemat memori tanpa risiko itu, pakai "Tidurkan".',
-    submit: async () => {
-      if (ui.state.view.panels.includes(a.id)) await invoke('set_view', { view: G.hide(ui.state.view, a.id) });
-      ui.state = await invoke('get_state');
-      await invoke('close_panel', { id: a.id });
-      say('Panel ditutup. Akun tetap tersimpan.');
-    },
-  }),
-  show: async a => setView(G.show(ui.state.view, a.id, ui.state.maxInGrid), { glide: true }),
-  hide: async a => setView(G.hide(ui.state.view, a.id), { glide: true }),
+  close: a => { const group = followersOf(a); return closePanels([a.id, ...group], group.length); },
+  show: async a => setView([a.id, ...followersOf(a)].reduce(restored, ui.state.view), { glide: true }),
+  hide: a => minimize([a.id, ...followersOf(a)]),
   left: async a => setView(G.move(ui.state.view, a.id, -1), { glide: true }),
   right: async a => setView(G.move(ui.state.view, a.id, 1), { glide: true }),
   max: async a => setView({ ...ui.state.view, maximized: ui.state.view.maximized === a.id ? null : a.id }, { glide: true }),
   sleep: async a => {
     say(`Menidurkan "${a.label}"…`);
     await queue;
-    try { await invoke('sleep_panel', { id: a.id }); say(`"${a.label}" tidur.`); }
+    const group = followersOf(a);
+    try {
+      await invoke('sleep_panel', { id: a.id });
+      for (const id of group) await invoke('sleep_panel', { id }).catch(problem);
+      say(group.length ? `"${a.label}" dan ${group.length} panel lain tidur.` : `"${a.label}" tidur.`);
+    }
     catch (error) { say(''); throw error; }
     finally { await refresh(); }
   },
-  wake: async a => { try { await invoke('wake_panel', { id: a.id }); say(`"${a.label}" bangun.`); } finally { await refresh(); } },
+  wake: async a => {
+    const group = followersOf(a);
+    try {
+      await invoke('wake_panel', { id: a.id });
+      for (const id of group) await invoke('wake_panel', { id }).catch(problem);
+      say(`"${a.label}" bangun.`);
+    } finally { await refresh(); }
+  },
   reload: a => invoke('panel_action', { id: a.id, action: 'reload' }),
   home: a => invoke('panel_action', { id: a.id, action: 'home' }),
   popup: async a => { await invoke('panel_action', { id: a.id, action: 'popup' }); await refresh(); },
   'dismiss-popup': async a => { await invoke('panel_action', { id: a.id, action: 'dismiss-popup' }); await refresh(); },
   reveal: (_, id) => invoke('reveal_download', { id: Number(id) }),
-  'save-slot': async () => { const slot = Number($('slot').value); await invoke('save_slot', { slot }); say(`Tata letak ${slot + 1} disimpan.`); await refresh(); },
-  'load-slot': async () => {
-    const slot = Number($('slot').value);
+  'save-slot': async (_, __, data) => {
+    const slot = Number(data.slot);
+    await invoke('save_slot', { slot });
+    say(`Tata letak ${slot + 1} disimpan.`);
+    await refresh();
+  },
+  'load-slot': async (_, __, data) => {
+    const slot = Number(data.slot);
     startGlide();
     await invoke('load_slot', { slot });
     say(`Tata letak ${slot + 1} dimuat.`);
@@ -680,12 +1014,8 @@ async function onClick(event) {
   try {
     if (preset) return await setView(G.withPreset(ui.state.view, preset.dataset.preset), { glide: true });
     if (target) {
-      if (target.dataset.do === 'row') {
-        if (event.ctrlKey || event.metaKey) return toggleSelect(target.dataset.id);
-        if (event.shiftKey) return rangeSelect(target.dataset.id);
-      }
       if (target.dataset.do !== 'dismiss') update({ error: '' });
-      await actions[target.dataset.do](account(target.dataset.id), target.dataset.id, event);
+      await actions[target.dataset.do](account(target.dataset.id), target.dataset.id, target.dataset);
     }
   } catch (error) { problem(error); }
 }
@@ -705,11 +1035,41 @@ function onContextMenu(event) {
 }
 
 // ---------- keyboard and pointer: reorder, resize and marquee block-select ----------
+/** Panel shortcuts. They act on the selection, else on the panel that has the focus. */
+function panelShortcut(event) {
+  if ($('dialog').open || ui.menu || !ui.state || event.target.closest?.(EDITABLE)) return null;
+  const focused = event.target.closest?.('#grid .card')?.dataset.account;
+  const targets = ui.selected.size ? [...ui.selected] : focused ? [focused] : [];
+  const key = event.key.toLowerCase(), ctrl = (event.ctrlKey || event.metaKey) && !event.altKey;
+  const onTitle = Boolean(focused) && event.target.classList?.contains('title');
+  if (ctrl && key === 'm') return event.shiftKey ? restoreAll : targets.length ? () => minimize(targets) : null;
+  if (ctrl && !event.shiftKey && key === 'w') return () => closePanels(targets);
+  if (onTitle && !ctrl && !event.altKey && key === 'enter') return () => actions.max(account(focused));
+  if (onTitle && !ctrl && !event.altKey && key === ' ') return () => toggleSelect(focused);
+  if (focused && event.altKey && (key === 'home' || key === 'end')) return () => actions[key === 'home' ? 'first' : 'last'](account(focused));
+  return null;
+}
+
 async function onKeyDown(event) {
+  if (drag && event.key === 'Escape') { event.preventDefault(); return endDrag(event, true); }
+  const shortcut = panelShortcut(event);
+  if (shortcut) {
+    event.preventDefault();
+    if (event.repeat) return; // a held key must not act twice
+    try { await shortcut(); } catch (error) { problem(error); }
+    return;
+  }
   if (ui.menu && event.key === 'Escape') { event.preventDefault(); return closeMenu({ focus: ui.menu.kind !== 'context' }); }
   if (!ui.menu && !$('dialog').open && ui.selected.size > 0 && event.key === 'Escape') {
     event.preventDefault();
-    return update({ selected: new Set(), lastSelectedId: null });
+    return update({ selected: new Set() });
+  }
+  // Ctrl+A selects every panel on screen. In a text field it stays "select all text".
+  if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'a') {
+    if (event.target.closest?.(EDITABLE) || $('dialog').open) return;
+    event.preventDefault();
+    if (!ui.menu && ui.state) selectAll();
+    return;
   }
   const step = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
   if (!step || $('dialog').open) return;
@@ -719,7 +1079,8 @@ async function onKeyDown(event) {
     if (gutter) {
       event.preventDefault();
       const border = Number(gutter.dataset.border);
-      await setView(G.resize(ui.state.view, border, step * 0.1));
+      await setView(G.resize(ui.state.view, border, step * 0.1), { glide: true });
+      await motion;
       document.querySelector(`.gutter[data-border="${border}"]`)?.focus();
     } else if (section && event.altKey) {
       event.preventDefault();
@@ -730,7 +1091,7 @@ async function onKeyDown(event) {
       const columns = G.shape(ui.state.view).columns;
       const column = G.shownIds(ui.state.view).indexOf(section.dataset.account) % columns;
       const last = column === columns - 1;
-      await setView(G.resize(ui.state.view, last ? column - 1 : column, (last ? -step : step) * 0.1));
+      await setView(G.resize(ui.state.view, last ? column - 1 : column, (last ? -step : step) * 0.1), { glide: true });
     }
   } catch (error) { problem(error); }
 }
@@ -754,13 +1115,13 @@ function rectsIntersect(a, b) {
   return a.left <= b.right && a.right >= b.left && a.top <= b.bottom && a.bottom >= b.top;
 }
 
-function startMarquee(scope, event) {
+function startMarquee(event) {
   marquee = {
-    scope,
     startX: event.clientX,
     startY: event.clientY,
     additive: event.ctrlKey || event.metaKey,
     base: new Set(ui.selected),
+    clicked: event.shiftKey ? event.target.closest?.('#grid .card')?.dataset.account : null,
     active: false,
     frozen: null,
   };
@@ -789,9 +1150,8 @@ function onMarqueeMove(event) {
     box.style.height = `${height}px`;
   }
   const rect = { left, top, right: left + width, bottom: top + height };
-  const selector = marquee.scope === 'accounts' ? '#accounts li[data-account]' : '#grid .card[data-account]';
   const next = marquee.additive ? new Set(marquee.base) : new Set();
-  for (const node of document.querySelectorAll(selector)) {
+  for (const node of document.querySelectorAll('#grid .card[data-account]')) {
     const r = node.getBoundingClientRect();
     if (r.width > 0 && r.height > 0 && rectsIntersect(rect, r)) next.add(node.dataset.account);
   }
@@ -806,71 +1166,143 @@ async function endMarquee() {
   marquee = null;
   const box = $('marquee');
   if (box) box.hidden = true;
+  if (done && !done.active && done.clicked) return selectRange(done.clicked); // Shift+click without a drag
   if (!done || !done.active) return;
   setTimeout(() => { suppressNextClick = false; }, 0);
   try { await done.frozen; } catch (error) { problem(error); }
   await unfreeze();
 }
 
-function onAccountsPointerDown(event) {
-  if (event.button !== 0 || drag || marquee || asking || $('dialog').open) return;
-  if (event.target.closest?.('.detail, .sel-check')) return;
-  startMarquee('accounts', event);
-}
-
 function onPointerDown(event) {
   const gutter = event.target.closest('.gutter');
-  const title = event.target.closest('.title');
+  const header = event.target.closest('#grid .card header');
+  // buttons and the popup and sync rows keep their own clicks
+  const handle = header && !event.target.closest('button, .popup, .sync-row') ? header : null;
+  if (event.button === 1 && handle) return event.preventDefault(); // middle click closes (see onAuxClick), no autoscroll
   if (event.button !== 0 || drag || marquee || asking || $('dialog').open) return;
-  // Grid marquee: drag from empty #grid area, or Shift+drag from a card header (non-button).
-  const inEmptyGrid = event.target === $('grid') || Boolean(event.target.closest('.empty'));
-  const shiftHeader = event.shiftKey && Boolean(event.target.closest('#grid .card header')) && !event.target.closest('button');
-  if (inEmptyGrid || shiftHeader) {
-    startMarquee('grid', event);
+  if (handle && (event.ctrlKey || event.metaKey)) {
+    event.preventDefault();
+    handle.querySelector('.title')?.focus({ preventScroll: true });
+    toggleSelect(handle.closest('.card').dataset.account);
+    return;
+  }
+  // Grid marquee: drag from empty #grid area, or Shift+drag from a card header.
+  if (event.target === $('grid') || event.target.closest('.empty') || (handle && event.shiftKey)) {
+    startMarquee(event);
     event.preventDefault();
     return;
   }
-  if (!gutter && !title) return;
-  const start = { x: event.clientX, y: event.clientY, lastX: event.clientX, frozen: null };
+  if (!gutter && !handle) return;
+  const start = { x: event.clientX, y: event.clientY, pointer: event.pointerId, frozen: null };
   if (gutter) {
-    const columns = [...document.querySelectorAll('#grid .card')].slice(0, G.shape(ui.state.view).columns);
+    const columns = cardNodes().slice(0, G.shape(ui.state.view).columns);
     const border = Number(gutter.dataset.border);
     const pixels = columns[border].offsetWidth + (columns[border + 1]?.offsetWidth ?? columns[border].offsetWidth);
     const { widths } = G.shape(ui.state.view);
     drag = { ...start, border, view: ui.state.view, unitsPerPixel: (widths[border] + widths[border + 1]) / pixels };
+    capture(event.pointerId);
   } else {
-    drag = { ...start, from: title.closest('.card').dataset.account };
+    // Captured only once it really moves: until then a click or double click stays on the header.
+    drag = { ...start, from: handle.closest('.card').dataset.account, view: ui.state.view };
+    handle.querySelector('.title')?.focus({ preventScroll: true });
   }
-  try { $('grid').setPointerCapture(event.pointerId); } catch { /* the pointer is already gone */ }
   event.preventDefault();
 }
+function capture(pointer) {
+  try { $('grid').setPointerCapture(pointer); } catch { /* the pointer is already gone */ }
+}
+const headerOf = event => (event.target.closest?.('button, .popup, .sync-row') ? null : event.target.closest?.('#grid .card header'));
+function onDoubleClick(event) {
+  const header = headerOf(event);
+  if (!header || event.ctrlKey || event.shiftKey) return;
+  const a = account(header.closest('.card').dataset.account);
+  if (a) actions.max(a).catch(problem);
+}
+function onAuxClick(event) {
+  const header = event.button === 1 && headerOf(event);
+  if (!header || $('dialog').open) return;
+  event.preventDefault();
+  closePanels([header.closest('.card').dataset.account])?.catch(problem);
+}
+
+const cardOf = id => document.querySelector(`#grid .card[data-account="${id}"]`);
 function onPointerMove(event) {
   if (!drag) return;
-  drag.lastX = event.clientX;
-  if (!drag.frozen && Math.hypot(event.clientX - drag.x, event.clientY - drag.y) > 4) drag.frozen = freeze().catch(problem);
-  if (drag.border !== undefined) follow(drag, event.clientX);
-  else markDrop(event, drag.from);
+  const point = { clientX: event.clientX, clientY: event.clientY };
+  drag.last = point;
+  if (!drag.frozen && Math.hypot(point.clientX - drag.x, point.clientY - drag.y) > 6) {
+    if (drag.border === undefined) { capture(drag.pointer); ui.moving = true; }
+    const current = drag;
+    drag.frozen = freeze().then(() => { if (drag === current && current.border === undefined) lift(current, current.last); }).catch(problem);
+  }
+  if (drag.border !== undefined) follow(drag, point.clientX);
+  else if (drag.slots) carry(drag, point);
 }
-function markDrop(event, from) {
-  const over = event && document.elementFromPoint(event.clientX, event.clientY)?.closest('#grid .card');
-  for (const node of document.querySelectorAll('#grid .card')) node.classList.toggle('drop', node === over && node.dataset.account !== from);
+/** Pick the card up. The slots are measured once: they do not move when the cards swap places. */
+function lift(d, point) {
+  const nodes = cardNodes();
+  d.slots = nodes.map(n => n.getBoundingClientRect());
+  d.order = nodes.map(n => n.dataset.account);
+  d.home = d.over = d.order.indexOf(d.from);
+  const node = cardOf(d.from);
+  if (!node) return;
+  node.classList.add('is-drag');
+  if (!reducedMotion()) gsap.to(node, { ...LIFT, rotation: point.clientX > d.x ? 2 : -2 });
+  carry(d, point);
+}
+/** The held card follows the pointer; the others glide aside to make room where it would land. */
+function carry(d, { clientX, clientY }) {
+  const over = d.slots.findIndex(r => clientX >= r.left && clientX <= r.right && clientY >= r.top && clientY <= r.bottom);
+  if (over >= 0 && over !== d.over) preview(d, over);
+  const node = cardOf(d.from);
+  if (node) gsap.set(node, { x: clientX - d.x + d.slots[d.home].left - d.slots[d.over].left, y: clientY - d.y + d.slots[d.home].top - d.slots[d.over].top });
+}
+function preview(d, over) {
+  const panels = d.view.panels;
+  const view = G.move(d.view, d.from, panels.indexOf(d.order[over]) - panels.indexOf(d.from));
+  const rest = cardNodes().filter(n => n.dataset.account !== d.from);
+  gsap.killTweensOf(rest);
+  const before = reducedMotion() ? null : Flip.getState(rest);
+  d.over = over;
+  ui.state = { ...ui.state, view };
+  renderGrid();
+  if (before) Flip.from(before, { ...FLIP, targets: rest });
 }
 async function endDrag(event, cancelled) {
   const done = drag;
   drag = null;
   if (!done) return;
-  markDrop(null);
-  const { clientX, clientY } = event;
+  try { $('grid').releasePointerCapture(done.pointer); } catch { /* not captured */ }
   try {
-    const to = cancelled ? null : document.elementFromPoint(clientX, clientY)?.closest('#grid .card')?.dataset.account;
     await done.frozen;
-    if (!cancelled && done.border !== undefined) {
-      follow(done, clientX);
+    if (done.border !== undefined) {
+      if (!cancelled) {
+        follow(done, event.clientX);
+        if (!asking) ui.frozen = false;
+        return await setView(ui.state.view);
+      }
+      ui.state = { ...ui.state, view: done.view };
+      $('grid').style.gridTemplateColumns = columnsOf(G.shape(done.view).widths);
+      return await unfreeze();
+    }
+    if (!done.frozen) return; // a plain click on the header
+    if (done.slots && cancelled && done.over !== done.home) preview(done, done.home);
+    const node = cardOf(done.from);
+    // It drops into its slot with the theme's springy settle; place() waits for that.
+    if (node?.classList.contains('is-drag')) {
+      if (reducedMotion()) gsap.set(node, { clearProps: 'transform' });
+      else { gsap.killTweensOf(node); settle([gsap.to(node, DROP)], 900).then(() => node.classList.remove('is-drag')); }
+      if (reducedMotion()) node.classList.remove('is-drag');
+    }
+    await settling;
+    ui.moving = false;
+    if (done.slots && !cancelled && done.over !== done.home) {
+      // "frozen" stays true until render() has drawn the saved order and place() put the panels back.
       if (!asking) ui.frozen = false;
       return await setView(ui.state.view);
     }
-    if (done.border === undefined && to && to !== done.from) return await setView(G.swap(ui.state.view, done.from, to), { glide: true });
   } catch (error) { problem(error); }
+  ui.moving = false;
   await unfreeze();
 }
 
@@ -904,14 +1336,13 @@ export function init() {
     resizeFrame = requestAnimationFrame(() => { if (ui.state && !ui.frozen && !drag && !marquee?.active && !motion) { renderGrid(); place(); } });
   });
   const onTheme = () => applyTheme(savedTheme());
-  const accountsList = $('accounts');
   const listeners = [
     [document, 'click', onClick], [document, 'keydown', onKeyDown], [document, 'contextmenu', onContextMenu], [dark, 'change', onTheme],
     [$('search'), 'input', e => update({ search: e.target.value })],
-    [accountsList, 'pointerdown', onAccountsPointerDown],
     [window, 'pointermove', onMarqueeMove], [window, 'pointerup', endMarquee], [window, 'pointercancel', endMarquee],
     [grid, 'pointerdown', onPointerDown], [grid, 'pointermove', onPointerMove],
-    [grid, 'pointerup', e => endDrag(e, false)], [grid, 'pointercancel', e => endDrag(e, true)],
+    [window, 'pointerup', e => endDrag(e, false)], [window, 'pointercancel', e => endDrag(e, true)],
+    [grid, 'dblclick', onDoubleClick], [grid, 'auxclick', onAuxClick],
   ];
   for (const [target, type, fn] of listeners) target.addEventListener(type, fn);
   window.rjChanged = () => refresh();

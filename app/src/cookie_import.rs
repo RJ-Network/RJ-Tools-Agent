@@ -1,35 +1,15 @@
-//! Cookie import is shell-only. Values stay in this module's short-lived Rust memory and never enter
-//! serializable app state, notices, errors, or logs.
+//! Cookie import is shell-only. The pasted text and the cookie values stay in the Rust memory of one command:
+//! never in app state, notices, errors, logs or agent replies. Nothing that holds them derives `Debug`.
 
-use rj_core::{policy, store::new_id};
-use serde::Serialize;
+use rj_core::policy;
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::Url;
 
 const MAX_TEXT_BYTES: usize = 1_048_576;
 const MAX_COOKIES: usize = 500;
 const MAX_COOKIE_BYTES: usize = 4096;
-const PREVIEW_TTL: Duration = Duration::from_secs(300);
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Format {
-    Json,
-    Header,
-}
-
-impl Format {
-    fn parse(value: &str) -> Result<Self, String> {
-        match value {
-            "json" => Ok(Self::Json),
-            "header" => Ok(Self::Header),
-            _ => Err("Pilih format JSON atau Cookie header.".into()),
-        }
-    }
-}
-
 pub(crate) struct Cookie {
     source_entry: usize,
     pub(crate) name: String,
@@ -43,136 +23,48 @@ pub(crate) struct Cookie {
     pub(crate) expires: Option<f64>,
 }
 
-#[derive(Serialize)]
-pub(crate) struct CookieMeta {
-    name: String,
-    domain: String,
-    path: String,
-    expires: String,
-    secure: bool,
-    http_only: bool,
-    same_site: String,
-}
-
-#[derive(Serialize)]
-pub(crate) struct Skipped {
+struct Skipped {
     entry: usize,
     reason: &'static str,
 }
 
-type Parsed = (
-    Vec<Cookie>,
-    Vec<Skipped>,
-    Vec<CookieMeta>,
-    Vec<&'static str>,
-);
+type Parsed = (Vec<Cookie>, Vec<Skipped>);
 
-#[derive(Serialize)]
-pub(crate) struct PreviewView {
-    pub(crate) token: String,
-    pub(crate) target: String,
-    pub(crate) accepted: usize,
-    pub(crate) skipped: Vec<Skipped>,
-    pub(crate) cookies: Vec<CookieMeta>,
-    pub(crate) defaults: Vec<&'static str>,
-    pub(crate) has_session: bool,
-    pub(crate) warning: &'static str,
+/// What one paste may write into one account, all checks passed.
+pub(crate) struct Import {
+    pub(crate) cookies: Vec<Cookie>,
+    pub(crate) skipped: usize,
+    pub(crate) page: Url,
 }
 
-struct Pending {
-    token: String,
-    cookies: Vec<Cookie>,
-    start_url: Url,
-    domains: Vec<String>,
-    expires_at: Instant,
-}
-
-static PREVIEW: OnceLock<Mutex<Option<Pending>>> = OnceLock::new();
-
-fn pending() -> &'static Mutex<Option<Pending>> {
-    PREVIEW.get_or_init(|| Mutex::new(None))
-}
-
-pub fn discard() {
-    *pending().lock().unwrap_or_else(|p| p.into_inner()) = None;
-}
-
-/// Called only by the explicit shell button. `read` is invoked once at most and never retried.
-pub fn preview_with_source(
-    format: &str,
-    address: &str,
-    origin: &str,
-    domain_list: &str,
-    read: impl FnOnce() -> Result<String, String>,
-) -> Result<PreviewView, String> {
-    discard();
-    let format = Format::parse(format)?;
-    let start_url = policy::parse_start_url(address)?;
-    let domains = policy::parse_domains(domain_list, &start_url)
-        .map_err(|_| "Daftar domain tidak valid.".to_string())?;
-    let header_origin = if format == Format::Header {
-        Some(parse_origin(origin)?)
-    } else {
-        None
-    };
-    if !allowed_domain(start_url.host_str().unwrap_or_default(), &domains) {
-        return Err("Alamat awal tidak ada dalam daftar domain yang diizinkan.".into());
-    }
-    if header_origin
-        .as_ref()
-        .is_some_and(|url| url.host_str() != start_url.host_str())
-    {
-        return Err("Origin header harus sama dengan host alamat awal.".into());
-    }
-    let text = read()?;
-    if text.is_empty() {
-        return Err("Clipboard kosong atau tidak berisi teks.".into());
+/// `shown` is the origin the dialog displayed; `current` is the origin Rust knows for the account's page.
+/// Cookies are scoped from `current` only; `shown` just has to be identical, so the user wrote where they
+/// were told. `domains` is the account's own list: a paste never widens it.
+pub fn parse_paste(text: &str, shown: &str, current: &str, domains: &[String]) -> Result<Import, String> {
+    if shown != current {
+        return Err("Halaman akun sudah berpindah. Tutup dialog, buka lagi, lalu periksa tujuannya.".into());
     }
     if text.len() > MAX_TEXT_BYTES {
-        return Err("Clipboard melebihi batas 1 MB.".into());
+        return Err("Teks cookie melebihi batas 1 MB.".into());
     }
-    let (cookies, skipped, metas, defaults) = match format {
-        Format::Json => parse_json(&text, &domains)?,
-        Format::Header => parse_header(
-            &text,
-            header_origin.as_ref().expect("validated header origin"),
-            &domains,
-        )?,
+    let text = text.trim_start_matches('\u{feff}').trim();
+    if text.is_empty() {
+        return Err("Kolom cookie masih kosong.".into());
+    }
+    let page = policy::parse_start_url(current).map_err(|_| "Halaman ini tidak bisa menerima cookie.".to_string())?;
+    if !allowed_domain(page.host_str().unwrap_or_default(), domains) {
+        return Err("Situs halaman ini tidak ada dalam daftar domain akun.".into());
+    }
+    let (cookies, skipped) = if text.starts_with('[') {
+        parse_json(text, domains)?
+    } else {
+        parse_header(text, &parse_origin(current)?, domains)?
     };
     if cookies.is_empty() {
-        return Err("Tidak ada cookie yang lolos validasi.".into());
+        let first = skipped.first().map_or_else(String::new, |s| format!(" Entri {}: {}.", s.entry, s.reason));
+        return Err(format!("Tidak ada cookie yang lolos validasi.{first}"));
     }
-    let token = new_id().map_err(|_| "Pratinjau tidak bisa disiapkan.".to_string())?;
-    let target = policy::origin(header_origin.as_ref().unwrap_or(&start_url));
-    let timer_token = token.clone();
-    let view = PreviewView {
-        token: token.clone(),
-        target,
-        accepted: cookies.len(),
-        skipped,
-        cookies: metas,
-        defaults,
-        has_session: cookies.iter().any(|c| c.expires.is_none()),
-        warning: "Cookie setara kunci akun. Clipboard mungkin menyimpan riwayat atau sinkronisasi; RJ Tools tidak mengosongkannya.",
-    };
-    *pending().lock().unwrap_or_else(|p| p.into_inner()) = Some(Pending {
-        token,
-        cookies,
-        start_url,
-        domains,
-        expires_at: Instant::now() + PREVIEW_TTL,
-    });
-    std::thread::spawn(move || {
-        std::thread::sleep(PREVIEW_TTL);
-        let mut staged = pending().lock().unwrap_or_else(|p| p.into_inner());
-        if staged
-            .as_ref()
-            .is_some_and(|p| p.token == timer_token && Instant::now() >= p.expires_at)
-        {
-            *staged = None;
-        }
-    });
-    Ok(view)
+    Ok(Import { cookies, skipped: skipped.len(), page })
 }
 
 fn parse_origin(input: &str) -> Result<Url, String> {
@@ -371,8 +263,7 @@ fn parse_json(text: &str, allowed: &[String]) -> Result<Parsed, String> {
         });
     }
     reject_conflicting_duplicates(&mut cookies, &mut skipped);
-    let metas = cookies.iter().map(meta).collect();
-    Ok((cookies, skipped, metas, vec![]))
+    Ok((cookies, skipped))
 }
 
 fn parse_header(text: &str, origin: &Url, allowed: &[String]) -> Result<Parsed, String> {
@@ -450,20 +341,7 @@ fn parse_header(text: &str, origin: &Url, allowed: &[String]) -> Result<Parsed, 
     }
     let mut skipped = vec![];
     reject_conflicting_duplicates(&mut cookies, &mut skipped);
-    let metas = cookies.iter().map(meta).collect();
-    Ok((
-        cookies,
-        skipped,
-        metas,
-        vec![
-            "domain host-only dari origin",
-            "path /",
-            "Secure",
-            "HttpOnly",
-            "SameSite=Strict",
-            "masa berlaku session",
-        ],
-    ))
+    Ok((cookies, skipped))
 }
 
 fn required_string<'a>(
@@ -512,7 +390,7 @@ fn allowed_domain(domain: &str, allowed: &[String]) -> bool {
     })
 }
 
-fn is_public_suffix(domain: &str) -> bool {
+pub(crate) fn is_public_suffix(domain: &str) -> bool {
     domain != "localhost" && !is_ip_literal(domain) && psl::domain_str(domain).is_none()
 }
 
@@ -602,50 +480,10 @@ fn reject_conflicting_duplicates(cookies: &mut Vec<Cookie>, skipped: &mut Vec<Sk
     });
 }
 
-fn meta(cookie: &Cookie) -> CookieMeta {
-    CookieMeta {
-        name: cookie.name.chars().take(80).collect(),
-        domain: if cookie.host_only {
-            cookie.domain.clone()
-        } else {
-            format!(".{}", cookie.domain)
-        },
-        path: cookie.path.clone(),
-        expires: cookie
-            .expires
-            .map_or_else(|| "session".into(), |value| value.to_string()),
-        secure: cookie.secure,
-        http_only: cookie.http_only,
-        same_site: cookie.same_site.unwrap_or("unspecified").into(),
-    }
-}
-
 fn unix_now() -> f64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0.0, |d| d.as_secs_f64())
-}
-
-pub fn take(token: &str) -> Result<PendingImport, String> {
-    let staged = pending()
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .take()
-        .ok_or("Pratinjau cookie sudah tidak berlaku; tempel ulang.")?;
-    if staged.token != token || Instant::now() > staged.expires_at {
-        return Err("Pratinjau cookie sudah tidak berlaku; tempel ulang.".into());
-    }
-    Ok(PendingImport {
-        cookies: staged.cookies,
-        start_url: staged.start_url,
-        domains: staged.domains,
-    })
-}
-
-pub(crate) struct PendingImport {
-    pub(crate) cookies: Vec<Cookie>,
-    pub(crate) start_url: Url,
-    pub(crate) domains: Vec<String>,
 }
 
 /// Builds only CDP params; callers must never serialize or report errors containing them.
@@ -666,132 +504,97 @@ pub fn set_cookie_params(cookie: &Cookie, scheme: &str) -> Value {
     params
 }
 
-#[cfg(windows)]
-pub fn read_clipboard_text() -> Result<String, String> {
-    use std::slice;
-    use windows::Win32::Foundation::HGLOBAL;
-    use windows::Win32::System::DataExchange::{
-        CloseClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
-    };
-    use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
-    use windows::Win32::System::Ole::CF_UNICODETEXT;
-
-    struct ClipboardOpen;
-    impl Drop for ClipboardOpen {
-        fn drop(&mut self) {
-            unsafe {
-                let _ = CloseClipboard();
-            }
-        }
-    }
-    struct GlobalLocked(HGLOBAL);
-    impl Drop for GlobalLocked {
-        fn drop(&mut self) {
-            unsafe {
-                let _ = GlobalUnlock(self.0);
-            }
-        }
-    }
-
-    unsafe {
-        OpenClipboard(None).map_err(|_| "Clipboard tidak bisa dibaca.".to_string())?;
-        let _open = ClipboardOpen;
-        IsClipboardFormatAvailable(CF_UNICODETEXT.0 as u32)
-            .map_err(|_| "Clipboard kosong atau tidak berisi teks.".to_string())?;
-        let handle = GetClipboardData(CF_UNICODETEXT.0 as u32)
-            .map_err(|_| "Clipboard tidak bisa dibaca.".to_string())?;
-        let memory = HGLOBAL(handle.0);
-        let size = GlobalSize(memory);
-        if size == 0 || size > (MAX_TEXT_BYTES + 2) * 2 || size & 1 != 0 {
-            return Err("Clipboard melebihi batas atau format teks tidak valid.".into());
-        }
-        let ptr = GlobalLock(memory).cast::<u16>();
-        if ptr.is_null() {
-            return Err("Clipboard tidak bisa dibaca.".into());
-        }
-        let _locked = GlobalLocked(memory);
-        let units = slice::from_raw_parts(ptr, size / 2);
-        let length = units
-            .iter()
-            .position(|u| *u == 0)
-            .ok_or("Clipboard teks tidak diakhiri dengan benar.")?;
-        String::from_utf16(&units[..length])
-            .map_err(|_| "Clipboard teks Unicode tidak valid.".into())
-    }
-}
-
-#[cfg(not(windows))]
-pub fn read_clipboard_text() -> Result<String, String> {
-    Err("Impor clipboard hanya tersedia di Windows.".into())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::Cell;
 
     const JSON_VALUE: &str = concat!("fake", "-json-secret");
     const HEADER_VALUE: &str = concat!("fake", "-header-secret");
-    const SECOND_VALUE: &str = concat!("abc", "==");
     const SKIPPED_VALUE: &str = concat!("fake", "-skipped-secret");
     const CDP_VALUE: &str = concat!("fake", "-cdp-secret");
+    const PAGE: &str = "https://example.test";
 
-    fn json_input() -> String {
-        json!([{
-            "name": "sid", "value": JSON_VALUE, "domain": "example.test", "path": "/",
-            "secure": true, "httpOnly": true, "sameSite": "Strict", "hostOnly": true
-        }])
-        .to_string()
+    fn domains() -> Vec<String> {
+        vec!["example.test".into()]
     }
 
-    fn parse_sample(format: &str, text: &str, origin: &str) -> Result<PreviewView, String> {
-        preview_with_source(
-            format,
-            "https://example.test/",
-            origin,
-            "example.test",
-            || Ok(text.into()),
-        )
+    fn entry(name: &str) -> Value {
+        json!({ "name": name, "value": JSON_VALUE, "domain": "example.test", "path": "/", "secure": true, "httpOnly": true, "sameSite": "Lax" })
     }
 
-    #[test]
-    fn json_preview_never_contains_cookie_values() {
-        let input = json_input();
-        let preview = parse_sample("json", &input, "").unwrap();
-        let safe = serde_json::to_string(&preview).unwrap();
-        assert_eq!(preview.accepted, 1);
-        assert!(!safe.contains(JSON_VALUE));
-        discard();
+    fn paste(text: &str) -> Result<Import, String> {
+        parse_paste(text, PAGE, PAGE, &domains())
+    }
+
+    /// The error text of a refused paste; it must never quote a value.
+    fn refused(result: Result<Import, String>) -> String {
+        let Err(message) = result else { panic!("accepted") };
+        for value in [JSON_VALUE, HEADER_VALUE, SKIPPED_VALUE] {
+            assert!(!message.contains(value), "value in error");
+        }
+        message
     }
 
     #[test]
-    fn header_preview_applies_strict_attributes_and_never_contains_values() {
-        let header = format!("Cookie: sid={HEADER_VALUE}; token={SECOND_VALUE}");
-        let preview = parse_sample("header", &header, "https://example.test").unwrap();
-        let safe = serde_json::to_string(&preview).unwrap();
-        assert_eq!(preview.accepted, 2);
-        assert_eq!(preview.defaults.len(), 6);
-        assert!(preview.cookies.iter().all(|cookie| cookie.secure
-            && cookie.http_only
-            && cookie.same_site == "Strict"
-            && cookie.path == "/"));
-        assert!(!safe.contains(HEADER_VALUE) && !safe.contains(SECOND_VALUE));
-        discard();
+    fn format_is_detected_from_the_first_character() {
+        let json = paste(&format!("\u{feff} \r\n{}\n", json!([entry("sid")]))).unwrap();
+        assert_eq!((json.cookies.len(), json.skipped, json.cookies[0].same_site), (1, 0, Some("Lax")));
+        for text in [format!("Cookie: sid={HEADER_VALUE}; b=2\n"), format!("  sid={HEADER_VALUE}; b=2")] {
+            let header = paste(&text).unwrap();
+            assert_eq!(header.cookies.len(), 2);
+            assert!(header.cookies.iter().all(|c| c.secure && c.http_only && c.host_only && c.same_site == Some("Strict") && c.path == "/" && c.domain == "example.test" && c.expires.is_none()));
+        }
+        refused(paste(&format!("{{\"name\":\"sid\",\"value\":\"{JSON_VALUE}\"}}")));
+        refused(paste(&format!("[{{\"value\":\"{JSON_VALUE}\"")));
+        assert_eq!(refused(paste(" \n ")), "Kolom cookie masih kosong.");
     }
 
     #[test]
-    fn preview_reports_skips_without_returning_the_skipped_value() {
-        let mut input: Value = serde_json::from_str(&json_input()).unwrap();
-        input.as_array_mut().unwrap().push(json!({
-            "name": "skip", "value": SKIPPED_VALUE, "domain": "example.test", "path": "/", "secure": true
-        }));
-        let input = input.to_string();
-        let preview = parse_sample("json", &input, "").unwrap();
-        let safe = serde_json::to_string(&preview).unwrap();
-        assert_eq!(preview.accepted, 1);
-        assert_eq!(preview.skipped.len(), 1);
-        assert!(!safe.contains(SKIPPED_VALUE));
-        discard();
+    fn another_origin_is_refused_before_the_text_is_looked_at() {
+        let text = json!([entry("sid")]).to_string();
+        for shown in ["https://sub.example.test", "http://example.test", "https://example.test:444", "https://other.test", "https://example.test/", ""] {
+            assert!(refused(parse_paste(&text, shown, PAGE, &domains())).starts_with("Halaman akun sudah berpindah"), "{shown}");
+            assert!(refused(parse_paste("garbage", shown, PAGE, &domains())).starts_with("Halaman akun sudah berpindah"), "{shown}");
+        }
+        // The page itself must be one the account may use, and an address that can take cookies.
+        refused(parse_paste(&text, "https://other.test", "https://other.test", &domains()));
+        refused(parse_paste(&text, "https://evilexample.test", "https://evilexample.test", &domains()));
+        refused(parse_paste(&text, "about:", "about:", &domains()));
+        refused(parse_paste(&text, "http://example.test", "http://example.test", &domains()));
+        // A Cookie header needs HTTPS, also on this computer.
+        refused(parse_paste(&format!("a={HEADER_VALUE}"), "http://localhost", "http://localhost", &["localhost".into()]));
+    }
+
+    #[test]
+    fn the_account_domains_and_public_suffixes_still_limit_cookies() {
+        let mut other = entry("o");
+        other["domain"] = json!("other.test");
+        let mixed = paste(&json!([entry("sid"), other.clone()]).to_string()).unwrap();
+        assert_eq!((mixed.cookies.len(), mixed.skipped), (1, 1));
+        refused(paste(&json!([other]).to_string()));
+        let suffix = json!([entry("sid")]).to_string().replace("example.test", "com");
+        refused(parse_paste(&suffix, "https://com", "https://com", &["com".into()]));
+    }
+
+    #[test]
+    fn size_and_count_limits_hold() {
+        refused(paste(&"x".repeat(MAX_TEXT_BYTES + 1)));
+        let many = |n: usize| Value::Array((0..n).map(|i| entry(&format!("c{i}"))).collect()).to_string();
+        assert_eq!(paste(&many(MAX_COOKIES)).unwrap().cookies.len(), MAX_COOKIES);
+        refused(paste(&many(MAX_COOKIES + 1)));
+        let pairs = |n: usize| (0..n).map(|i| format!("c{i}=1")).collect::<Vec<_>>().join("; ");
+        assert_eq!(paste(&pairs(MAX_COOKIES)).unwrap().cookies.len(), MAX_COOKIES);
+        refused(paste(&pairs(MAX_COOKIES + 1)));
+        refused(paste(&format!("a={}", "v".repeat(MAX_COOKIE_BYTES))));
+    }
+
+    #[test]
+    fn malformed_headers_and_skipped_entries_never_quote_values() {
+        refused(paste(&format!("Cookie: sid={HEADER_VALUE}\nAuthorization: Bearer x")));
+        refused(paste(&format!("Set-Cookie: sid={HEADER_VALUE}")));
+        refused(paste(&format!("Cookie: sid={HEADER_VALUE}; Path=/")));
+        let bad = json!([{ "name": "skip", "value": SKIPPED_VALUE, "domain": "example.test", "path": "/", "secure": true }]);
+        assert!(refused(paste(&bad.to_string())).contains("Entri 1: httpOnly"));
     }
 
     #[test]
@@ -816,55 +619,5 @@ mod tests {
         assert_eq!(params["sameSite"], "Lax");
         assert!(params.get("url").is_none());
         assert!(params["value"].as_str() == Some(CDP_VALUE));
-    }
-
-    #[test]
-    fn clipboard_source_is_invoked_once_after_valid_metadata() {
-        let calls = Cell::new(0);
-        let result =
-            preview_with_source("json", "https://example.test", "", "example.test", || {
-                calls.set(calls.get() + 1);
-                Ok(json_input())
-            });
-        assert!(result.is_ok());
-        assert_eq!(calls.get(), 1);
-        discard();
-    }
-
-    #[test]
-    fn invalid_format_does_not_read_clipboard() {
-        let calls = Cell::new(0);
-        let result =
-            preview_with_source("text", "https://example.test", "", "example.test", || {
-                calls.set(calls.get() + 1);
-                Ok(json_input())
-            });
-        assert!(result.is_err());
-        assert_eq!(calls.get(), 0);
-        discard();
-    }
-
-    #[test]
-    fn rejects_malformed_headers_attributes_and_public_suffixes() {
-        assert!(parse_sample(
-            "header",
-            "Cookie: sid=1\nAuthorization: Bearer x",
-            "https://example.test"
-        )
-        .is_err());
-        assert!(parse_sample("header", "Cookie: sid=1; Path=/", "https://example.test").is_err());
-        let public_suffix_input = json_input().replace("example.test", "com");
-        assert!(
-            preview_with_source("json", "https://com", "", "com", || Ok(public_suffix_input))
-                .is_err()
-        );
-        discard();
-    }
-
-    #[test]
-    fn header_requires_https_origin_in_allowed_scope() {
-        assert!(parse_sample("header", "Cookie: sid=1", "http://example.test").is_err());
-        assert!(parse_sample("header", "Cookie: sid=1", "https://other.test").is_err());
-        discard();
     }
 }

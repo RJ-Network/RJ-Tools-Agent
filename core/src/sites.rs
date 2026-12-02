@@ -1,4 +1,4 @@
-//! A site module is plain data (a manifest). The core reads it; it never runs module code.
+//! A built-in site is plain data (a manifest). The core reads it; it never runs module code.
 
 use crate::policy::parse_start_url;
 use serde::{Deserialize, Serialize};
@@ -26,31 +26,31 @@ pub struct Site {
     pub upload_folders: Vec<String>,
 }
 
-/// Parse and check every registered manifest. A bad module stops the app at start-up, not later.
+/// Parse and check every registered manifest. A bad manifest stops the app at start-up, not later.
 pub fn load(manifests: &[&str]) -> Result<Vec<Site>, String> {
     let mut sites: Vec<Site> = vec![];
     for text in manifests {
-        let site: Site = serde_json::from_str(text).map_err(|e| format!("manifest modul rusak: {e}"))?;
+        let site: Site = serde_json::from_str(text).map_err(|e| format!("manifest platform rusak: {e}"))?;
         if site.id.is_empty() || !site.id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-') {
-            return Err(format!("id modul tidak valid: '{}'", site.id));
+            return Err(format!("id platform tidak valid: '{}'", site.id));
         }
         if sites.iter().any(|s| s.id == site.id) {
-            return Err(format!("id modul ganda: {}", site.id));
+            return Err(format!("id platform ganda: {}", site.id));
         }
         if let Some(url) = &site.start_url {
-            parse_start_url(url).map_err(|e| format!("modul {}: {e}", site.id))?;
+            parse_start_url(url).map_err(|e| format!("platform {}: {e}", site.id))?;
         }
         if !matches!(site.agent_max.as_str(), "none" | "read" | "act") {
-            return Err(format!("modul {}: agentMax tidak dikenal", site.id));
+            return Err(format!("platform {}: agentMax tidak dikenal", site.id));
         }
-        // A module without a fixed address covers any site, whose terms nobody can have checked in advance.
+        // A platforme without a fixed address covers any site, whose terms nobody can have checked in advance.
         if site.start_url.is_none() && site.agent_max != "none" {
-            return Err(format!("modul {}: modul tanpa alamat tetap harus agentMax 'none'", site.id));
+            return Err(format!("platform {}: platform tanpa alamat tetap harus agentMax 'none'", site.id));
         }
         // `agentMax`, `terms` and `loginDomains` are records only: since the user's decision of 30 November
         // 2026 the gate does not limit agents by site. A claim of agent access still needs a dated terms check.
         if site.agent_max != "none" && (!matches!(site.terms.agent.as_str(), "allowed" | "risk-accepted") || site.terms.checked_on.is_none()) {
-            return Err(format!("modul {}: agentMax memerlukan cek Terms agent yang bertanggal", site.id));
+            return Err(format!("platform {}: agentMax memerlukan cek Terms agent yang bertanggal", site.id));
         }
         sites.push(site);
     }

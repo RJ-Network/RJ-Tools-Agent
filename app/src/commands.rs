@@ -8,7 +8,8 @@ use crate::webview2;
 use base64::Engine;
 use rj_core::agentlog::Entry;
 use rj_core::policy;
-use rj_core::store::{new_id, Account, Category, View, MAX_IN_GRID};
+use crate::{accounts_io, agent, secret};
+use rj_core::store::{self, Account, Category, View, MAX_IN_GRID};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -32,9 +33,12 @@ pub async fn get_state(app: AppHandle, shared: State<'_, Shared>) -> R<Value> {
         .iter()
         .map(|a| {
             let panel = live.panels.get(&a.id);
-            let site = shared.sites.iter().find(|s| s.id == a.site).map_or("Modul tidak ada", |s| s.name.as_str());
+            // The platform's current name; an account whose platform was deleted keeps working and says so.
+            let site = data.modules.iter().find(|m| m.id == a.site).map(|m| m.name.as_str()).or_else(|| shared.sites.iter().find(|s| s.id == a.site).filter(|s| s.start_url.is_none()).map(|s| s.name.as_str())).unwrap_or("Platform dihapus");
             json!({
-                "id": a.id, "label": a.label, "category": a.category, "siteName": site, "domains": a.domains,
+                "id": a.id, "label": a.label, "username": a.username, "hasPassword": a.secret.is_some(), "category": a.category, "site": a.site, "siteName": site, "domains": a.domains,
+                // Changes when logout gives the account a fresh profile: a cached picture of the old session must not be shown.
+                "sessionId": session_id(&a.profile),
                 "live": panel.is_some(), "asleep": panel.is_some_and(|p| p.asleep),
                 "origin": panel.map_or_else(|| tauri::Url::parse(&a.start_url).map(|u| policy::origin(&u)).unwrap_or_default(), |p| p.origin.clone()),
                 "popup": panel.and_then(|p| p.popup.as_ref()).map(policy::origin),
@@ -46,9 +50,15 @@ pub async fn get_state(app: AppHandle, shared: State<'_, Shared>) -> R<Value> {
         "agentsStopped": shared.gate.all_stopped(), "agentCommand": adapter_path(), "agentAccess": shared.agent_access.load(Ordering::SeqCst),
         "sync": sync, "accounts": accounts, "categories": data.categories, "view": data.view, "slots": data.slots.iter().map(Option::is_some).collect::<Vec<_>>(),
         "downloads": data.downloads.iter().rev().collect::<Vec<_>>(), "notices": live.notices, "maxInGrid": MAX_IN_GRID,
-        "sites": shared.sites.iter().map(|s| json!({ "id": s.id, "name": s.name, "needsAddress": s.start_url.is_none() })).collect::<Vec<_>>(),
+        "scripts": data.scripts,
+        "sites": data.modules.iter().map(|m| json!({ "id": m.id, "name": m.name, "startUrl": m.start_url, "domains": m.domains })).collect::<Vec<_>>(),
         "downloadDir": shared.download_dir.to_string_lossy(), "pendingDeletion": data.trash.len(),
     }))
+}
+
+/// The first 8 characters of the profile id. A damaged state file must not make `get_state` panic.
+fn session_id(profile: &str) -> &str {
+    profile.get(..8).unwrap_or("")
 }
 
 /// What the shell shows about agent activity on one account.
@@ -116,76 +126,320 @@ pub async fn get_agent_log(shared: State<'_, Shared>) -> R<Vec<Entry>> {
 }
 
 #[tauri::command]
-pub async fn add_account(shared: State<'_, Shared>, site: String, label: String, address: String, domains: String) -> R<String> {
-    create_account(&shared, &site, &label, &address, &domains)
+pub async fn add_account(shared: State<'_, Shared>, site: String, label: String, address: String, domains: String, username: Option<String>, password: Option<String>) -> R<String> {
+    let id = create_account(&shared, &site, &label, &address, &domains)?;
+    if username.as_deref().is_some_and(|u| !u.trim().is_empty()) || password.as_deref().is_some_and(|p| !p.is_empty()) {
+        let saved = save_credentials_of(&shared, &id, username.as_deref().unwrap_or(""), password.as_deref());
+        if let Err(error) = saved {
+            // The account exists; say what is missing rather than fail the whole add.
+            return Err(format!("Akun dibuat, tetapi username/password tidak tersimpan: {error}"));
+        }
+    }
+    Ok(id)
 }
+
+/// `password`: None keeps what is stored, an empty text removes it, other text replaces it (protected by Windows first).
+fn save_credentials_of(shared: &Shared, id: &str, username: &str, password: Option<&str>) -> R<()> {
+    let secret = match password {
+        None => None,
+        Some("") => Some(None),
+        Some(text) if text.chars().count() > 256 => return Err("Password paling panjang 256 karakter.".into()),
+        Some(text) => Some(Some(secret::protect(text)?)),
+    };
+    lock(&shared.store).change(|s| s.set_credentials(id, Some(username), secret))
+}
+
+#[tauri::command]
+pub async fn save_credentials(shared: State<'_, Shared>, id: String, username: String, password: Option<String>) -> R<()> {
+    save_credentials_of(&shared, &id, &username, password.as_deref())
+}
+
+/// Only for the user's own click on "Tampilkan" or "Salin" in the shell (ACL: the shell webview only).
+/// The text goes back to the shell and nowhere else: it is not logged, not kept, not given to an agent.
+#[tauri::command]
+pub async fn reveal_password(shared: State<'_, Shared>, id: String) -> R<String> {
+    let blob = lock(&shared.store).state.account(&id)?.secret.clone().ok_or("Akun ini tidak punya password tersimpan.")?;
+    secret::unprotect(&blob)
+}
+
+#[derive(Deserialize)]
+pub struct NewRow {
+    label: String,
+    username: Option<String>,
+    password: Option<String>,
+}
+
+fn rows_report(labels: &[String], results: Vec<Result<String, String>>) -> Value {
+    json!(labels.iter().zip(results).map(|(label, r)| match r {
+        Ok(id) => json!({ "label": label, "ok": true, "id": id }),
+        Err(reason) => json!({ "label": label, "ok": false, "error": reason }),
+    }).collect::<Vec<_>>())
+}
+
+/// Many accounts of one platform (and category), one result per row. At most `MAX_BULK` rows; the UI shows a preview first.
+#[tauri::command]
+pub async fn create_accounts(shared: State<'_, Shared>, site: String, category: Option<String>, rows: Vec<NewRow>) -> R<Value> {
+    let labels: Vec<String> = rows.iter().map(|r| r.label.clone()).collect();
+    let mut protect_errors: Vec<Option<String>> = vec![];
+    let new: Vec<store::NewAccount> = rows
+        .into_iter()
+        .map(|r| {
+            let secret = match r.password.as_deref() {
+                None | Some("") => Ok(None),
+                Some(text) if text.chars().count() > 256 => Err("Password paling panjang 256 karakter.".to_string()),
+                Some(text) => secret::protect(text).map(Some),
+            };
+            protect_errors.push(secret.as_ref().err().cloned());
+            store::NewAccount { label: r.label, username: r.username, secret: secret.unwrap_or(None) }
+        })
+        .collect();
+    if new.len() > store::MAX_BULK {
+        return Err(format!("Paling banyak {} akun sekali buat.", store::MAX_BULK));
+    }
+    // A row whose password failed is not created at all (an account must not silently lose its password).
+    let ok_rows: Vec<store::NewAccount> = new.iter().zip(&protect_errors).filter(|(_, e)| e.is_none()).map(|(r, _)| r.clone()).collect();
+    let mut made = lock(&shared.store).change(|s| s.add_accounts(&site, category.as_deref(), &ok_rows)).map_err(|e| if e == "Platform tidak ditemukan." { "Platform tidak ada.".to_string() } else { e })?.into_iter();
+    let results = protect_errors.into_iter().map(|e| match e { Some(error) => Err(error), None => made.next().unwrap_or_else(|| Err("Tidak dibuat.".into())) }).collect();
+    Ok(rows_report(&labels, results))
+}
+
+fn bulk_report(ids: &[String], names: &[String], results: Vec<Result<(), String>>) -> Value {
+    let failed: Vec<Value> = ids.iter().zip(names).zip(&results).filter_map(|((id, name), r)| r.as_ref().err().map(|e| json!({ "id": id, "label": name, "error": e }))).collect();
+    json!({ "done": results.iter().filter(|r| r.is_ok()).count(), "failed": failed })
+}
+
+fn labels_of(shared: &Shared, ids: &[String]) -> Vec<String> {
+    let data = lock(&shared.store);
+    ids.iter().map(|id| data.state.account(id).map_or_else(|_| "?".to_string(), |a| a.label.clone())).collect()
+}
+
+#[tauri::command]
+pub async fn rename_accounts(shared: State<'_, Shared>, ids: Vec<String>, pattern: String) -> R<Value> {
+    let names = labels_of(&shared, &ids);
+    let results = lock(&shared.store).change(|s| s.rename_accounts(&ids, &pattern))?;
+    Ok(bulk_report(&ids, &names, results))
+}
+
+/// The accounts take the new platform's address and domains. An account with an open panel is refused.
+#[tauri::command]
+pub async fn move_accounts_platform(shared: State<'_, Shared>, ids: Vec<String>, site: String) -> R<Value> {
+    let names = labels_of(&shared, &ids);
+    let open: Vec<String> = lock(&shared.live).panels.keys().cloned().collect();
+    let results = lock(&shared.store).change(|s| s.change_platform(&ids, &site, &|id| open.iter().any(|o| o == id))).map_err(|e| if e == "Platform tidak ditemukan." { "Platform tidak ada.".to_string() } else { e })?;
+    Ok(bulk_report(&ids, &names, results))
+}
+
+#[tauri::command]
+pub async fn set_accounts_category(shared: State<'_, Shared>, ids: Vec<String>, category: Option<String>) -> R<Value> {
+    let names = labels_of(&shared, &ids);
+    let results = lock(&shared.store).change(|s| Ok(ids.iter().map(|id| s.set_account_category(id, category.as_deref())).collect::<Vec<_>>()))?;
+    Ok(bulk_report(&ids, &names, results))
+}
+
+/// Remove accounts from the list. Their saved sessions (cookies, profile folders) are deleted from the PC only
+/// when `drop_sessions` is true; the shell asks for that separately and it is off by default.
+#[tauri::command]
+pub async fn delete_accounts(app: AppHandle, shared: State<'_, Shared>, ids: Vec<String>, drop_sessions: bool) -> R<Value> {
+    let _ops = lock(&shared.ops);
+    panels::delete_many(&app, &ids, drop_sessions)
+}
+
+/// Shortest passphrase that may seal an export. The file can be attacked offline, so it is not short.
+const MIN_PASSPHRASE: usize = 12;
+
+fn io_error(e: impl std::fmt::Display) -> String {
+    e.to_string()
+}
+
+/// A passphrase-protected file when passwords are included. Passwords stay out unless `with_passwords` is true.
+#[tauri::command]
+pub async fn export_accounts(shared: State<'_, Shared>, ids: Option<Vec<String>>, with_passwords: bool, passphrase: Option<String>) -> R<Value> {
+    let passphrase = passphrase.unwrap_or_default();
+    if with_passwords && passphrase.chars().count() < MIN_PASSPHRASE {
+        return Err(format!("Untuk menyertakan password, isi passphrase minimal {MIN_PASSPHRASE} karakter. Tanpa passphrase, password tidak ikut."));
+    }
+    let state = lock(&shared.store).state.clone();
+    // A password that cannot be opened is counted and reported, never dropped without a word.
+    let unreadable = std::cell::Cell::new(0usize);
+    let reader = |a: &Account| {
+        let blob = a.secret.as_deref()?;
+        secret::unprotect(blob).map_err(|_| unreadable.set(unreadable.get() + 1)).ok()
+    };
+    let (file, skipped) = accounts_io::build(&state, ids.as_deref(), with_passwords.then_some(&reader as accounts_io::PasswordReader));
+    let count = file["accounts"].as_array().map_or(0, Vec::len);
+    let body = if with_passwords { secret::seal(&passphrase, file.to_string().as_bytes())? } else { file };
+    std::fs::create_dir_all(&shared.download_dir).map_err(io_error)?;
+    // Never over an older export: a second one in the same second gets a number.
+    let (stamp, tag) = (agent::now(), if with_passwords { "-terenkripsi" } else { "" });
+    let (path, mut out) = (0..50)
+        .find_map(|n| {
+            let path = shared.download_dir.join(if n == 0 { format!("akun-{stamp}{tag}.json") } else { format!("akun-{stamp}{tag}-{n}.json") });
+            std::fs::OpenOptions::new().write(true).create_new(true).open(&path).ok().map(|file| (path, file))
+        })
+        .ok_or("Berkas ekspor tidak bisa dibuat di folder unduhan.")?;
+    std::io::Write::write_all(&mut out, serde_json::to_string_pretty(&body).map_err(io_error)?.as_bytes()).map_err(io_error)?;
+    Ok(json!({ "path": path.to_string_lossy(), "count": count, "skipped": skipped, "withPasswords": with_passwords, "passwordsFailed": unreadable.get() }))
+}
+
+fn read_import(text: &str, passphrase: Option<&str>) -> R<accounts_io::Parsed> {
+    if text.len() > accounts_io::MAX_FILE {
+        return Err("Berkas terlalu besar (paling banyak 2 MB).".into());
+    }
+    let mut file: Value = serde_json::from_str(text.trim_start_matches('\u{feff}')).map_err(|_| "Berkas bukan JSON yang valid.".to_string())?;
+    if secret::is_sealed(&file) {
+        let phrase = passphrase.filter(|p| !p.is_empty()).ok_or("Berkas ini terenkripsi. Isi passphrase-nya.")?;
+        file = serde_json::from_slice(&secret::open(phrase, &file)?).map_err(|_| "Isi berkas rusak.".to_string())?;
+    }
+    accounts_io::parse(&file)
+}
+
+/// What an import would do, without changing anything.
+#[tauri::command]
+pub async fn preview_import(shared: State<'_, Shared>, text: String, passphrase: Option<String>) -> R<Value> {
+    let parsed = read_import(&text, passphrase.as_deref())?;
+    let state = lock(&shared.store).state.clone();
+    let (plans, missing) = accounts_io::plan(&state, &parsed);
+    let rows: Vec<Value> = parsed.rows.iter().zip(&plans).map(|(r, p)| {
+        let (status, reason) = match p {
+            accounts_io::Plan::New => ("new", None),
+            accounts_io::Plan::Duplicate(_) => ("duplicate", None),
+            accounts_io::Plan::Invalid(why) => ("invalid", Some(why.clone())),
+        };
+        json!({ "label": r.label, "platform": r.platform, "category": r.category, "username": r.username, "hasPassword": r.password.is_some(), "status": status, "reason": reason })
+    }).collect();
+    let missing: Vec<Value> = missing.iter().map(|p| json!({ "name": p.name, "startUrl": p.start_url, "domains": p.domains })).collect();
+    Ok(json!({ "rows": rows, "missingPlatforms": missing }))
+}
+
+/// `duplicate`: "skip" or "overwrite" (the existing account takes the file's category, username and, when the
+/// file has one, password). `create_platforms`: make the file's missing platforms, with the same address and
+/// domain checks as typing them in; a platform that fails them fails its rows.
+#[tauri::command]
+pub async fn apply_import(shared: State<'_, Shared>, text: String, passphrase: Option<String>, duplicate: String, create_platforms: bool) -> R<Value> {
+    if duplicate != "skip" && duplicate != "overwrite" {
+        return Err("Pilih lewati atau timpa untuk akun yang sudah ada.".into());
+    }
+    let parsed = read_import(&text, passphrase.as_deref())?;
+    let built_in: Vec<String> = shared.sites.iter().filter(|s| s.start_url.is_none()).map(|s| s.name.clone()).collect();
+    let results = lock(&shared.store).change(|s| {
+        let (plans, missing) = accounts_io::plan(s, &parsed);
+        let taken: Vec<&str> = built_in.iter().map(String::as_str).collect();
+        let mut platform_errors: HashMap<String, String> = HashMap::new();
+        for p in &missing {
+            if !create_platforms {
+                platform_errors.insert(p.name.to_lowercase(), "Platform belum ada (buat platformnya dulu atau izinkan dibuat).".into());
+            } else if let Err(e) = s.save_module(None, &p.name, &p.start_url, &p.domains.join(", "), &taken, cookie_import::is_public_suffix) {
+                platform_errors.insert(p.name.to_lowercase(), e);
+            }
+        }
+        let mut out = vec![];
+        for (row, plan) in parsed.rows.iter().zip(plans) {
+            let report = |status: &str, reason: Option<String>| json!({ "label": row.label, "status": status, "reason": reason });
+            let outcome = (|| -> R<Value> {
+                if let accounts_io::Plan::Invalid(why) = &plan {
+                    return Ok(report("failed", Some(why.clone())));
+                }
+                if let Some(why) = platform_errors.get(&row.platform.to_lowercase()) {
+                    return Ok(report("failed", Some(why.clone())));
+                }
+                let module = s.modules.iter().find(|m| m.name.to_lowercase() == row.platform.to_lowercase()).map(|m| m.id.clone()).ok_or("Platform tidak ada.")?;
+                // The category is made when the file names one the list lacks.
+                let category = match &row.category {
+                    None => None,
+                    Some(name) => Some(match s.categories.iter().find(|c| c.name.to_lowercase() == name.to_lowercase()) {
+                        Some(c) => c.id.clone(),
+                        None => s.add_category(name)?,
+                    }),
+                };
+                let secret = match row.password.as_deref() {
+                    None => None,
+                    Some(text) => Some(secret::protect(text)?),
+                };
+                let id = match &plan {
+                    accounts_io::Plan::Duplicate(id) if duplicate == "skip" => {
+                        let _ = id;
+                        return Ok(report("skipped", Some("Sudah ada.".into())));
+                    }
+                    accounts_io::Plan::Duplicate(id) => id.clone(),
+                    _ => s.add_accounts(&module, None, &[store::NewAccount { label: row.label.clone(), ..Default::default() }])?.remove(0)?,
+                };
+                s.set_account_category(&id, category.as_deref())?;
+                // A row without a username leaves the existing one alone; only a username in the file replaces it.
+                s.set_credentials(&id, row.username.as_deref(), secret.map(Some))?;
+                Ok(report(if matches!(plan, accounts_io::Plan::Duplicate(_)) { "updated" } else { "created" }, None))
+            })();
+            out.push(outcome.unwrap_or_else(|e| report("failed", Some(e))));
+        }
+        Ok(out)
+    })?;
+    let count = |status: &str| results.iter().filter(|r| r["status"] == status).count();
+    Ok(json!({ "created": count("created"), "updated": count("updated"), "skipped": count("skipped"), "failed": count("failed"), "rows": results }))
+}
+
 
 pub fn create_account(shared: &Shared, site: &str, label: &str, address: &str, domains: &str) -> R<String> {
-    let site = shared.sites.iter().find(|s| s.id == site).ok_or("Modul situs tidak ada.")?;
-    lock(&shared.store).change(|s| s.add_account(site, label, address, domains))
-}
-
-fn clipboard_text() -> R<String> {
-    // Test build only: a fake clipboard, so a test never touches the real one.
-    #[cfg(feature = "e2e")]
-    if let Ok(text) = std::env::var("RJTOOLS_E2E_CLIPBOARD") {
-        return Ok(text);
+    let own = lock(&shared.store).state.modules.iter().any(|m| m.id == site);
+    // A platform's address and domains are used as saved; what is typed here is ignored. Only the built-in
+    // "any site" entry (no address of its own, reached by agents) still takes an address.
+    match shared.sites.iter().find(|s| s.id == site && s.start_url.is_none()).filter(|_| !own) {
+        Some(any_site) => lock(&shared.store).change(|s| s.add_account(any_site, label, address, domains)),
+        None => lock(&shared.store).change(|s| s.add_account_from_module(site, label)).map_err(|e| if e == "Platform tidak ditemukan." { "Platform tidak ada.".to_string() } else { e }),
     }
-    cookie_import::read_clipboard_text()
+}
+
+/// The platforms (name, address, domains), only from the shell. `id` None adds one. Accounts are never changed.
+#[tauri::command]
+pub async fn save_site(shared: State<'_, Shared>, id: Option<String>, name: String, address: String, domains: String) -> R<String> {
+    let built_in: Vec<&str> = shared.sites.iter().filter(|s| s.start_url.is_none()).map(|s| s.name.as_str()).collect();
+    lock(&shared.store).change(|s| s.save_module(id.as_deref(), &name, &address, &domains, &built_in, cookie_import::is_public_suffix))
+}
+
+/// Returns how many accounts were made from it: they stay as they are.
+#[tauri::command]
+pub async fn delete_site(shared: State<'_, Shared>, id: String) -> R<usize> {
+    lock(&shared.store).change(|s| s.delete_module(&id))
+}
+
+/// The user's own scripts (bookmarklets). Kept in the state file on this PC; no agent or MCP path reaches them.
+#[tauri::command]
+pub async fn save_script(shared: State<'_, Shared>, id: Option<String>, name: String, code: String) -> R<String> {
+    lock(&shared.store).change(|s| s.save_script(id.as_deref(), &name, &code))
 }
 
 #[tauri::command]
-pub async fn preview_cookies(format: String, address: String, origin: String, domains: String) -> R<cookie_import::PreviewView> {
-    cookie_import::preview_with_source(&format, &address, &origin, &domains, clipboard_text)
+pub async fn delete_script(shared: State<'_, Shared>, id: String) -> R<()> {
+    lock(&shared.store).change(|s| s.delete_script(&id))
 }
 
+/// Runs one script, on the user's click, in the page of one open panel (the page's own world, so it can draw
+/// on the page like a bookmarklet). Never fans out to other panels. A failure says why in a few words.
 #[tauri::command]
-pub async fn discard_cookie_preview() -> R<()> {
-    cookie_import::discard();
-    Ok(())
-}
-
-#[tauri::command]
-pub async fn import_cookies(app: AppHandle, shared: State<'_, Shared>, token: String, label: String, category: Option<String>) -> R<Value> {
-    let pending = cookie_import::take(&token)?;
+pub async fn run_script(app: AppHandle, shared: State<'_, Shared>, id: String, account: String) -> R<()> {
     let _ops = lock(&shared.ops);
-    let id = new_id().map_err(|_| "ID akun tidak bisa dibuat.".to_string())?;
-    let _hold = shared.gate.reserve(&id).ok_or("Panel sedang dipakai agent; coba lagi.")?;
-    let site = shared.sites.iter().find(|s| s.id == "generic").ok_or("Modul situs umum tidak tersedia.")?;
-    lock(&shared.store).change(|s| s.add_account_with_id(&id, site, &label, pending.start_url.as_str(), &pending.domains.join(",")))?;
-    let written = pending.cookies.len();
-    if let Err(error) = fill_account(&app, &shared, &id, pending, category.as_deref()) {
-        // All or nothing: no half-filled account or cookie profile stays behind.
-        let undone = panels::delete_fresh(&app, &id);
-        panels::changed(&app);
-        return Err(match undone {
-            Ok(true) => format!("{error} Akun baru dibatalkan."),
-            Ok(false) => format!("{error} Akun baru dihapus; sisa profilnya dibersihkan saat aplikasi dibuka lagi."),
-            Err(_) => format!("{error} Akun baru gagal dibatalkan; hapus lewat daftar akun."),
-        });
+    let _hold = shared.gate.reserve(&account).ok_or("Panel sedang dipakai agent; coba lagi.")?;
+    let script = lock(&shared.store).state.scripts.iter().find(|s| s.id == id).cloned().ok_or_else(store::missing_script)?;
+    {
+        let live = lock(&shared.live);
+        let panel = live.panels.get(&account).ok_or("Panel belum terbuka.")?;
+        // Not `visible`: while the confirmation dialog is open the panels are hidden behind still pictures.
+        if !panel.ready || panel.asleep {
+            return Err("Panel harus terbuka dan tidak sedang tidur.".into());
+        }
     }
-    panels::changed(&app);
-    Ok(json!({ "account": id, "written": written }))
-}
-
-fn fill_account(app: &AppHandle, shared: &Shared, id: &str, pending: cookie_import::PendingImport, category: Option<&str>) -> R<()> {
-    let view = panels::ensure_live_blank(app, id).map_err(|_| "Panel akun baru tidak bisa disiapkan.")?;
-    write_cookies(&view, &pending)?;
-    view.navigate(pending.start_url).map_err(|_| "Alamat awal gagal dibuka.".to_string())?;
-    lock(&shared.store).change(|s| {
-        if let Some(category) = category { s.set_account_category(id, Some(category))?; }
-        let mut next = s.view.clone();
-        if next.panels.len() < MAX_IN_GRID && !next.panels.iter().any(|p| p == id) { next.panels.push(id.to_string()); }
-        s.set_view(&next);
-        Ok(())
-    })
+    let view = panels::webview(&app, &account).ok_or("Panel belum terbuka.")?;
+    let out = webview2::devtools(&view, "Runtime.evaluate", json!({ "expression": store::script_source(&script.code), "returnByValue": false }))
+        .map_err(|_| "Skrip tidak bisa dijalankan di panel ini.")?;
+    let Some(failure) = out.get("exceptionDetails") else { return Ok(()) };
+    let text = failure["exception"]["description"].as_str().or_else(|| failure["text"].as_str()).unwrap_or("galat tidak dikenal");
+    let first: String = text.lines().next().unwrap_or("").chars().take(160).collect();
+    Err(format!("Skrip \"{}\" galat: {first}", script.name))
 }
 
 /// Errors name an entry number only: never the engine's text, which could quote the parameters.
-fn write_cookies(view: &tauri::Webview, pending: &cookie_import::PendingImport) -> R<()> {
+fn write_cookies(view: &tauri::Webview, import: &cookie_import::Import) -> R<()> {
     webview2::devtools(view, "Network.enable", json!({})).map_err(|_| "Panel tidak bisa disiapkan untuk impor.")?;
-    for (index, cookie) in pending.cookies.iter().enumerate() {
-        let params = cookie_import::set_cookie_params(cookie, pending.start_url.scheme());
+    for (index, cookie) in import.cookies.iter().enumerate() {
+        let params = cookie_import::set_cookie_params(cookie, import.page.scheme());
         let result = webview2::devtools(view, "Network.setCookie", params).map_err(|_| format!("Cookie nomor {} gagal ditulis.", index + 1))?;
         if result["success"].as_bool() != Some(true) {
             return Err(format!("Cookie nomor {} ditolak.", index + 1));
@@ -194,28 +448,34 @@ fn write_cookies(view: &tauri::Webview, pending: &cookie_import::PendingImport) 
     Ok(())
 }
 
-/// Into the session of an existing account. Unlike a new account there is nothing to roll back to: cookies
-/// written before a failing one stay, and the error says so.
+/// Pasted text into the session of an existing account. Everything is checked before the panel is touched.
+/// There is nothing to roll back to: cookies written before a failing one stay, and the error says so.
 #[tauri::command]
-pub async fn import_cookies_to_account(app: AppHandle, shared: State<'_, Shared>, id: String, token: String) -> R<Value> {
-    let pending = cookie_import::take(&token)?;
+pub async fn import_cookie_text(app: AppHandle, shared: State<'_, Shared>, id: String, origin: String, text: String) -> R<Value> {
     let _ops = lock(&shared.ops);
     let _hold = shared.gate.reserve(&id).ok_or("Panel sedang dipakai agent; coba lagi.")?;
-    lock(&shared.store).state.account(&id)?;
+    let account = lock(&shared.store).state.account(&id)?.clone();
+    let start = policy::parse_start_url(&account.start_url)?;
+    // The same source as the origin `get_state` shows: the live panel, else the start address.
+    let current = lock(&shared.live).panels.get(&id).map_or_else(|| policy::origin(&start), |p| p.origin.clone());
+    let import = cookie_import::parse_paste(&text, &origin, &current, &account.domains)?;
     if lock(&shared.live).panels.get(&id).is_some_and(|p| p.asleep) {
         panels::wake(&app, &id)?;
     }
     let was_open = panels::webview(&app, &id).is_some();
     let view = panels::ensure_live_blank(&app, &id)?;
-    let result = write_cookies(&view, &pending)
+    let result = write_cookies(&view, &import)
         .map_err(|e| format!("{e} Cookie sebelum nomor itu sudah tertulis di akun ini."))
-        .and_then(|_| lock(&shared.store).change(|s| s.add_domains(&id, &pending.domains)))
-        .and_then(|_| view.navigate(pending.start_url.clone()).map_err(|_| "Cookie tertulis, tetapi alamat awal gagal dibuka.".to_string()));
+        .and_then(|_| {
+            // A panel opened just now is still blank.
+            let loaded = if was_open { view.reload() } else { view.navigate(start) };
+            loaded.map_err(|_| "Cookie tertulis, tetapi halaman gagal dimuat.".to_string())
+        });
     if result.is_err() && !was_open {
         let _ = panels::close(&app, &id); // no blank panel is left behind
     }
     panels::changed(&app);
-    result.map(|_| json!({ "written": pending.cookies.len() }))
+    result.map(|_| json!({ "written": import.cookies.len(), "skipped": import.skipped }))
 }
 
 #[tauri::command]
@@ -364,6 +624,11 @@ pub async fn wake_panel(app: AppHandle, shared: State<'_, Shared>, id: String) -
 #[tauri::command]
 pub async fn close_panel(app: AppHandle, shared: State<'_, Shared>, id: String) -> R<()> {
     let _ops = lock(&shared.ops);
+    // Off the saved grid before the webview goes, so the shell's next read cannot ask to place it again.
+    lock(&shared.store).change(|s| {
+        s.remove_from_view(&id);
+        Ok(())
+    })?;
     panels::close(&app, &id)
 }
 
@@ -404,4 +669,17 @@ pub async fn reveal_download(shared: State<'_, Shared>, id: u64) -> R<()> {
 pub async fn dismiss_notice(shared: State<'_, Shared>) -> R<()> {
     lock(&shared.live).notices.clear();
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::session_id;
+
+    #[test]
+    fn a_short_or_non_ascii_profile_does_not_panic() {
+        assert_eq!(session_id("0123456789abcdef"), "01234567");
+        assert_eq!(session_id("abc"), "");
+        assert_eq!(session_id(""), "");
+        assert_eq!(session_id("aéééé"), "", "byte 8 is inside a character");
+    }
 }

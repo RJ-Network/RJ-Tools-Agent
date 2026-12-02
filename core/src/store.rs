@@ -10,6 +10,12 @@ use std::path::{Path, PathBuf};
 pub const PRESETS: [(&str, usize); 4] = [("1", 1), ("2", 2), ("2x2", 2), ("3", 3)];
 /// Technical limit so native panels stay usable; the number of saved or live accounts is not limited by it.
 pub const MAX_IN_GRID: usize = 9;
+/// User-made site modules; far more than anyone needs, and it keeps state.json small.
+pub const MAX_MODULES: usize = 50;
+pub const MAX_SCRIPTS: usize = 30;
+/// Accounts one bulk action may touch (create, import).
+pub const MAX_BULK: usize = 200;
+pub const MAX_SCRIPT_BYTES: usize = 50_000;
 pub const SLOTS: usize = 3;
 const MAX_DOWNLOADS: usize = 200;
 /// A file with another version is set aside, so new fields get `serde(default)` and this stays 1.
@@ -28,6 +34,32 @@ pub struct Account {
     /// A `Category` id, only for grouping the list.
     #[serde(default)]
     pub category: Option<String>,
+    /// Optional login name or email. Not a secret.
+    #[serde(default)]
+    pub username: Option<String>,
+    /// The password, protected by Windows for this user (base64 of the DPAPI blob). Optional. Never sent to
+    /// the UI, an agent, a log or a sync; only `reveal_password` decrypts it, for the user's own click.
+    #[serde(default)]
+    pub secret: Option<String>,
+}
+
+/// A site module the user made: a name, a fixed address and the domains that panel may visit. Accounts copy
+/// the address and domains when they are added, so editing or deleting a module never changes an account.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Module {
+    pub id: String,
+    pub name: String,
+    pub start_url: String,
+    pub domains: Vec<String>,
+}
+
+/// A script the user pastes (a bookmarklet): kept on this PC only, run by the user's click in one panel.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Script {
+    pub id: String,
+    pub name: String,
+    pub code: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -67,6 +99,13 @@ pub struct State {
     pub version: u32,
     pub accounts: Vec<Account>,
     pub categories: Vec<Category>,
+    /// The platforms: every address the user can pick when adding an account. The built-in ones with a fixed
+    /// address are copied in once (see `seed_platforms`), after which they are the user's to change or delete.
+    pub modules: Vec<Module>,
+    /// The built-in platforms were copied into `modules` already: a deleted one must not come back.
+    pub platforms_seeded: bool,
+    /// The user's scripts. Never offered to agents.
+    pub scripts: Vec<Script>,
     pub view: View,
     pub slots: [Option<View>; SLOTS],
     pub downloads: Vec<Download>,
@@ -102,6 +141,55 @@ fn clean_label(label: &str) -> Result<String, String> {
         return Err("Nama akun wajib diisi, paling panjang 60 karakter.".into());
     }
     Ok(label.to_string())
+}
+
+/// One row of a bulk create.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct NewAccount {
+    pub label: String,
+    pub username: Option<String>,
+    /// Already protected (see `Account::secret`).
+    pub secret: Option<String>,
+}
+
+fn clean_username(username: &str) -> Result<Option<String>, String> {
+    let username = username.trim();
+    if username.chars().count() > 120 || username.chars().any(char::is_control) {
+        return Err("Username paling panjang 120 karakter, tanpa karakter kontrol.".into());
+    }
+    Ok((!username.is_empty()).then(|| username.to_string()))
+}
+
+/// What a pasted bookmarklet means as plain code: without `javascript:` and, like a browser reads such a
+/// link, percent-decoded (only then). It runs inside its own block, so `const` can run again on the same page.
+pub fn script_source(code: &str) -> String {
+    let text = code.trim();
+    let Some(rest) = text.get(..11).filter(|p| p.eq_ignore_ascii_case("javascript:")).map(|_| &text[11..]) else {
+        return format!("{{\n{text}\n}}");
+    };
+    let (bytes, mut out, mut i) = (rest.as_bytes(), Vec::with_capacity(rest.len()), 0);
+    while i < bytes.len() {
+        let hex = |b: u8| (b as char).to_digit(16);
+        match (bytes[i], bytes.get(i + 1).copied().and_then(hex), bytes.get(i + 2).copied().and_then(hex)) {
+            (b'%', Some(high), Some(low)) => {
+                out.push((high * 16 + low) as u8);
+                i += 3;
+            }
+            (byte, ..) => {
+                out.push(byte);
+                i += 1;
+            }
+        }
+    }
+    format!("{{\n{}\n}}", String::from_utf8(out).unwrap_or_else(|_| rest.to_string()))
+}
+
+pub fn missing_script() -> String {
+    "Skrip tidak ada.".to_string()
+}
+
+fn missing_module() -> String {
+    "Platform tidak ditemukan.".to_string()
 }
 
 fn missing_category() -> String {
@@ -196,38 +284,191 @@ impl State {
                 (start, domains)
             }
         };
+        self.push_account(&site.id, label, start.into(), domains)
+    }
+
+    fn push_account(&mut self, site: &str, label: String, start_url: String, domains: Vec<String>) -> Result<String, String> {
         let id = new_id()?;
-        self.accounts.push(Account { id: id.clone(), profile: new_id()?, label, site: site.id.clone(), start_url: start.into(), domains, category: None });
+        self.accounts.push(Account { id: id.clone(), profile: new_id()?, label, site: site.into(), start_url, domains, category: None, username: None, secret: None });
         Ok(id)
     }
 
-    /// Add an account with an id already held by the agent gate, so no command can race its setup.
-    pub fn add_account_with_id(&mut self, id: &str, site: &Site, label: &str, address: &str, domains: &str) -> Result<(), String> {
-        if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) || self.accounts.iter().any(|a| a.id == id) {
-            return Err("ID akun tidak valid.".into());
+    /// `username`: None keeps it, Some("") removes it. `secret`: None keeps the password, Some(None) removes it,
+    /// Some(Some(blob)) sets it.
+    pub fn set_credentials(&mut self, id: &str, username: Option<&str>, secret: Option<Option<String>>) -> Result<(), String> {
+        let username = username.map(clean_username).transpose()?;
+        let account = self.account_mut(id)?;
+        if let Some(username) = username {
+            account.username = username;
         }
-        let label = clean_label(label)?;
-        let (start, domains) = match &site.start_url {
-            Some(fixed) => (parse_start_url(fixed)?, site.allowed_domains.clone()),
-            None => {
-                let start = parse_start_url(address)?;
-                let domains = parse_domains(domains, &start)?;
-                (start, domains)
-            }
-        };
-        self.accounts.push(Account { id: id.into(), profile: new_id()?, label, site: site.id.clone(), start_url: start.into(), domains, category: None });
+        if let Some(secret) = secret {
+            account.secret = secret;
+        }
         Ok(())
     }
 
-    /// Add domains an account's list does not cover yet (itself or a parent domain).
-    pub fn add_domains(&mut self, id: &str, more: &[String]) -> Result<(), String> {
-        let account = self.account_mut(id)?;
-        for domain in more {
-            if !account.domains.iter().any(|d| domain == d || domain.ends_with(&format!(".{d}"))) {
-                account.domains.push(domain.clone());
+    /// Many accounts from one platform, one result per row; a bad row never stops the others.
+    pub fn add_accounts(&mut self, module: &str, category: Option<&str>, rows: &[NewAccount]) -> Result<Vec<Result<String, String>>, String> {
+        if rows.len() > MAX_BULK {
+            return Err(format!("Paling banyak {MAX_BULK} akun sekali buat."));
+        }
+        let m = self.modules.iter().find(|m| m.id == module).ok_or_else(missing_module)?.clone();
+        if category.is_some_and(|id| !self.categories.iter().any(|c| c.id == id)) {
+            return Err(missing_category());
+        }
+        Ok(rows
+            .iter()
+            .map(|row| {
+                let label = clean_label(&row.label)?;
+                let username = clean_username(row.username.as_deref().unwrap_or(""))?;
+                let id = self.push_account(&m.id, label, m.start_url.clone(), m.domains.clone())?;
+                let account = self.account_mut(&id)?;
+                (account.username, account.secret, account.category) = (username, row.secret.clone(), category.map(str::to_string));
+                Ok(id)
+            })
+            .collect())
+    }
+
+    /// `pattern` has `{n}` (1, 2, 3 ... in the order given). One result per account.
+    pub fn rename_accounts(&mut self, ids: &[String], pattern: &str) -> Result<Vec<Result<(), String>>, String> {
+        if !pattern.contains("{n}") {
+            return Err("Pola nama harus memuat {n}, misalnya akun-{n}.".into());
+        }
+        Ok(ids.iter().enumerate().map(|(i, id)| self.rename_account(id, &pattern.replace("{n}", &(i + 1).to_string()))).collect())
+    }
+
+    /// Move accounts to another platform: they take its address and domains. `busy` accounts (a panel is open)
+    /// are refused, because the open page keeps the old address. One result per account.
+    pub fn change_platform(&mut self, ids: &[String], module: &str, busy: &dyn Fn(&str) -> bool) -> Result<Vec<Result<(), String>>, String> {
+        let m = self.modules.iter().find(|m| m.id == module).ok_or_else(missing_module)?.clone();
+        Ok(ids
+            .iter()
+            .map(|id| {
+                if busy(id) {
+                    return Err("Panel masih terbuka. Tutup dulu.".to_string());
+                }
+                let a = self.account_mut(id)?;
+                (a.site, a.start_url, a.domains) = (m.id.clone(), m.start_url.clone(), m.domains.clone());
+                Ok(())
+            })
+            .collect())
+    }
+
+    /// Remove accounts. The sessions' profile folders are queued for deletion only when `drop_profiles`.
+    pub fn remove_accounts(&mut self, ids: &[String], drop_profiles: bool) -> Result<usize, String> {
+        let mut gone = 0;
+        for id in ids {
+            let profile = self.account(id)?.profile.clone();
+            self.delete_account(id)?;
+            if !drop_profiles {
+                self.trash.retain(|p| *p != profile);
+            }
+            gone += 1;
+        }
+        Ok(gone)
+    }
+
+    /// Copy the built-in platforms that have a fixed address into the user's list, once.
+    pub fn seed_platforms(&mut self, built_in: &[Site]) {
+        if self.platforms_seeded {
+            return;
+        }
+        for site in built_in {
+            let Some(url) = &site.start_url else { continue };
+            let taken = self.modules.iter().any(|m| m.id == site.id || m.name.to_lowercase() == site.name.to_lowercase());
+            if !taken && self.modules.len() < MAX_MODULES {
+                self.modules.push(Module { id: site.id.clone(), name: site.name.clone(), start_url: url.clone(), domains: site.allowed_domains.clone() });
             }
         }
+        self.platforms_seeded = true;
+    }
+
+    /// A new account from one of the user's platforms: nothing to type but a name.
+    pub fn add_account_from_module(&mut self, module: &str, label: &str) -> Result<String, String> {
+        let label = clean_label(label)?;
+        let m = self.modules.iter().find(|m| m.id == module).ok_or_else(missing_module)?.clone();
+        self.push_account(&m.id, label, m.start_url, m.domains)
+    }
+
+    /// Add (`id` None) or change a module. Address and domains get the same checks as an address typed for
+    /// an account, plus: no public suffix such as `com`, and the start address must be inside the list.
+    /// `taken` are the names of the built-in sites that have no fixed address (they cannot be platforms). Accounts are never touched.
+    pub fn save_module(&mut self, id: Option<&str>, name: &str, address: &str, domains: &str, taken: &[&str], is_suffix: impl Fn(&str) -> bool) -> Result<String, String> {
+        let name = name.trim();
+        if name.is_empty() || name.chars().count() > 60 || name.chars().any(char::is_control) {
+            return Err("Nama platform wajib diisi, paling panjang 60 karakter.".into());
+        }
+        let same = |other: &str| other.to_lowercase() == name.to_lowercase();
+        if taken.iter().any(|t| same(t)) || self.modules.iter().any(|m| Some(m.id.as_str()) != id && same(&m.name)) {
+            return Err("Platform dengan nama itu sudah ada.".into());
+        }
+        let start = parse_start_url(address)?;
+        let domains = parse_domains(domains, &start)?;
+        if let Some(bad) = domains.iter().find(|d| is_suffix(d)) {
+            return Err(format!("Domain terlalu luas: {bad}"));
+        }
+        let host = start.host_str().unwrap_or_default();
+        if !domains.iter().any(|d| host == d || host.strip_suffix(d.as_str()).is_some_and(|p| p.ends_with('.'))) {
+            return Err("Alamat awal harus berada di dalam daftar domain.".into());
+        }
+        let start_url: String = start.into();
+        match id {
+            Some(id) => {
+                let m = self.modules.iter_mut().find(|m| m.id == id).ok_or_else(missing_module)?;
+                (m.name, m.start_url, m.domains) = (name.into(), start_url, domains);
+                Ok(id.into())
+            }
+            None => {
+                if self.modules.len() >= MAX_MODULES {
+                    return Err(format!("Paling banyak {MAX_MODULES} platform."));
+                }
+                let id = format!("u-{}", &new_id()?[..8]);
+                self.modules.push(Module { id: id.clone(), name: name.into(), start_url, domains });
+                Ok(id)
+            }
+        }
+    }
+
+    /// Add (`id` None) or change a script. The text is kept as pasted.
+    pub fn save_script(&mut self, id: Option<&str>, name: &str, code: &str) -> Result<String, String> {
+        let name = name.trim();
+        if name.is_empty() || name.chars().count() > 40 || name.chars().any(char::is_control) {
+            return Err("Nama skrip wajib diisi, paling panjang 40 karakter.".into());
+        }
+        if code.trim().is_empty() {
+            return Err("Isi skrip masih kosong.".into());
+        }
+        if code.len() > MAX_SCRIPT_BYTES {
+            return Err(format!("Skrip terlalu panjang (paling banyak {MAX_SCRIPT_BYTES} karakter)."));
+        }
+        match id {
+            Some(id) => {
+                let s = self.scripts.iter_mut().find(|s| s.id == id).ok_or_else(missing_script)?;
+                (s.name, s.code) = (name.into(), code.into());
+                Ok(id.into())
+            }
+            None => {
+                if self.scripts.len() >= MAX_SCRIPTS {
+                    return Err(format!("Paling banyak {MAX_SCRIPTS} skrip."));
+                }
+                let id = format!("s-{}", &new_id()?[..8]);
+                self.scripts.push(Script { id: id.clone(), name: name.into(), code: code.into() });
+                Ok(id)
+            }
+        }
+    }
+
+    pub fn delete_script(&mut self, id: &str) -> Result<(), String> {
+        let at = self.scripts.iter().position(|s| s.id == id).ok_or_else(missing_script)?;
+        self.scripts.remove(at);
         Ok(())
+    }
+
+    /// The accounts made from it keep working with their own address and domains. Returns how many there are.
+    pub fn delete_module(&mut self, id: &str) -> Result<usize, String> {
+        let at = self.modules.iter().position(|m| m.id == id).ok_or_else(missing_module)?;
+        self.modules.remove(at);
+        Ok(self.accounts.iter().filter(|a| a.site == id).count())
     }
 
     pub fn rename_account(&mut self, id: &str, label: &str) -> Result<(), String> {
@@ -260,7 +501,7 @@ impl State {
 
     /// Make any layout (from the UI or an old file) consistent with the accounts that exist.
     pub fn clean_view(&self, view: &View) -> View {
-        let (preset, columns) = PRESETS.iter().find(|p| p.0 == view.preset).copied().unwrap_or(PRESETS[1]);
+        let (preset, columns) = Self::preset(&view.preset);
         let mut panels: Vec<String> = vec![];
         for id in &view.panels {
             if panels.len() < MAX_IN_GRID && !panels.contains(id) && self.account(id).is_ok() {
@@ -271,11 +512,30 @@ impl State {
             .map(|i| view.widths.get(i).copied().filter(|w| w.is_finite()).map_or(1.0, |w| w.clamp(0.25, 4.0)))
             .collect();
         let maximized = view.maximized.clone().filter(|m| panels.contains(m));
-        View { preset: preset.into(), panels, widths, maximized }
+        View { preset, panels, widths, maximized }
+    }
+
+    /// A fixed layout, or `custom:N` with N columns (1 to MAX_IN_GRID). Anything else becomes "2".
+    fn preset(name: &str) -> (String, usize) {
+        let custom = name.strip_prefix("custom:").filter(|n| n.len() <= 2 && n.bytes().all(|b| b.is_ascii_digit()) && !n.starts_with('0')).and_then(|n| n.parse::<usize>().ok());
+        match custom {
+            Some(n) if (1..=MAX_IN_GRID).contains(&n) => (format!("custom:{n}"), n),
+            _ => {
+                let (id, columns) = PRESETS.iter().find(|p| p.0 == name).copied().unwrap_or(PRESETS[1]);
+                (id.into(), columns)
+            }
+        }
     }
 
     pub fn set_view(&mut self, view: &View) {
         self.view = self.clean_view(view);
+    }
+
+    /// Take one panel off the grid (and out of "maximized"); the account stays.
+    pub fn remove_from_view(&mut self, id: &str) {
+        let mut view = self.view.clone();
+        view.panels.retain(|p| p != id);
+        self.set_view(&view); // also drops a "maximized" that is no longer listed
     }
 
     pub fn save_slot(&mut self, slot: usize) -> Result<(), String> {
@@ -318,7 +578,17 @@ impl Store {
         let mut warning = None;
         let mut state = match std::fs::read_to_string(path) {
             Ok(text) => match serde_json::from_str::<State>(&text) {
-                Ok(state) if state.version == VERSION => state,
+                Ok(state) if state.version == VERSION => {
+                    // A file written before scripts existed is about to be rewritten by this version, and an older
+                    // version would drop what this one adds. Keep a copy of it once; never over an earlier copy.
+                    if !text.contains("\"scripts\"") {
+                        let aside = path.with_extension(format!("json.bak-{}", today()));
+                        if !aside.exists() {
+                            let _ = std::fs::copy(path, &aside);
+                        }
+                    }
+                    state
+                }
                 _ => {
                     // Keep the original: it is the only record of which profile belongs to which account.
                     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
@@ -353,6 +623,18 @@ impl Store {
         self.state = next;
         Ok(out)
     }
+}
+
+/// Today as `YYYYMMDD` (UTC), without a date library.
+fn today() -> String {
+    let days = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() / 86_400) as i64;
+    let z = days + 719_468;
+    let (era, doe) = (z.div_euclid(146_097), z.rem_euclid(146_097));
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let (doy, y) = (doe - (365 * yoe + yoe / 4 - yoe / 100), yoe + era * 400);
+    let mp = (5 * doy + 2) / 153;
+    let (day, month) = (doy - (153 * mp + 2) / 5 + 1, if mp < 10 { mp + 3 } else { mp - 9 });
+    format!("{:04}{month:02}{day:02}", y + i64::from(month <= 2))
 }
 
 fn write_atomic(path: &Path, state: &State) -> std::io::Result<()> {
@@ -393,9 +675,6 @@ mod tests {
         let a = s.add_account(&site(), " A ", "https://example.com/x?token=SECRET", "").unwrap();
         let b = s.add_account(&site(), "B", "example.com", "").unwrap();
         assert_ne!(s.account(&a).unwrap().profile, s.account(&b).unwrap().profile);
-        let imported = new_id().unwrap();
-        s.add_account_with_id(&imported, &site(), "Impor", "example.com", "").unwrap();
-        assert_ne!(s.account(&imported).unwrap().profile, s.account(&a).unwrap().profile);
         assert_eq!(s.account(&a).unwrap().label, "A");
         assert!(!serde_json::to_string(&s).unwrap().contains("SECRET"));
         assert!(s.add_account(&site(), "  ", "example.com", "").is_err());
@@ -405,14 +684,15 @@ mod tests {
     }
 
     #[test]
-    fn added_domains_skip_what_is_already_covered() {
+    fn closing_takes_the_panel_off_the_grid_and_keeps_the_account() {
         let mut s = State::default();
-        let a = s.add_account(&site(), "A", "example.com", "").unwrap();
-        let before = s.account(&a).unwrap().domains.len();
-        s.add_domains(&a, &["example.com".into(), "sub.example.com".into(), "badexample.com".into()]).unwrap();
-        assert_eq!(s.account(&a).unwrap().domains.len(), before + 1);
-        assert!(s.account(&a).unwrap().domains.contains(&"badexample.com".to_string()));
-        assert!(s.add_domains("tidak-ada", &[]).is_err());
+        let a = s.add_account(&site(), "A", "a.com", "").unwrap();
+        let b = s.add_account(&site(), "B", "b.com", "").unwrap();
+        s.set_view(&View { preset: "2".into(), panels: vec![a.clone(), b.clone()], widths: vec![1.0, 1.0], maximized: Some(a.clone()) });
+        s.remove_from_view(&a);
+        assert_eq!((s.view.panels.clone(), s.view.maximized.clone()), (vec![b.clone()], None));
+        s.remove_from_view("tidak-ada");
+        assert_eq!((s.view.panels.len(), s.accounts.len()), (1, 2));
     }
 
     #[test]
@@ -580,5 +860,191 @@ mod tests {
         let bytes = profile_bytes(&id).unwrap();
         assert_eq!(bytes.iter().map(|b| format!("{b:02x}")).collect::<String>(), id);
         assert!(profile_bytes("zz").is_err());
+    }
+
+    fn suffix(d: &str) -> bool {
+        matches!(d, "com" | "co.uk")
+    }
+
+    #[test]
+    fn modules_fill_in_the_address_and_never_change_accounts() {
+        let dir = temp("modules");
+        let path = dir.join("state.json");
+        let mut store = Store::open(&path).unwrap().0;
+        let id = store.change(|s| s.save_module(None, " Toko ", "https://toko.example.com/masuk?token=RAHASIA", "toko.example.com, cdn.example.net", &["Situs umum"], suffix)).unwrap();
+        assert!(id.starts_with("u-"));
+        let a = store.change(|s| s.add_account_from_module(&id, "Akun satu")).unwrap();
+        assert_eq!(store.state.account(&a).unwrap().start_url, "https://toko.example.com/masuk");
+        assert!(!serde_json::to_string(&store.state).unwrap().contains("RAHASIA"));
+        // Editing: the account keeps its own copy, so nothing widens. A new account gets the new data.
+        store.change(|s| s.save_module(Some(&id), "Toko baru", "https://toko.example.com/", "example.com", &[], suffix)).unwrap();
+        assert_eq!(store.state.account(&a).unwrap().domains, ["toko.example.com", "cdn.example.net"]);
+        let b = store.change(|s| s.add_account_from_module(&id, "Akun dua")).unwrap();
+        assert_eq!(store.state.account(&b).unwrap().domains, ["example.com"]);
+        // Deleting a module keeps its accounts and their sessions.
+        let profile = store.state.account(&a).unwrap().profile.clone();
+        assert_eq!(store.change(|s| s.delete_module(&id)).unwrap(), 2);
+        assert_eq!((store.state.accounts.len(), store.state.account(&a).unwrap().profile.clone(), store.state.trash.len()), (2, profile, 0));
+        assert!(store.change(|s| s.add_account_from_module(&id, "Lagi")).is_err());
+        assert!(store.change(|s| s.delete_module(&id)).is_err());
+        // Saved and read back.
+        let kept = store.change(|s| s.save_module(None, "Simpan", "a.example.org", "", &[], suffix)).unwrap();
+        let again = Store::open(&path).unwrap().0;
+        assert_eq!(again.state.modules.iter().map(|m| (m.id.clone(), m.domains.clone())).collect::<Vec<_>>(), [(kept, vec!["a.example.org".to_string()])]);
+    }
+
+    #[test]
+    fn modules_are_checked_as_strictly_as_a_typed_address() {
+        let mut s = State::default();
+        let mut add = |name: &str, address: &str, domains: &str| s.save_module(None, name, address, domains, &["Situs umum"], suffix);
+        assert!(add("Ok", "a.example.org", "").is_ok());
+        for (name, address, domains) in [
+            ("", "a.example.org", ""), (&"x".repeat(61), "a.example.org", ""), ("a
+b", "a.example.org", ""),
+            ("ok", "a.example.org", ""), ("situs UMUM", "b.example.org", ""),
+            ("B", "http://b.example.org", ""), ("B", "https://user:pw@b.example.org", ""), ("B", "javascript:alert(1)", ""), ("B", "", ""),
+            ("B", "https://b.example.org", "com"), ("B", "https://b.example.org", "b.example.org, co.uk"), ("B", "https://b.example.org", "tauri.localhost"),
+            ("B", "https://b.example.org", "other.example.org"), ("B", "https://b.example.org", "not a domain!"),
+        ] {
+            assert!(add(name, address, domains).is_err(), "{name:?} {address:?} {domains:?}");
+        }
+        assert!(add("Lokal", "http://127.0.0.1:8791/", "127.0.0.1").is_ok(), "this PC may use plain http");
+        assert_eq!(s.modules.len(), 2, "a refused module leaves nothing behind");
+        assert!(s.save_module(Some("tidak-ada"), "C", "c.example.org", "", &[], suffix).is_err());
+        let first = s.modules[0].id.clone();
+        assert!(s.save_module(Some(&first), "Ok", "a.example.org", "", &[], suffix).is_ok(), "keeping its own name is fine");
+        for i in 0..MAX_MODULES {
+            let _ = s.save_module(None, &format!("M{i}"), "m.example.org", "", &[], suffix);
+        }
+        assert_eq!(s.modules.len(), MAX_MODULES);
+    }
+
+    #[test]
+    fn a_state_file_from_before_modules_still_loads() {
+        let dir = temp("old-modules");
+        let path = dir.join("state.json");
+        std::fs::write(&path, r#"{"version":1,"accounts":[{"id":"a","profile":"00000000000000000000000000000000","label":"Lama","site":"generic","startUrl":"https://a.com/","domains":["a.com"]}],"categories":[],"view":{"preset":"2","panels":["a"],"widths":[1,1],"maximized":null}}"#).unwrap();
+        let (store, warning) = Store::open(&path).unwrap();
+        assert_eq!((warning, store.state.modules.len(), store.state.accounts.len()), (None, 0, 1));
+    }
+
+    #[test]
+    fn scripts_are_added_changed_deleted_and_checked() {
+        let mut s = State::default();
+        let id = s.save_script(None, " Overlay ", "javascript:alert(1)").unwrap();
+        assert_eq!(s.scripts[0].name, "Overlay");
+        s.save_script(Some(&id), "Baru", "x()").unwrap();
+        assert_eq!((s.scripts[0].name.as_str(), s.scripts[0].code.as_str()), ("Baru", "x()"));
+        assert!(s.save_script(None, " ", "x").is_err());
+        assert!(s.save_script(None, "A", "  ").is_err());
+        assert!(s.save_script(None, "A", &"x".repeat(MAX_SCRIPT_BYTES + 1)).is_err());
+        assert!(s.save_script(Some("nope"), "A", "x").is_err());
+        s.delete_script(&id).unwrap();
+        assert!(s.scripts.is_empty() && s.delete_script(&id).is_err());
+        for i in 0..MAX_SCRIPTS {
+            s.save_script(None, &format!("s{i}"), "x").unwrap();
+        }
+        assert!(s.save_script(None, "extra", "x").is_err());
+    }
+
+    #[test]
+    fn bulk_account_operations_report_per_row_and_keep_sessions_only_when_asked() {
+        let module = |id: &str| Module { id: id.into(), name: id.to_uppercase(), start_url: format!("https://{id}.example.org/"), domains: vec![format!("{id}.example.org")] };
+        let mut s = State::default();
+        s.modules.extend([module("m"), module("n")]);
+        let rows: Vec<NewAccount> = ["a", "", "c"].iter().map(|l| NewAccount { label: l.to_string(), username: Some(" u@x ".into()), secret: Some("BLOB".into()) }).collect();
+        let made = s.add_accounts("m", None, &rows).unwrap();
+        assert!(made[0].is_ok() && made[1].is_err() && made[2].is_ok());
+        assert_eq!(s.accounts.len(), 2);
+        assert_eq!((s.accounts[0].username.as_deref(), s.accounts[0].secret.as_deref()), (Some("u@x"), Some("BLOB")));
+        assert!(s.add_accounts("zz", None, &rows).is_err() && s.add_accounts("m", Some("zz"), &rows).is_err());
+        assert!(s.add_accounts("m", None, &vec![NewAccount { label: "x".into(), ..Default::default() }; MAX_BULK + 1]).is_err());
+        let ids: Vec<String> = s.accounts.iter().map(|a| a.id.clone()).collect();
+        assert!(s.rename_accounts(&ids, "tanpa").is_err());
+        assert!(s.rename_accounts(&ids, "akun-{n}").unwrap().iter().all(Result::is_ok));
+        assert_eq!((s.accounts[0].label.as_str(), s.accounts[1].label.as_str()), ("akun-1", "akun-2"));
+        let busy_first = ids[0].clone();
+        let moved = s.change_platform(&ids, "n", &|id| id == busy_first).unwrap();
+        assert!(moved[0].is_err() && moved[1].is_ok());
+        assert_eq!((s.accounts[0].site.as_str(), s.accounts[1].site.as_str(), s.accounts[1].domains.clone()), ("m", "n", vec!["n.example.org".to_string()]));
+        s.set_credentials(&ids[0], Some(""), Some(None)).unwrap();
+        assert_eq!((s.accounts[0].username.clone(), s.accounts[0].secret.clone()), (None, None));
+        s.set_credentials(&ids[1], Some("new"), None).unwrap();
+        assert_eq!((s.accounts[1].username.as_deref(), s.accounts[1].secret.as_deref()), (Some("new"), Some("BLOB")), "no change to the password when not given");
+        s.set_credentials(&ids[1], None, Some(Some("B2".into()))).unwrap();
+        assert_eq!((s.accounts[1].username.as_deref(), s.accounts[1].secret.as_deref()), (Some("new"), Some("B2")), "no username given: the old one stays");
+        assert_eq!(s.remove_accounts(&ids, false).unwrap(), 2);
+        assert!(s.trash.is_empty(), "sessions kept: {:?}", s.trash);
+        let mut t = State::default();
+        t.modules.push(module("m"));
+        let id = t.add_accounts("m", None, &rows[..1]).unwrap().remove(0).unwrap();
+        let profile = t.account(&id).unwrap().profile.clone();
+        t.remove_accounts(&[id], true).unwrap();
+        assert_eq!(t.trash, vec![profile]);
+    }
+
+    #[test]
+    fn a_state_file_from_before_scripts_is_copied_once_before_it_is_rewritten() {
+        let dir = temp("backup");
+        let path = dir.join("state.json");
+        std::fs::write(&path, r#"{"version":1,"accounts":[],"modules":[]}"#).unwrap();
+        let mut store = Store::open(&path).unwrap().0;
+        let copies = || std::fs::read_dir(&dir).unwrap().filter_map(Result::ok).filter(|e| e.file_name().to_string_lossy().starts_with("state.json.bak-")).count();
+        assert_eq!(copies(), 1);
+        let copy = std::fs::read_dir(&dir).unwrap().filter_map(Result::ok).find(|e| e.file_name().to_string_lossy().starts_with("state.json.bak-")).unwrap().path();
+        assert_eq!(std::fs::read_to_string(&copy).unwrap(), r#"{"version":1,"accounts":[],"modules":[]}"#, "the copy is the old file as it was");
+        assert_eq!(copy.file_name().unwrap().to_string_lossy().len(), "state.json.bak-".len() + 8);
+        store.change(|s| s.save_script(None, "A", "x").map(|_| ())).unwrap();
+        drop(Store::open(&path).unwrap());
+        assert_eq!(copies(), 1, "a file that already has scripts is not copied again");
+        assert!(std::fs::read_to_string(&copy).unwrap().contains("accounts"), "the first copy is never overwritten");
+    }
+
+    #[test]
+    fn a_pasted_bookmarklet_is_read_like_a_browser_reads_it() {
+        assert_eq!(script_source("javascript:(function()%7Balert(1)%7D)()"), "{\n(function(){alert(1)})()\n}");
+        assert_eq!(script_source("JavaScript: x %zz 50%"), "{\n x %zz 50%\n}");
+        assert_eq!(script_source("  let a = 'x%20y';  "), "{\nlet a = 'x%20y';\n}", "no prefix: nothing is decoded");
+        assert_eq!(script_source("javascript:%E2%9C%93"), "{\n\u{2713}\n}");
+        assert_eq!(script_source("javascript:%FF"), "{\n%FF\n}", "bad utf-8 stays as typed");
+    }
+
+    #[test]
+    fn built_in_platforms_are_copied_once_and_then_belong_to_the_user() {
+        let mut muse = site();
+        (muse.id, muse.name, muse.start_url, muse.allowed_domains) = ("muse-ai".into(), "muse.ai".into(), Some("https://muse.ai/".into()), vec!["muse.ai".into()]);
+        let built_in = [site(), muse];
+        let mut s = State::default();
+        s.seed_platforms(&built_in);
+        // The one without an address (generic) cannot be a platform.
+        assert_eq!(s.modules, [Module { id: "muse-ai".into(), name: "muse.ai".into(), start_url: "https://muse.ai/".into(), domains: vec!["muse.ai".into()] }]);
+        let a = s.add_account_from_module("muse-ai", "Satu").unwrap();
+        assert_eq!(s.account(&a).unwrap().domains, ["muse.ai"]);
+        // Edited: only accounts made afterwards see it; the old one keeps what it had.
+        s.save_module(Some("muse-ai"), "Muse", "https://muse.example.org/", "muse.example.org", &["Situs umum"], |_| false).unwrap();
+        assert_eq!(s.account(&a).unwrap().domains, ["muse.ai"]);
+        let b = s.add_account_from_module("muse-ai", "Dua").unwrap();
+        assert_eq!(s.account(&b).unwrap().start_url, "https://muse.example.org/");
+        // Deleted: its accounts stay, and it does not come back at the next start.
+        assert_eq!(s.delete_module("muse-ai").unwrap(), 2);
+        s.seed_platforms(&built_in);
+        assert!(s.modules.is_empty() && s.accounts.len() == 2);
+    }
+
+    #[test]
+    fn a_custom_number_of_columns_is_limited_and_saved() {
+        let mut s = State::default();
+        let ids: Vec<String> = (0..9).map(|i| s.add_account(&site(), &format!("A{i}"), "a.com", "").unwrap()).collect();
+        for (given, want, columns) in [("custom:5", "custom:5", 5), ("custom:1", "custom:1", 1), ("custom:9", "custom:9", 9), ("3", "3", 3), ("2x2", "2x2", 2),
+            ("custom:0", "2", 2), ("custom:10", "2", 2), ("custom:05", "2", 2), ("custom:-1", "2", 2), ("custom:", "2", 2), ("custom:x", "2", 2), ("custom:99999999999999999999", "2", 2), ("custom 4", "2", 2)] {
+            s.set_view(&View { preset: given.into(), panels: ids.clone(), widths: vec![2.0; 20], maximized: None });
+            assert_eq!((s.view.preset.as_str(), s.view.widths.len()), (want, columns), "{given}");
+        }
+        s.set_view(&View { preset: "custom:6".into(), panels: ids.clone(), widths: vec![1.0, 9.0], maximized: None });
+        assert_eq!(s.view.widths, [1.0, 4.0, 1.0, 1.0, 1.0, 1.0]);
+        s.save_slot(0).unwrap();
+        s.set_view(&View::default());
+        s.load_slot(0).unwrap();
+        assert_eq!(s.view.preset, "custom:6");
     }
 }

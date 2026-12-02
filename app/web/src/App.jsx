@@ -1,22 +1,45 @@
-// Components taken from the rj-tools-ui demo (PageHead, TabStrip, Seg, dock, CountUp, dialog motion), applied to
+// Components taken from the rj-tools-ui demo (TabStrip, Seg, dock, popover, dialog motion), applied to
 // the RJ Tools screens. Account names, file names and origins are untrusted text: React only renders them as text.
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { gsap } from 'gsap';
 import { Icon } from './demo/Icons';
-import { clipIndicator, countTo, initMagnetic, motionDur, pressPop, revealHeading, revealList } from './demo/motion';
-import { G, cancelDialog, closeDialog, closeMenu, columnsOf, connect, connectDialog, connectMenu, dialogClosed, init, invalidateCookiePreview, schedulePlace, status, submitDialog, toggleTheme, ui, update } from './controller';
+import { clipIndicator, flash, initMagnetic, motionDur, popIn, pressPop, revealList, shake } from './demo/motion';
+import { Manager } from './Manager';
+import { G, TOAST_OUT, ghostOut, cancelDialog, closeDialog, closeMenu, columnsOf, connect, connectDialog, connectMenu, dialogClosed, init, status, stillFor, submitDialog, toggleTheme, ui, update } from './controller';
 
 /** What full access means. The user chose it; the app must not make it sound smaller. */
 const WARNING = 'Peringatan, akses penuh tanpa izin per akun: program apa pun di akun Windows Anda bisa tersambung tanpa didaftarkan, lalu membaca dan mengendalikan semua akun di semua situs. Termasuk mengirim, memposting, membayar, dan menghapus; mengisi password, kode, dan kartu; menambah, logout, dan menghapus akun; mengunggah file apa pun yang bisa Anda baca di PC ini, termasuk kunci dan data sesi; dan menyimpan unduhan, termasuk file program, ke folder mana pun kecuali folder Startup Windows. File program di tempat lain masih bisa dijalankan oleh Anda, Windows, atau aplikasi lain (misalnya lewat profil PowerShell atau folder XLSTART), jadi agent yang tertipu masih bisa mengambil alih PC ini. Halaman penipu bisa memancing agent melakukan semua itu, dan situs bisa membatasi akun Anda. Isi panel (teks dan gambar) dikirim ke aplikasi agent dan bisa diteruskan ke penyedia model AI-nya. Yang masih ada: tombol Stop, log, dan CAPTCHA tetap harus Anda selesaikan. RJ Tools tidak pernah membuka atau menjalankan file unduhan.';
 
-const TABS = [['accounts', 'Akun'], ['downloads', 'Unduhan'], ['agents', 'Agent']];
-const PRESETS = [['1', '1 kolom'], ['2', '2 kolom'], ['2x2', '2×2'], ['3', '3 kolom']];
+const TABS = [['accounts', 'Akun'], ['sites', 'Platform'], ['scripts', 'Skrip'], ['downloads', 'Unduhan'], ['agents', 'Agent']];
+const PRESETS = [['1', '1 kolom', '1'], ['2', '2 kolom', '2'], ['2x2', '2×2', '2×2'], ['3', '3 kolom', '3']];
 const DOWNLOAD_STATUS = { running: ['berjalan', 'info'], done: ['selesai', 'good'], failed: ['gagal', 'bad'] };
 const STATUS_KEY = { terlihat: 'terlihat', 'hidup, tersembunyi': 'hidup', tidur: 'tidur', tersimpan: 'tersimpan' };
 const PILL = { aktif: ['Aktif', 'good'], tidur: ['Ditidurkan', 'plain'], memuat: ['Memuat', 'warn'], agent: ['Dipakai agent', 'info'], perlu: ['Perlu Anda', 'warn'], dihentikan: ['Dihentikan', 'bad'] };
 
 const time = seconds => new Date(seconds * 1000).toLocaleString('id-ID');
+
+/** The theme's pop on arrival; on the way out an inert copy leaves like the theme's toast. */
+function usePop() {
+  const node = useRef(null);
+  useLayoutEffect(() => {
+    const element = node.current;
+    popIn(element);
+    return () => ghostOut(element, TOAST_OUT);
+  }, []);
+  return node;
+}
+
+/** The theme's flash when a shown value changes (not on first draw). */
+function useFlash(value) {
+  const node = useRef(null), last = useRef(value);
+  useLayoutEffect(() => {
+    if (last.current === value) return;
+    last.current = value;
+    flash(node.current);
+  }, [value]);
+  return node;
+}
 
 function TopTabs({ tab, counts }) {
   const track = useRef(null), pill = useRef(null), selector = `[data-tab="${tab}"]`;
@@ -25,7 +48,7 @@ function TopTabs({ tab, counts }) {
     // Only when the tab or a count changes: calling it on every render would restart the slide.
     clipIndicator(pill.current, track.current.querySelector(selector), { animate: !first.current, radius: 999 });
     first.current = false;
-  }, [tab, counts.accounts, counts.downloads]);
+  }, [tab, counts.accounts, counts.sites, counts.scripts, counts.downloads]);
   useEffect(() => {
     const redraw = () => clipIndicator(pill.current, track.current.querySelector(`[aria-pressed="true"]`), { animate: false, radius: 999 });
     const observer = new ResizeObserver(redraw);
@@ -33,7 +56,7 @@ function TopTabs({ tab, counts }) {
     document.fonts?.ready.then(redraw);
     return () => observer.disconnect();
   }, []);
-  const label = (id, text, original) => <>{text}{counts[id] !== undefined && <span className="tab__count" id={original ? `${id === 'accounts' ? 'account' : 'download'}-count` : undefined}>{counts[id]}</span>}</>;
+  const label = (id, text, original) => <>{text}{counts[id] !== undefined && <span className="tab__count" id={original && id !== 'sites' ? `${id === 'accounts' ? 'account' : 'download'}-count` : undefined}>{counts[id]}</span>}</>;
   return (
     <nav className="tabs nav" aria-label="Isi sidebar">
       <div className="tabs__track" ref={track}>
@@ -47,11 +70,12 @@ function TopTabs({ tab, counts }) {
 }
 
 function Seg({ view }) {
+  const custom = G.customCount(view?.preset);
   const root = useRef(null), thumb = useRef(null), preset = view?.preset;
   const first = useRef(true);
   useLayoutEffect(() => {
     if (!preset) return;
-    clipIndicator(thumb.current, root.current.querySelector(`[data-preset="${preset}"]`), { animate: !first.current, radius: 99 });
+    clipIndicator(thumb.current, root.current.querySelector('[aria-pressed="true"]'), { animate: !first.current, radius: 99 });
     first.current = false;
   }, [preset]);
   useEffect(() => {
@@ -64,50 +88,24 @@ function Seg({ view }) {
   return (
     <div className="seg seg--accent" ref={root} role="group" aria-label="Preset grid">
       <span className="seg__thumb" ref={thumb} />
-      {PRESETS.map(([id, text]) => <button type="button" data-preset={id} aria-pressed={id === preset} title={`${text}, maks. ${id === '2x2' ? 4 : G.PRESETS[id] * G.MAX_ROWS} panel`} key={id}>{text}</button>)}
+      {PRESETS.map(([id, text, short]) => <button type="button" data-preset={id} aria-pressed={id === preset} aria-label={text} title={`${text}, maks. ${id === '2x2' ? 4 : G.PRESETS[id] * G.MAX_ROWS} panel`} key={id}>{short}{id !== '2x2' && <span className="seg__word">kolom</span>}</button>)}
+      <button type="button" id="columns-btn" data-do="columns-menu" aria-pressed={custom > 0} aria-haspopup="menu" aria-expanded={ui.menu?.kind === 'columns'} aria-label={custom ? `Kolom kustom: ${custom} kolom` : 'Jumlah kolom kustom'} title="Pilih 1 sampai 9 kolom">{custom || 'Lain'}<Icon name="chevD" size="sm" /></button>
     </div>
   );
 }
 
-function CountUp({ value }) {
-  const node = useRef(null);
-  useLayoutEffect(() => { countTo(node.current, value, v => String(Math.round(v)), { duration: 1.2 }); }, [value]);
-  return <span ref={node}>0</span>;
-}
-
-function Head({ state }) {
-  const root = useRef(null), title = useRef(null);
-  useLayoutEffect(() => {
-    revealHeading(title.current);
-    gsap.fromTo(root.current.querySelectorAll('.stat'), { opacity: 0, x: -14 }, { opacity: 1, x: 0, duration: motionDur(0.6), ease: 'expo.out', stagger: motionDur(0.07), delay: motionDur(0.15), clearProps: 'transform,opacity' });
-    initMagnetic(root.current);
-  }, []);
-  const shown = new Set(state ? G.shownIds(state.view) : []);
-  const accounts = state?.accounts ?? [];
-  const asleep = accounts.filter(a => a.asleep).length;
-  const stats = [['users', accounts.length, 'akun tersimpan', false], ['monitor', shown.size, 'panel di layar', true], ['moon', asleep, 'panel tidur', false]];
-  const undrawn = state && !state.view.maximized ? state.view.panels.length - shown.size : 0;
+function Toolbar({ state }) {
   return (
-    <header className="head" ref={root}>
-      <h1 className="head__title" ref={title} data-text="Sesi" tabIndex={-1}>Sesi</h1>
-      <div className="head__stats">
-        {stats.map(([icon, value, label, accent]) => (
-          <div className="stat" key={label}>
-            <span className={`stat__ico${accent ? ' stat__ico--accent' : ''}`}><Icon name={icon} /></span>
-            <span><span className="stat__value"><CountUp value={value} /></span><span className="stat__label">{label}</span></span>
-          </div>
-        ))}
-      </div>
-      <div className="head__actions" role="toolbar" aria-label="Tata letak">
-        <Seg view={state?.view} />
-        <select id="slot" className="select select--sm" aria-label="Slot tata letak">
-          {(state?.slots ?? []).map((used, i) => <option value={i} key={i}>{`Tata letak ${i + 1}${used ? '' : ' (kosong)'}`}</option>)}
-        </select>
-        <button type="button" className="btn" data-do="save-slot">Simpan</button>
-        <button type="button" className="btn btn--primary magnetic" data-do="load-slot">Muat</button>
-      </div>
-      <p id="overflow" className="muted">{undrawn > 0 ? `${shown.size} dari ${state.view.panels.length} panel tampil. Pilih 3 kolom untuk melihat semua.` : ''}</p>
-    </header>
+    <div className="head__actions" role="toolbar" aria-label="Tata letak">
+      <Seg view={state?.view} />
+      <button type="button" id="layouts" className="btn btn--sm picker" data-do="layouts" aria-haspopup="menu" aria-expanded={ui.menu?.kind === 'layouts'}><Icon name="panel" size="sm" /><span>Tata letak</span><Icon name="chevD" size="sm" /></button>
+      <button type="button" id="manager-btn" className="btn btn--sm" data-do="mgr-open" aria-haspopup="dialog" title="Kelola banyak akun sekaligus"><Icon name="all" size="sm" /><span>Kelola akun</span></button>
+      {Boolean(state?.scripts?.length) && (
+        <div id="scriptbar" className="scriptbar" role="group" aria-label="Skrip: jalankan di panel yang dipilih">
+          {state.scripts.map(x => <button type="button" className="btn btn--sm" data-do="script-run" data-id={x.id} title={`Jalankan di panel terpilih: ${x.name}`} key={x.id}><Icon name="code" size="sm" /><span>{x.name}</span></button>)}
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -117,22 +115,33 @@ function Tile({ account: a, accounts }) {
 }
 
 const RowButton = ({ a, act, icon, children, tone = '' }) => <button type="button" className={`btn btn--sm${tone}`} data-do={act} data-id={a.id} aria-label={`${children}: ${a.label}`}>{icon && <Icon name={icon} />}{children}</button>;
-const QuickButton = ({ a, act, icon, children, tone = '' }) => <button type="button" className={`allpages__btn${tone}`} data-do={act} data-id={a.id} title={children} aria-label={`${children}: ${a.label}`}><Icon name={icon} /><span>{children}</span></button>;
 
 const MenuItem = ({ a, act, icon, label, danger, ...props }) => (
-  <button type="button" className={`menu__item${danger ? ' menu__item--danger' : ''}`} data-do={act} data-id={a.id} aria-label={`${label}: ${a.label}`} {...props}><Icon name={icon} />{label}</button>
+  <button type="button" className={`menu__item${danger ? ' menu__item--danger' : ''}`} data-do={act} data-id={a.id} aria-label={`${label}: ${a.label}`} {...props}><Icon name={icon} /><span>{label}</span></button>
 );
 
-/** What can be done to an account besides showing it; the sidebar row and the card menu list the same. */
-const accountItems = (a, props) => (
-  <>
-    <MenuItem a={a} act="move" icon="tag" label="Pindah kategori" {...props} />
-    <MenuItem a={a} act="rename" icon="edit" label="Ganti nama" {...props} />
-    <div className="menu__sep" role="separator" />
-    <MenuItem a={a} act="logout" icon="logout" label="Logout" {...props} />
-    <MenuItem a={a} act="delete" icon="trash" label="Hapus" danger {...props} />
-  </>
-);
+/** What can be done to an account. `inCard` adds the two header buttons a narrow card has no room for. */
+function AccountActions({ a, state, props, inCard }) {
+  const isShown = G.shownIds(state.view).includes(a.id), inGrid = state.view.panels.includes(a.id);
+  const item = (act, icon, label, danger) => <MenuItem a={a} act={act} icon={icon} label={label} danger={danger} {...props} />;
+  return (
+    <>
+      {!isShown && item('show', 'eye', a.live && !inGrid ? 'Pulihkan' : 'Tampilkan')}
+      {inGrid && item('hide', 'minus', 'Minimalkan')}
+      {isShown && item('toggle-select', 'check', ui.selected.has(a.id) ? 'Batal pilih' : 'Pilih panel')}
+      {item('cookie-import-account', 'cookie', 'Impor cookie')}
+      {a.live && item(a.asleep ? 'wake' : 'sleep', a.asleep ? 'sun' : 'moon', a.asleep ? 'Bangunkan' : 'Tidurkan')}
+      {isShown && state.view.panels.length > 1 && <>{item('minimize-others', 'minus', 'Minimalkan panel lain')}{item('close-others', 'close', 'Tutup panel lain')}</>}
+      <div className="menu__sep" role="separator" />
+      {item('move', 'tag', 'Pindah kategori')}
+      {item('rename', 'edit', 'Ganti nama')}
+      <div className="menu__sep" role="separator" />
+      {a.live && item('close', 'close', 'Tutup panel')}
+      {item('logout', 'logout', 'Logout')}
+      {item('delete', 'trash', 'Hapus', true)}
+    </>
+  );
+}
 
 function syncInfo(state, id) {
   const sync = state?.sync;
@@ -148,16 +157,23 @@ function syncInfo(state, id) {
   return { kind: 'synced', label: 'Sinkron', tone: 'good' };
 }
 
-function CategoryBar({ categories, accounts, selected }) {
+const categoryChoices = (categories, accounts) => {
   const countOf = id => accounts.filter(a => (a.category ?? null) === id).length;
-  const uncategorized = countOf(null);
+  return [
+    { id: 'all', name: 'Semua', count: accounts.length },
+    ...categories.map(c => ({ id: c.id, name: c.name, count: countOf(c.id) })),
+    { id: 'uncategorized', name: 'Tanpa kategori', count: countOf(null) },
+  ];
+};
+
+/** A themed drop-down instead of the system list, which cannot be styled or animated. */
+function CategoryBar({ categories, accounts, selected }) {
+  const current = categoryChoices(categories, accounts).find(c => c.id === selected);
   return (
     <div className="catbar">
-      <select id="category-filter" className="select select--sm" aria-label="Filter kategori" value={selected} onChange={e => update({ category: e.target.value })}>
-        <option value="all">{`Semua (${accounts.length})`}</option>
-        {categories.map(c => <option value={c.id} key={c.id}>{`${c.name} (${countOf(c.id)})`}</option>)}
-        <option value="uncategorized">{`Tanpa kategori (${uncategorized})`}</option>
-      </select>
+      <button type="button" id="category-filter" className="btn btn--sm picker" data-do="category-menu" value={selected} aria-haspopup="menu" aria-expanded={ui.menu?.kind === 'category'} aria-label={`Filter kategori: ${current.name} (${current.count})`}>
+        <span>{current.name}</span><small>{current.count}</small><Icon name="chevD" size="sm" />
+      </button>
       <button type="button" className="ibtn ibtn--sm ibtn--ring" data-do="categories" aria-label="Kelola kategori" title="Buat atau kelola kategori"><Icon name="plus" /></button>
     </div>
   );
@@ -166,7 +182,6 @@ function CategoryBar({ categories, accounts, selected }) {
 function Accounts({ state }) {
   const list = useRef(null);
   const loaded = Boolean(state);
-  useLayoutEffect(() => { if (loaded && ui.tab === 'accounts') revealList([...list.current.children].slice(0, 14), { x: -10, y: 0, stagger: 0.03 }); }, [loaded, ui.tab]);
   const accounts = state?.accounts ?? [];
   const categories = state?.categories ?? [];
   // A deleted category cannot stay selected. The narrow sidebar has no filter, so it shows everyone.
@@ -182,33 +197,25 @@ function Accounts({ state }) {
         .map(c => ({ ...c, items: found.filter(a => (a.category ?? null) === c.id) }))
         .filter(g => g.items.length)
     : [{ id: null, name: '', items: found.filter(a => filter !== 'uncategorized' || (a.category ?? null) === null) }].filter(g => g.items.length);
+  const listed = groups.map(g => g.items.map(a => a.id).join()).join('|');
+  useLayoutEffect(() => { if (loaded && ui.tab === 'accounts') revealList([...list.current.querySelectorAll('.section-label, li, :scope > p')].slice(0, 14), { x: -10, y: 0, stagger: 0.03 }); }, [loaded, ui.tab, ui.category, listed]);
+  useLayoutEffect(() => { const open = list.current.querySelector('li.open .detail__clip'); if (open) revealList([open.firstElementChild, ...open.querySelectorAll('.menu__item, .menu__sep')], { y: 12 }); }, [ui.openRow]);
   const row = a => {
-    const now = status(a, shown), open = ui.openRow === a.id, picked = ui.selected.has(a.id), sync = syncInfo(state, a.id);
+    const now = status(a, shown), open = ui.openRow === a.id, sync = syncInfo(state, a.id);
     return (
-      <li className={`${open ? 'open' : ''}${picked ? ' is-selected' : ''}`.trim()} data-account={a.id} data-st={STATUS_KEY[now]} key={a.id}>
-        <div className="sitem-row">
-          <button type="button" className="check sel-check" role="checkbox" aria-checked={picked} data-do="toggle-select" data-id={a.id} aria-label={`Pilih ${a.label}`} title={picked ? 'Batal pilih' : 'Pilih akun'}><Icon name="check" /></button>
-          <button type="button" className="sitem" title={`${a.label} · ${now}`} data-do="row" data-id={a.id} aria-expanded={open} aria-label={`${a.label}, ${now}. Tindakan akun`}>
-            <Tile account={a} accounts={accounts} />
-            <span className="cell__text meta">
-              <b>{a.label}</b>
-              <small>{now}{sync && <span className={`sync-chip sync-chip--${sync.tone}`}>{sync.label}</span>}</small>
-            </span>
-            <span className="dot" aria-hidden="true" />
-          </button>
-        </div>
+      <li className={open ? 'open' : ''} data-account={a.id} data-st={STATUS_KEY[now]} key={a.id}>
+        <button type="button" className="sitem" title={`${a.label} · ${now}`} data-do="row" data-id={a.id} aria-expanded={open} aria-label={`${a.label}, ${now}. Tindakan akun`}>
+          <Tile account={a} accounts={accounts} />
+          <span className="cell__text meta">
+            <b>{a.label}</b>
+            <small>{now}{sync && <span className={`sync-chip sync-chip--${sync.tone}`}>{sync.label}</span>}</small>
+          </span>
+          <span className="dot" aria-hidden="true" />
+        </button>
         <div className="detail">
-          <p className="muted">{`${a.siteName} · ${a.origin}`}</p>
-          <div className="actions quick allpages__new">
-            {!shown.has(a.id) && <QuickButton a={a} act="show" icon="eye">Tampilkan</QuickButton>}
-            {state.view.panels.includes(a.id) && <QuickButton a={a} act="hide" icon="eyeoff">Sembunyikan</QuickButton>}
-            {a.live && !a.asleep && <QuickButton a={a} act="sleep" icon="moon">Tidurkan</QuickButton>}
-            {a.asleep && <QuickButton a={a} act="wake" icon="sun" tone=" btn--primary">Bangunkan</QuickButton>}
-            {a.live && <QuickButton a={a} act="close" icon="close">Tutup panel</QuickButton>}
-          </div>
-          <div className="menu-list" role="group" aria-label={`Tindakan akun ${a.label}`}>
-            <MenuItem a={a} act="cookie-import-account" icon="cookie" label="Impor cookie" />
-            {accountItems(a)}
+          <div className="detail__clip">
+            <p className="muted">{`${a.siteName} · ${a.origin}`}</p>
+            <div className="menu-list" role="group" aria-label={`Tindakan akun ${a.label}`}><AccountActions a={a} state={state} /></div>
           </div>
         </div>
       </li>
@@ -218,9 +225,6 @@ function Accounts({ state }) {
     <section id="tab-accounts" className="sidetab" aria-label="Akun tersimpan" hidden={ui.tab !== 'accounts'}>
       <p id="counts" className="muted">{state && `${accounts.length} tersimpan · ${count(a => a.live)} hidup · ${count(a => a.live && !a.asleep && shown.has(a.id))} terlihat · ${count(a => a.asleep)} tidur`}</p>
       <label className="inwrap search-wrap"><Icon name="search" /><input id="search" className="input" type="search" placeholder="Cari akun" aria-label="Cari akun" /></label>
-      <div className="side-quick">
-        <button type="button" className="btn btn--sm side-cookie-btn" data-do="cookie-import"><Icon name="cookie" size="sm" />Impor cookie</button>
-      </div>
       {loaded && <CategoryBar categories={categories} accounts={accounts} selected={selected} />}
       <div id="accounts" ref={list}>
         {groups.map(g => (
@@ -231,6 +235,60 @@ function Accounts({ state }) {
         ))}
         {filter !== 'all' && !groups.length && <p className="muted">{query ? 'Tidak ada akun yang cocok di kategori ini.' : 'Belum ada akun di kategori ini.'}</p>}
       </div>
+    </section>
+  );
+}
+
+function Sites({ state }) {
+  const visible = ui.tab === 'sites';
+  const root = useReveal(visible);
+  const sites = state?.sites ?? [];
+  return (
+    <section id="tab-sites" className="sidetab" aria-label="Platform" hidden={!visible} ref={root}>
+      <p className="muted">Platform menentukan alamat awal dan domain yang boleh dibuka akun. Isi sekali di sini; saat menambah akun Anda cukup memilih platform, tanpa mengisi URL atau domain.</p>
+      <div className="actions"><button type="button" className="btn btn--sm btn--primary" data-do="site-add"><Icon name="plus" size="sm" />Tambah platform</button></div>
+      <ul id="sites" aria-label="Daftar platform">
+        {sites.map(s => {
+          const used = state.accounts.filter(a => a.site === s.id).length;
+          return (
+            <li className="site" data-site={s.id} key={s.id}>
+              <span className="cell__text meta">
+                <b>{s.name}</b>
+                <small>{used} akun</small>
+                <small className="site__where" title={s.startUrl}>{`${s.startUrl}${s.domains?.length ? ` · ${s.domains.join(', ')}` : ''}`}</small>
+              </span>
+              <span className="site__tools">
+                <button type="button" className="ibtn ibtn--sm ibtn--flat" data-do="site-edit" data-id={s.id} aria-label={`Ubah platform: ${s.name}`} title="Ubah platform"><Icon name="edit" /></button>
+                <button type="button" className="ibtn ibtn--sm ibtn--flat" data-do="site-delete" data-id={s.id} aria-label={`Hapus platform: ${s.name}`} title="Hapus platform (akun tidak ikut terhapus)"><Icon name="trash" /></button>
+              </span>
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
+}
+
+function Scripts({ state }) {
+  const visible = ui.tab === 'scripts';
+  const root = useReveal(visible);
+  const scripts = state?.scripts ?? [];
+  return (
+    <section id="tab-scripts" className="sidetab" aria-label="Skrip" hidden={!visible} ref={root}>
+      <p className="muted">Skrip Anda sendiri (seperti bookmarklet) dijalankan di satu panel lewat tombolnya di atas, hanya saat Anda menekannya. Pilih satu panel dulu (menu panel, Pilih panel), atau biarkan hanya satu panel yang tampil.</p>
+      <p className="muted"><b>Hati-hati:</b> skrip berjalan sebagai halaman yang sedang login di akun itu, jadi bisa membaca dan mengubah apa pun yang bisa dilakukan akun tersebut. Skrip tempelan dari orang lain bisa mencuri sesi atau akun Anda. Tempel hanya skrip yang Anda tulis atau baca dan percaya. Skrip tersimpan di PC ini dan tidak dikirim ke mana pun, tidak bisa dilihat atau dijalankan agent, dan tidak ikut Kendali Bersama.</p>
+      <div className="actions"><button type="button" className="btn btn--sm btn--primary" data-do="script-add"><Icon name="plus" size="sm" />Tambah skrip</button></div>
+      <ul id="scripts" aria-label="Daftar skrip">
+        {scripts.map(x => (
+          <li className="site script" data-script={x.id} key={x.id}>
+            <span className="cell__text meta"><b>{x.name}</b><small>{x.code.length} karakter</small></span>
+            <span className="site__tools">
+              <button type="button" className="ibtn ibtn--sm ibtn--flat" data-do="script-edit" data-id={x.id} aria-label={`Ubah skrip: ${x.name}`} title="Ubah skrip"><Icon name="edit" /></button>
+              <button type="button" className="ibtn ibtn--sm ibtn--flat" data-do="script-delete" data-id={x.id} aria-label={`Hapus skrip: ${x.name}`} title="Hapus skrip"><Icon name="trash" /></button>
+            </span>
+          </li>
+        ))}
+      </ul>
     </section>
   );
 }
@@ -285,13 +343,14 @@ function ToolButton({ a, act, icon, label, title, className = '', ...props }) {
   return <button type="button" className={`ibtn ibtn--sm ibtn--flat icon${className}`} data-do={act} data-id={a.id} title={title ?? label} aria-label={`${label}: ${a.label}`} {...props}><Icon name={icon} /></button>;
 }
 
-/** The theme's popover menu (Overlays.tsx: PopView and openMenu) for card "..." menu and account right-click context menu. */
-function CardMenu({ a, state, menu }) {
+/** The theme's popover menu (Overlays.tsx: PopView and openMenu). It opens from `menu.anchor`, or at the
+ *  pointer for a right click. */
+function PopMenu({ menu, label, children }) {
   const node = useRef(null);
   const [place, setPlace] = useState(null);
   const isContext = menu.kind === 'context';
-  const anchor = () => document.querySelector(`#grid .card[data-account="${a.id}"] [data-do="more"]`);
-  const items = () => [...node.current.querySelectorAll('[role="menuitem"]')];
+  const anchor = () => document.querySelector(menu.anchor);
+  const items = () => [...node.current.querySelectorAll('[role^="menuitem"]:not(:disabled)')];
   useLayoutEffect(() => {
     const width = node.current.offsetWidth, height = node.current.offsetHeight;
     if (isContext) {
@@ -301,7 +360,7 @@ function CardMenu({ a, state, menu }) {
     } else {
       const from = anchor()?.getBoundingClientRect();
       if (!from) return;
-      const left = Math.max(10, Math.min(from.right - width, innerWidth - width - 10));
+      const left = Math.max(10, Math.min(menu.kind === 'category' ? from.left : from.right - width, innerWidth - width - 10));
       const above = from.bottom + 8 + height > innerHeight - 10 && from.top - height - 8 > 10;
       const top = above ? from.top - height - 8 : Math.max(10, Math.min(from.bottom + 8, innerHeight - height - 10));
       setPlace({ left, top, origin: `${from.left + from.width / 2 - left}px ${above ? '100%' : '0%'}` });
@@ -311,7 +370,7 @@ function CardMenu({ a, state, menu }) {
   useLayoutEffect(() => {
     if (!place) return;
     gsap.fromTo(node.current, { scale: 0.92, opacity: 0, y: -6, transformOrigin: place.origin }, { scale: 1, opacity: 1, y: 0, duration: motionDur(0.4), ease: 'back.out(2)', clearProps: 'transform,opacity' });
-    items()[0]?.focus({ preventScroll: true });
+    (node.current.querySelector('[aria-checked="true"]') ?? items()[0])?.focus({ preventScroll: true });
   }, [place]);
   useEffect(() => {
     const outside = event => {
@@ -331,47 +390,51 @@ function CardMenu({ a, state, menu }) {
     event.preventDefault();
     all[(to + all.length) % all.length].focus();
   };
-  const props = { role: 'menuitem', tabIndex: -1 };
-  const shown = new Set(state ? G.shownIds(state.view) : []);
-  const isShown = shown.has(a.id);
-  const inGrid = Boolean(state?.view.panels.includes(a.id));
-  const picked = ui.selected.has(a.id);
   return (
-    <div className="pop" ref={node} style={place ? { left: place.left, top: place.top } : { left: -9999, top: 0 }} onKeyDown={onKeyDown}>
-      <div role="menu" aria-label={`Aksi lain: ${a.label}`}>
-        {isContext ? (
-          <>
-            <MenuItem a={a} act="toggle-select" icon="check" label={picked ? 'Batal pilih' : 'Pilih akun'} {...props} />
-            {!isShown && <MenuItem a={a} act="show" icon="eye" label="Tampilkan" {...props} />}
-            {inGrid && <MenuItem a={a} act="hide" icon="eyeoff" label="Sembunyikan" {...props} />}
-            <MenuItem a={a} act="cookie-import-account" icon="cookie" label="Impor cookie" {...props} />
-            {a.live && <MenuItem a={a} act={a.asleep ? 'wake' : 'sleep'} icon={a.asleep ? 'sun' : 'moon'} label={a.asleep ? 'Bangunkan' : 'Tidurkan'} {...props} />}
-            {isShown && <>
-              <MenuItem a={a} act="left" icon="chevL" label="Pindah kiri" {...props} />
-              <MenuItem a={a} act="right" icon="chevR" label="Pindah kanan" {...props} />
-            </>}
-            <div className="menu__sep" role="separator" />
-            <MenuItem a={a} act="move" icon="tag" label="Pindah kategori" {...props} />
-            <MenuItem a={a} act="rename" icon="edit" label="Ganti nama" {...props} />
-            <div className="menu__sep" role="separator" />
-            {a.live && <MenuItem a={a} act="close" icon="close" label="Tutup panel" {...props} />}
-            <MenuItem a={a} act="logout" icon="logout" label="Logout" {...props} />
-            <MenuItem a={a} act="delete" icon="trash" label="Hapus" danger {...props} />
-          </>
-        ) : (
-          <>
-            <MenuItem a={a} act="left" icon="chevL" label="Pindah kiri" {...props} />
-            <MenuItem a={a} act="right" icon="chevR" label="Pindah kanan" {...props} />
-            <MenuItem a={a} act={a.asleep ? 'wake' : 'sleep'} icon={a.asleep ? 'sun' : 'moon'} label={a.asleep ? 'Bangunkan' : 'Tidurkan'} {...props} />
-            <MenuItem a={a} act="hide" icon="eyeoff" label="Sembunyikan" {...props} />
-            <MenuItem a={a} act="cookie-import-account" icon="cookie" label="Impor cookie" {...props} />
-            <div className="menu__sep" role="separator" />
-            {accountItems(a, props)}
-          </>
-        )}
-      </div>
+    <div className={`pop pop--${menu.kind}`} ref={node} style={place ? { left: place.left, top: place.top } : { left: -9999, top: 0 }} onKeyDown={onKeyDown}>
+      <div role="menu" aria-label={label}>{children}</div>
     </div>
   );
+}
+
+const menuProps = { role: 'menuitem', tabIndex: -1 };
+
+function Menus({ state }) {
+  const menu = ui.menu;
+  if (!menu || !state) return null;
+  if (menu.kind === 'category') {
+    return (
+      <PopMenu menu={menu} label="Filter kategori" key={menu.key}>
+        {categoryChoices(state.categories, state.accounts).map(c => (
+          <button type="button" className="menu__item" role="menuitemradio" tabIndex={-1} aria-checked={menu.value === c.id} data-do="filter" data-id={c.id} key={c.id}><Icon name="check" /><span>{c.name}</span><small>{c.count}</small></button>
+        ))}
+      </PopMenu>
+    );
+  }
+  if (menu.kind === 'columns') {
+    return (
+      <PopMenu menu={menu} label="Jumlah kolom" key={menu.key}>
+        {Array.from({ length: G.MAX_CUSTOM }, (_, i) => i + 1).map(n => (
+          <button type="button" className="menu__item" role="menuitemradio" tabIndex={-1} aria-checked={menu.value === `custom:${n}`} data-do="set-columns" data-id={n} key={n}><Icon name="check" /><span>{`${n} kolom`}</span><small>{`maks. ${n * G.MAX_ROWS}`}</small></button>
+        ))}
+      </PopMenu>
+    );
+  }
+  if (menu.kind === 'layouts') {
+    return (
+      <PopMenu menu={menu} label="Tata letak tersimpan" key={menu.key}>
+        {state.slots.map((used, i) => (
+          <div className="slot-row" role="none" key={i}>
+            <span><b>{`Tata letak ${i + 1}`}</b><small>{used ? 'Tersimpan' : 'Kosong'}</small></span>
+            <button type="button" className="btn btn--sm btn--primary" {...menuProps} data-do="load-slot" data-slot={i} disabled={!used} aria-label={`Muat tata letak ${i + 1}`}>Muat</button>
+            <button type="button" className="btn btn--sm" {...menuProps} data-do="save-slot" data-slot={i} aria-label={`Simpan ke tata letak ${i + 1}`}>Simpan</button>
+          </div>
+        ))}
+      </PopMenu>
+    );
+  }
+  const a = state.accounts.find(x => x.id === menu.id);
+  return a ? <PopMenu menu={menu} label={`Aksi lain: ${a.label}`} key={menu.key}><AccountActions a={a} state={state} props={menuProps} inCard={menu.kind === 'card'} /></PopMenu> : null;
 }
 
 function Card({ a, state }) {
@@ -382,20 +445,28 @@ function Card({ a, state }) {
   const pillText = key === 'agent' ? `Dipakai: ${a.agent.busy}` : text;
   const [stopIcon, stopLabel, stopAct] = a.agent.stopped ? ['play', 'Lanjutkan agent', 'agent-resume'] : ['pause', 'Stop agent', 'agent-stop'];
   const delay = ui.grid.enter[a.id];
-  const note = ui.tooSmall.has(a.id) ? 'Jendela terlalu kecil' : ui.frozen ? 'Panel disembunyikan sementara.' : 'Memuat panel…';
-  const still = !a.asleep && ui.stills[a.id];
+  // While panels move the body stays empty: a loading note must never flash through a transition.
+  const note = ui.tooSmall.has(a.id) ? 'Jendela terlalu kecil' : ui.moving ? '' : ui.frozen ? 'Panel disembunyikan sementara.' : ui.placed.has(a.id) && a.live ? '' : 'Memuat panel…';
+  const pill = useFlash(key);
+  const check = useRef(null), wasPicked = useRef(ui.selected.has(a.id));
+  useLayoutEffect(() => {
+    const now = ui.selected.has(a.id);
+    if (now && !wasPicked.current) popIn(check.current.querySelector('svg'));
+    wasPicked.current = now;
+  });
+  const still = !a.asleep && stillFor(a);
   const picked = ui.selected.has(a.id);
   const sync = syncInfo(state, a.id);
   return (
     <section className={`card${delay === undefined ? '' : ' enter'}${picked ? ' is-selected' : ''}${sync ? ' is-synced' : ''}`} style={delay === undefined ? undefined : { '--delay': `${delay}ms` }} data-account={a.id} aria-label={`Panel ${a.label}`}>
       <header>
         <div className="top-row">
-          <button type="button" className="check sel-check card-sel" role="checkbox" aria-checked={picked} data-do="toggle-select" data-id={a.id} aria-label={`Pilih panel ${a.label}`} title={picked ? 'Batal pilih' : 'Pilih panel'}><Icon name="check" /></button>
+          <button type="button" ref={check} className="check sel-check card-sel" role="checkbox" aria-checked={picked} data-do="toggle-select" data-id={a.id} aria-label={`Pilih panel ${a.label}`} title={picked ? 'Batal pilih' : 'Pilih panel'}><Icon name="check" /></button>
           <Tile account={a} accounts={state.accounts} />
-          <div className="title" tabIndex={0} title={`${a.label} · ${a.origin}\nSeret untuk menukar posisi. Shift+seret: pilih banyak. Alt+panah: pindah. Ctrl+panah: lebar kolom.`}>
+          <div className="title" tabIndex={0} title={`${a.label} · ${a.origin}\nSeret kepala panel untuk mengurutkan. Ctrl+klik: pilih. Ctrl+A: pilih semua. Alt+panah: pindah. Ctrl+panah: lebar kolom.`}>
             <b>{a.label}</b><span className="origin"><bdi dir="ltr">{a.origin}</bdi></span>
           </div>
-          <span className={`pill pill--${tone}`} data-st={key} title={pillText} role="img" aria-label={`Status: ${pillText}`}><span className="pill-text">{pillText}</span></span>
+          <span ref={pill} className={`pill pill--${tone}`} data-st={key} title={pillText} role="img" aria-label={`Status: ${pillText}`}><span className="pill-text">{pillText}</span></span>
         </div>
         <div className="tools">
           {/* "Stop all" is lifted only by "resume all", not card by card. */}
@@ -403,7 +474,8 @@ function Card({ a, state }) {
           <ToolButton a={a} act="reload" icon="refresh" label="Muat ulang" />
           <ToolButton a={a} act="home" icon="home" label="Halaman awal" />
           <ToolButton a={a} act="max" icon="expand" label="Perbesar" title={view.maximized === a.id ? 'Kecilkan' : 'Perbesar'} aria-pressed={view.maximized === a.id} />
-          <ToolButton a={a} act="more" icon="more" label="Aksi lainnya" aria-haspopup="menu" aria-expanded={ui.menu?.kind !== 'context' && ui.menu?.id === a.id} />
+          <ToolButton a={a} act="more" icon="more" label="Aksi lainnya" aria-haspopup="menu" aria-expanded={ui.menu?.kind === 'card' && ui.menu.id === a.id} />
+          <ToolButton a={a} act="hide" icon="minus" label="Minimalkan" />
           <ToolButton a={a} act="close" icon="close" label="Tutup panel" />
         </div>
         {sync && (
@@ -417,7 +489,7 @@ function Card({ a, state }) {
       <div className="body">
         {a.asleep
           ? <div className="note"><p>Panel tidur. Ditidurkan manual untuk menghemat memori.</p><RowButton a={a} act="wake" tone=" btn--primary">Bangunkan</RowButton></div>
-          : <span>{note}</span>}
+          : <span>{note === 'Memuat panel…' && <i className="live" aria-hidden="true" />}{note}</span>}
         {still && <img src={still} alt="" />}
       </div>
     </section>
@@ -429,38 +501,42 @@ function SyncBar({ state }) {
   const active = Boolean(sync?.enabled);
   const count = ui.selected.size;
   const syncCount = sync?.accounts?.length ?? count;
+  const node = usePop(), counter = useFlash(count), status = useFlash(`${active}${sync?.paused}`);
   return (
-    <div id="syncbar" className={`syncbar${active ? ' is-active' : ''}`} role="toolbar" aria-label="Pilihan akun dan kendali bersama">
-      <div className="syncbar__info">
-        {active && (
-          <span className={`pill pill--${sync.paused ? 'warn' : 'good'}`}>
-            {sync.paused ? `Kendali bersama dijeda (${syncCount} panel)` : `Kendali bersama aktif (${syncCount} panel)`}
-          </span>
-        )}
-        {count > 0 && <span className="syncbar__count">{`${count} akun dipilih`}</span>}
-      </div>
-      <div className="syncbar__actions">
-        <button type="button" className="btn btn--sm" data-do="select-all-panels">Pilih semua panel</button>
-        {count > 0 && <button type="button" className="btn btn--sm" data-do="show-selected">Tampilkan</button>}
-        {count > 0 && <button type="button" className="btn btn--sm btn--ghost" data-do="clear-select">Batal pilih</button>}
-        {active ? (
-          <>
-            <button type="button" className="btn btn--sm" data-do="sync-pause">
-              <Icon name={sync.paused ? 'play' : 'pause'} size="sm" />
-              {sync.paused ? 'Lanjutkan' : 'Jeda'}
-            </button>
-            <button type="button" className="btn btn--sm btn--danger" data-do="sync-stop">
-              <Icon name="close" size="sm" />
-              Matikan
-            </button>
-          </>
-        ) : (
-          <button type="button" className="btn btn--sm btn--primary" data-do="sync-start" disabled={count < 2} title={count < 2 ? 'Pilih minimal 2 akun' : 'Aktifkan kendali bersama'}>
-            <Icon name="link" size="sm" />
-            Kendali bersama
-          </button>
-        )}
-      </div>
+    <div ref={node} id="syncbar" className={`syncbar${active ? ' is-active' : ''}`} role="toolbar" aria-label="Pilihan panel dan kendali bersama">
+      {active && <span ref={status} className={`pill pill--${sync.paused ? 'warn' : 'good'}`}>{`${sync.paused ? 'Sinkron dijeda' : 'Sinkron aktif'} · ${syncCount} panel`}</span>}
+      {count > 0 && <span ref={counter} className="syncbar__count">{`${count} dipilih`}</span>}
+      {count > 0 && <>
+        <button type="button" className="ibtn ibtn--sm ibtn--ring" data-do="minimize-selected" aria-label="Minimalkan panel terpilih" title="Minimalkan panel terpilih (Ctrl+M)"><Icon name="minus" /></button>
+        <button type="button" className="ibtn ibtn--sm ibtn--ring syncbar__close" data-do="close-selected" aria-label="Tutup panel terpilih" title="Tutup panel terpilih (Ctrl+W)"><Icon name="close" /></button>
+      </>}
+      <button type="button" className="btn btn--sm btn--ghost" data-do="select-all-panels" title="Pilih semua panel (Ctrl+A)">Semua</button>
+      {active ? (
+        <>
+          <button type="button" className="btn btn--sm" data-do="sync-pause"><Icon name={sync.paused ? 'play' : 'pause'} size="sm" />{sync.paused ? 'Lanjutkan' : 'Jeda'}</button>
+          <button type="button" className="btn btn--sm btn--danger" data-do="sync-stop">Matikan</button>
+        </>
+      ) : (
+        <button type="button" className="btn btn--sm btn--primary magnetic" data-do="sync-start" disabled={count < 2} title={count < 2 ? 'Pilih minimal 2 panel' : 'Aktifkan kendali bersama'}><Icon name="link" size="sm" />Kendali bersama</button>
+      )}
+      {count > 0 && <button type="button" className="btn btn--sm btn--ghost" data-do="clear-select" title="Batal pilih (Esc)">Batal</button>}
+    </div>
+  );
+}
+
+function TrayChip({ a, accounts }) {
+  const node = usePop();
+  return <button ref={node} type="button" className="tray__chip" data-do="show" data-id={a.id} title={`Pulihkan panel ${a.label}${a.asleep ? ' (tidur)' : ''}`} aria-label={`Pulihkan panel ${a.label}`}><Tile account={a} accounts={accounts} /><span>{a.label}</span><Icon name={a.asleep ? 'moon' : 'expand'} size="sm" /></button>;
+}
+
+/** Minimized panels: alive but out of the grid. A click brings one back to its old place. */
+function Tray({ state }) {
+  const hidden = state?.accounts.filter(a => a.live && !state.view.panels.includes(a.id)) ?? [];
+  if (!hidden.length) return null;
+  return (
+    <div id="tray" role="group" aria-label="Panel diminimalkan">
+      {hidden.length > 1 && <button type="button" className="tray__chip tray__all" data-do="restore-all" title="Pulihkan semua panel (Ctrl+Shift+M)" aria-label="Pulihkan semua panel"><Icon name="expand" size="sm" /><span>Semua</span></button>}
+      {hidden.map(a => <TrayChip a={a} accounts={state.accounts} key={a.id} />)}
     </div>
   );
 }
@@ -468,12 +544,14 @@ function SyncBar({ state }) {
 function Grid({ state }) {
   const model = ui.grid;
   const cards = model ? model.ids.map(id => state.accounts.find(a => a.id === id)).filter(Boolean) : [];
+  const empty = Boolean(model) && !cards.length;
+  useLayoutEffect(() => { if (empty) revealList([...document.querySelectorAll('#grid > .empty')], { y: 12 }); }, [empty]);
   return (
     <div id="grid" aria-label="Grid panel" style={model && { gridTemplateColumns: columnsOf(model.shape.widths), gridTemplateRows: `repeat(${model.shape.rows}, minmax(0, 1fr))` }}>
       {cards.map(a => <Card a={a} state={state} key={a.id} />)}
       {model && !cards.length && (state.accounts.length
         ? <p className="empty">Grid kosong. Klik nama akun di kiri, lalu Tampilkan.</p>
-        : <div className="empty"><span className="empty__icon"><Icon name="users" /></span><b>Belum ada akun.</b><button type="button" className="btn btn--primary" data-do="add">Tambah akun</button></div>)}
+        : <div className="empty"><span className="empty__icon"><Icon name="users" /></span><b>Belum ada akun.</b><button type="button" className="btn btn--primary magnetic" data-do="add">Tambah akun</button></div>)}
       {ui.gutters.map((left, border) => <div className="gutter" tabIndex={0} role="separator" aria-orientation="vertical" aria-label={`Lebar kolom ${border + 1}. Gunakan panah kiri dan kanan.`} data-border={border} style={{ left }} key={border} />)}
     </div>
   );
@@ -482,42 +560,63 @@ function Grid({ state }) {
 /** Messages live below the grid: anything drawn over a native panel would be hidden by it. */
 function MessageBar({ state }) {
   const node = useRef(null);
-  useLayoutEffect(() => {
-    if (!ui.status.text) return;
-    node.current.style.animation = 'none';
-    void node.current.offsetWidth; // restart the entrance animation for every message
-    node.current.style.animation = '';
-  }, [ui.status.seq]);
+  const toastIn = element => gsap.fromTo(element, { y: 30, opacity: 0, scale: 0.94 }, { y: 0, opacity: 1, scale: 1, duration: motionDur(0.5), ease: 'back.out(1.8)', clearProps: 'transform,opacity', overwrite: true });
+  useLayoutEffect(() => { if (ui.status.text) toastIn(node.current); }, [ui.status.seq]);
+  const alert = useRef(null);
   const busy = state?.accounts.find(a => a.agent.busy);
   const stopped = state?.accounts.filter(a => a.agent.stopped).length;
   const agent = !state?.agentAccess ? '' : state.agentsStopped ? 'Semua agent dihentikan' : busy ? `Agent ${busy.agent.busy} memakai ${busy.label}` : `Agent: akses penuh${stopped ? `, ${stopped} akun dihentikan` : ''}`;
   const notice = ui.error || state?.notices.at(-1) || '';
+  const drawn = state ? G.shownIds(state.view).length : 0;
+  const undrawn = state && !state.view.maximized ? state.view.panels.length - drawn : 0;
+  const tools = ui.selected.size > 0 || Boolean(state?.sync?.enabled);
+  useLayoutEffect(() => { if (notice) shake(alert.current); }, [notice]);
+  const agentNode = useFlash(agent), over = useFlash(undrawn);
   return (
-    <div className="msgbar">
-      <span id="agent-state" role="status">{agent}</span>
+    <div className={`msgbar${tools ? ' has-tools' : ''}`}>
+      <span ref={agentNode} id="agent-state" role="status">{agent}</span>
       <button type="button" className="btn btn--sm btn--danger" data-do="stop-all" id="stop-all" hidden={!state?.agentAccess || state.agentsStopped}>Stop semua agent</button>
+      <Tray state={state} />
+      <span ref={over} id="overflow" className="muted" title="Pilih 3 kolom untuk melihat lebih banyak.">{undrawn > 0 ? `${drawn} dari ${state.view.panels.length} panel tampil. Pilih 3 kolom untuk melihat semua.` : ''}</span>
       <span id="status" className="toast" role="status" aria-live="polite" ref={node}>{ui.status.text}</span>
-      <span id="notice" role="alert" title={notice}>{notice}</span>
+      <span ref={alert} id="notice" role="alert" title={notice}>{notice}</span>
       <button type="button" className="btn btn--sm" data-do="dismiss" id="dismiss" hidden={!notice}>Tutup pesan</button>
+      {tools && <SyncBar state={state} />}
     </div>
   );
 }
 
+function CookieBox({ name, label }) {
+  const [length, setLength] = useState(0);
+  return (
+    <label className="field">
+      <span>{label}</span>
+      <textarea className="textarea cookie-box" name={name} rows={6} spellCheck={false} autoComplete="off" autoCapitalize="off" aria-describedby="cookie-hint" placeholder="Tempel cookie di sini (Ctrl+V)" onInput={event => setLength(event.currentTarget.value.length)} />
+      <small id="cookie-hint">{length ? `${length.toLocaleString('id-ID')} karakter ditempel. Isinya disamarkan.` : 'JSON array atau header Cookie. Isinya disamarkan.'}</small>
+    </label>
+  );
+}
+
 function DialogFields({ fields, categories }) {
-  // Only the site select decides whether the address fields show; other selects must not touch it.
   const [site, setSite] = useState(fields.find(f => f.name === 'site')?.options[0]?.value);
-  const needsAddress = ui.state?.sites.find(s => s.id === site)?.needsAddress;
+  const chosen = ui.state?.sites.find(s => s.id === site);
   return (
     <>
-      {fields.map(f => f.type === 'button'
-        ? <div className="field" key={f.name}><button type="button" className="btn" data-do={f.action}>{f.label}</button></div>
-        : <label className="field" key={f.name} hidden={f.needsAddress && !needsAddress}>
-            {f.type === 'checkbox'
-              ? <><input type="checkbox" name={f.name} required={f.required} /><span>{f.label}</span></>
-              : <><span>{f.label}</span>{f.options
-                ? <select className="select" name={f.name} defaultValue={f.value} onChange={f.name === 'site' ? e => setSite(e.target.value) : undefined} data-cookie-input={f.cookieInput ? 'true' : undefined}>{f.options.map(o => <option value={o.value} key={o.value}>{o.label}</option>)}</select>
-                : <input className="input" name={f.name} defaultValue={f.value ?? ''} maxLength={f.max ?? 2000} autoComplete="off" placeholder={f.placeholder ?? ''} data-cookie-input={f.cookieInput ? 'true' : undefined} />}</>}
+      {fields.map(f => f.type === 'cookies'
+        ? <CookieBox name={f.name} label={f.label} key={f.name} />
+        : f.type === 'password'
+        ? <label className="field" key={f.name}><span>{f.label}</span><input className="input" type="password" name={f.name} maxLength={f.max ?? 256} autoComplete="new-password" placeholder={f.placeholder ?? ''} /></label>
+        : f.type === 'check'
+        ? <label className="field field--check" key={f.name}><input type="checkbox" name={f.name} /><span>{f.label}</span></label>
+        : f.type === 'area'
+        ? <label className="field" key={f.name}><span>{f.label}</span><textarea className="textarea cookie-box" name={f.name} rows={8} defaultValue={f.value ?? ''} spellCheck={false} autoComplete="off" autoCapitalize="off" placeholder={f.placeholder ?? ''} /></label>
+        : <label className="field" key={f.name}>
+            <span>{f.label}</span>
+            {f.options
+              ? <select className="select" name={f.name} defaultValue={f.value} onChange={f.name === 'site' ? e => setSite(e.target.value) : undefined}>{f.options.map(o => <option value={o.value} key={o.value}>{o.label}</option>)}</select>
+              : <input className="input" name={f.name} defaultValue={f.value ?? ''} maxLength={f.max ?? 2000} autoComplete="off" placeholder={f.placeholder ?? ''} />}
           </label>)}
+      {chosen && fields.some(f => f.name === 'site') && <p className="muted site-hint">{`Membuka ${chosen.startUrl}. Alamat dan domain diambil dari platform.`}</p>}
       {Boolean(categories?.length) && <>
         <h3 className="section-label">Kategori tersimpan</h3>
         <div className="cat-list">
@@ -552,31 +651,18 @@ function Dialog() {
   }, [d?.key]);
   return (
     <dialog id="dialog" className="modal" aria-labelledby="dialog-title" ref={node} onCancel={cancelDialog} onClose={dialogClosed}>
-      <form method="dialog" id="dialog-form" onSubmit={submitDialog}
-        onPaste={event => { if (ui.dialog?.cookieImport) event.preventDefault(); }}
-        onKeyDown={event => { if (ui.dialog?.cookieImport && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'v') event.preventDefault(); }}>
+      <form method="dialog" id="dialog-form" onSubmit={submitDialog}>
         <div className="modal__head"><div style={{ flex: 1, minWidth: 0 }}><h2 id="dialog-title">{d?.title}</h2><p id="dialog-text" hidden={!d?.text}>{d?.text}</p></div><button type="button" className="ibtn ibtn--flat ibtn--sm" aria-label="Tutup" disabled={ui.submitting} onClick={closeDialog}><Icon name="close" /></button></div>
         <div className="modal__body">
-          <div id="dialog-fields" onInput={event => { if (event.target.dataset.cookieInput) invalidateCookiePreview(); }} onChange={event => { if (event.target.dataset.cookieInput) invalidateCookiePreview(); }}>
+          <div id="dialog-fields">
             {d && <DialogFields fields={d.fields} categories={d.categories} key={d.key} />}
           </div>
-          {d?.cookieImport && <>
-            <button type="button" className="btn btn--primary" data-do="paste-cookies" disabled={ui.submitting}>Tempel dari clipboard</button>
-            {ui.cookiePreview && <section className="cookie-preview" aria-label="Pratinjau cookie">
-              <p>{`Tujuan: ${ui.cookiePreview.target}`}</p>
-              <p>{`${ui.cookiePreview.accepted} diterima · ${ui.cookiePreview.skipped.length} dilewati`}</p>
-              <p className="muted">{ui.cookiePreview.warning}</p>
-              {ui.cookiePreview.has_session && <p className="muted">Cookie sesi dapat hilang saat panel ditutup.</p>}
-              {ui.cookiePreview.defaults.map(item => <p className="muted" key={item}>{`Diisi aplikasi: ${item}`}</p>)}
-              <ul>{ui.cookiePreview.cookies.map((cookie, i) => <li key={`${cookie.name}-${i}`}>{`${cookie.name} · ${cookie.domain}${cookie.path} · ${cookie.same_site} · Secure=${cookie.secure} · HttpOnly=${cookie.http_only} · ${cookie.expires}`}</li>)}</ul>
-              {ui.cookiePreview.skipped.map((item, i) => <p className="muted" key={`${item.entry}-${i}`}>{`Entri ${item.entry} dilewati: ${item.reason}`}</p>)}
-            </section>}
-          </>}
+          {d?.target && <p className="cookie-target"><Icon name="cookie" size="sm" /><span>Ke akun <b>{d.target.label}</b><small>{d.target.origin}</small></span></p>}
           <p id="dialog-error" role="alert">{ui.dialogError}</p>
         </div>
         <div className="modal__foot">
-          <button type="button" className="btn" id="dialog-cancel" disabled={ui.submitting} onClick={closeDialog}>Batal</button>
-          <button type="submit" className={`btn ${d?.danger ? 'btn--primary is-danger' : 'btn--primary'}`} id="dialog-ok" disabled={ui.submitting}>{d?.ok}</button>
+          <button type="button" className="btn" id="dialog-cancel" hidden={Boolean(d?.target)} disabled={ui.submitting} onClick={closeDialog}>Batal</button>
+          <button type="submit" className={`btn magnetic ${d?.danger ? 'btn--primary is-danger' : 'btn--primary'}`} id="dialog-ok" disabled={ui.submitting}>{d?.ok}</button>
         </div>
       </form>
     </dialog>
@@ -593,7 +679,6 @@ function Dock() {
     <nav className="dock" aria-label="Aksi cepat">
       {item('search', 'Cari akun', { 'data-do': 'search' })}
       {item('plus', 'Tambah akun', { 'data-do': 'add' })}
-      {item('cookie', 'Impor cookie', { 'data-do': 'cookie-import' })}
       {item('panel', railLabel, { id: 'rail', 'data-do': 'rail', 'aria-expanded': !ui.mini })}
       <span className="dock__sep" aria-hidden="true" />
       {item(darkNow ? 'sun' : 'moon', darkNow ? 'Mode terang' : 'Mode gelap', { id: 'theme', onClick: e => toggleTheme(e.currentTarget) })}
@@ -620,46 +705,44 @@ export function App() {
   useLayoutEffect(() => { connect(() => flushSync(() => setVersion(v => v + 1))); }, []);
   useEffect(() => init(), []);
   useEffect(() => {
-    // The demo pops the icon of a pressed button.
-    const press = event => { const b = event.target.closest?.('.ibtn, .dock__btn, .seg button'); if (b && !b.disabled) pressPop(b); };
+    // The demo's press pop, for every button. A keyboard press only sends "click" (detail 0).
+    const press = event => {
+      if (event.type === 'click' && event.detail !== 0) return;
+      const b = event.target.closest?.('button, .cat-remove');
+      if (b && !b.disabled) pressPop(b);
+    };
     document.addEventListener('pointerdown', press);
-    return () => document.removeEventListener('pointerdown', press);
+    document.addEventListener('click', press, true);
+    return () => { document.removeEventListener('pointerdown', press); document.removeEventListener('click', press, true); };
   }, []);
+  useLayoutEffect(() => { initMagnetic(root.current); });
   useEntrance(root);
   const state = ui.state;
-  const syncBarVisible = ui.selected.size > 0 || Boolean(state?.sync?.enabled);
-  const prevSyncBar = useRef(syncBarVisible);
-  useLayoutEffect(() => {
-    if (prevSyncBar.current !== syncBarVisible) {
-      prevSyncBar.current = syncBarVisible;
-      const frame = requestAnimationFrame(() => schedulePlace());
-      return () => cancelAnimationFrame(frame);
-    }
-  }, [syncBarVisible]);
   return (
     <div className="shell" ref={root}>
       <header className="top">
         <span className="brand"><span className="brand__mark"><Icon name="logo" /></span><span className="brand__name">RJ Tools</span></span>
-        <TopTabs tab={ui.tab} counts={{ accounts: state?.accounts.length ?? 0, downloads: state?.downloads.length ?? 0 }} />
-        <span aria-hidden="true" />
+        <TopTabs tab={ui.tab} counts={{ accounts: state?.accounts.length ?? 0, sites: state?.sites.length ?? 0, scripts: state?.scripts?.length ?? 0, downloads: state?.downloads.length ?? 0 }} />
+        <Toolbar state={state} />
       </header>
       <Dock />
       <aside className="side card-surface" aria-label="Akun dan unduhan">
         <Accounts state={state} />
+        <Sites state={state} />
+        <Scripts state={state} />
         <Downloads state={state} />
         <Agents state={state} />
       </aside>
       <main>
-        <Head state={state} />
         {Boolean(state?.pendingDeletion) && <p id="pending" role="alert">{`Data sesi lama (${state.pendingDeletion} profil) belum terhapus seluruhnya dari PC ini. Dicoba lagi saat RJ Tools dibuka. Tutup program lain yang mungkin memakai filenya.`}</p>}
         {!state?.pendingDeletion && <p id="pending" role="alert" hidden />}
-        {syncBarVisible && <SyncBar state={state} />}
         <Grid state={state} />
         <MessageBar state={state} />
       </main>
-      {ui.menu && state?.accounts.some(a => a.id === ui.menu.id) && <CardMenu a={state.accounts.find(a => a.id === ui.menu.id)} state={state} menu={ui.menu} key={ui.menu.key ?? ui.menu.id} />}
+      <Menus state={state} />
       <div id="marquee" className="marquee-box" hidden />
       <Dialog />
+      <Manager />
     </div>
   );
 }
