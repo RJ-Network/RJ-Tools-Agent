@@ -82,6 +82,8 @@ pub fn serve(app: AppHandle) {
                     Some("Input.dispatchMouseEvent") => "Input.dispatchMouseEvent",
                     Some("Emulation.setEmulatedMedia") => "Emulation.setEmulatedMedia",
                     Some("Page.getLayoutMetrics") => "Page.getLayoutMetrics",
+                    Some("Page.captureScreenshot") => "Page.captureScreenshot",
+                    Some("Emulation.setDeviceMetricsOverride") => "Emulation.setDeviceMetricsOverride",
                     other => return Err(format!("method not allowed: {other:?}")),
                 };
                 devtools(&v, method, request["params"].clone())
