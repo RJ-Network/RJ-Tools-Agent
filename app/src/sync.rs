@@ -6,6 +6,7 @@
 
 use crate::panels::{self, lock, Shared};
 use crate::webview2;
+use rj_core::policy;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
@@ -19,6 +20,8 @@ const SHARED_JS: &str = include_str!("sync_shared.js");
 const CAPTURE_JS: &str = include_str!("sync_capture.js");
 const APPLY_JS: &str = include_str!("sync_apply.js");
 const FILL_PAUSE: Duration = Duration::from_millis(300);
+/// A scroll goes on for a while after the app's own wheel, and the capture reports it in 40 ms batches: that echo arrives within this.
+const DRIVEN_ECHO: Duration = Duration::from_millis(1200);
 
 #[derive(Default)]
 struct Hook {
@@ -41,6 +44,9 @@ struct State {
     hooks: HashMap<String, Hook>,
     /// What the app is doing in a follower right now: its own echo is expected, anything else is not.
     applying: HashMap<String, Value>,
+    /// When the app last moved the pointer or wheel in a follower: the page reports that a moment later, after
+    /// `applying` is gone, and it must not be taken for the user's own wheel (which would hand over the lead).
+    driven: HashMap<String, Instant>,
     /// The last value mirrored into a field, by (account, field). Memory only.
     mirrored: HashMap<(String, String), String>,
     /// Bumped on every on, off or pause: queued actions of an older round are dropped.
@@ -273,11 +279,20 @@ fn unhook(app: &AppHandle, account: &str) {
 
 /// Whether a captured event is what the app's own input in that follower must produce.
 fn is_echo(expected: &Value, got: &Value) -> bool {
-    match (expected["kind"].as_str(), got["kind"].as_str()) {
-        (Some("click"), Some("down")) => true,
-        (Some("click"), Some("click")) => got["target"]["tag"] == expected["target"]["tag"] && got["target"]["name"] == expected["target"]["name"],
+    let (want, kind) = (expected["kind"].as_str(), got["kind"].as_str());
+    // Hover and wheel are never a follower's own intent while the app drives it.
+    if matches!(kind, Some("move" | "wheel")) {
+        return true;
+    }
+    match (want, kind) {
+        // By position the app may press another element than the leader did, and a click beside an open
+        // dialog may close it, which the capture reports as Escape.
+        (Some("click" | "mouse" | "drag" | "key" | "nav"), Some("down" | "click" | "mouse" | "drag" | "key" | "nav" | "escape")) => true,
         (Some("fill"), Some("fill")) | (Some("select"), Some("select")) => got["value"] == expected["value"],
         (Some("escape"), Some("escape")) => true,
+        // Enter may add a line to a multi-line box, which is an input of its own.
+        (Some("enter"), Some("enter" | "click")) => true,
+        (Some("enter"), Some("fill")) => got["value"].as_str().zip(expected["value"].as_str()).is_some_and(|(got, was)| got.starts_with(was)),
         _ => false,
     }
 }
@@ -303,6 +318,7 @@ fn captured(app: &AppHandle, account: &str, event: &Value) {
             // The user (or the page) did something else while the app was typing there.
             Some(_) => Verdict::Lag,
             None if agent || s.paused || s.lagging.contains_key(account) => Verdict::Ignore,
+            None if message["kind"] == "wheel" && s.driven.get(account).is_some_and(|at| at.elapsed() < DRIVEN_ECHO) => Verdict::Ignore,
             None => Verdict::User(s.round),
         }
     });
@@ -347,21 +363,102 @@ fn key_of(action: &Value) -> String {
     json!([t["tag"], t["type"], t["role"], t["name"], t["form"]]).to_string()
 }
 
+const REASONS: [&str; 20] = [
+    "situs berbeda", "teks berbeda", "captcha", "tanpa nama", "tanpa elemen", "lebih dari satu elemen cocok", "elemen tidak ditemukan", "kolom rahasia atau berkas",
+    "elemen nonaktif", "kolom sudah berisi nilai lain", "pilihan tidak ada", "elemen tidak bisa diketik", "fokus ditolak", "fokus berbeda", "elemen tertutup",
+    "elemen tidak terlihat", "elemen berbeda jenis", "tombol berisiko", "elemen tidak bisa dipakai", "halaman tidak bisa diperiksa",
+];
+
+/// The site the follower shows now must be the leader's: hover and wheel never run script in the page.
+fn same_site(view: &Webview, page: &Value) -> Result<bool, ()> {
+    let tree = call(view, "Page.getFrameTree", json!({}))?;
+    let now = tauri::Url::parse(tree["frameTree"]["frame"]["url"].as_str().ok_or(())?).map_err(|_| ())?;
+    let then = tauri::Url::parse(page.as_str().ok_or(())?).map_err(|_| ())?;
+    Ok(policy::origin(&now) == policy::origin(&then))
+}
+
+/// Size of what the follower shows, in CSS pixels: a leader's position is only ever a fraction of it.
+fn viewport(view: &Webview) -> Result<(f64, f64), ()> {
+    let metrics = call(view, "Page.getLayoutMetrics", json!({}))?;
+    let size = &metrics["cssVisualViewport"];
+    match (size["clientWidth"].as_f64(), size["clientHeight"].as_f64()) {
+        (Some(w), Some(h)) if w >= 1.0 && h >= 1.0 => Ok((w, h)),
+        _ => Err(()),
+    }
+}
+
+fn fraction(value: &Value) -> Result<f64, &'static str> {
+    value.as_f64().filter(|f| f.is_finite() && (0.0..1.0).contains(f)).ok_or("elemen tidak terlihat")
+}
+
+fn mouse(view: &Webview, kind: &str, at: &Value, button: &str, pressed: u32, clicks: u32, mods: i64) -> Result<(), &'static str> {
+    let (x, y) = (at["x"].as_f64().ok_or("elemen tidak terlihat")?, at["y"].as_f64().ok_or("elemen tidak terlihat")?);
+    call(view, "Input.dispatchMouseEvent", json!({ "type": kind, "x": x, "y": y, "button": button, "buttons": pressed, "clickCount": clicks, "modifiers": mods }))
+        .map(|_| ())
+        .map_err(|()| "halaman tidak bisa diperiksa")
+}
+
+fn key(view: &Webview, kind: &str, key: &str, code: &str, vk: i64, mods: i64, text: &str) -> Result<(), &'static str> {
+    let params = json!({ "type": kind, "key": key, "code": code, "windowsVirtualKeyCode": vk, "nativeVirtualKeyCode": vk, "modifiers": mods, "text": text, "unmodifiedText": text });
+    call(view, "Input.dispatchKeyEvent", params).map(|_| ()).map_err(|()| "halaman tidak bisa diperiksa")
+}
+
+/// Hover, wheel and history need no script in the page: only the site is checked.
+/// The keys a follower may press for the leader: moving keys, Space, and Ctrl/Meta with a letter from a short list
+/// (select all, find, formatting) or a moving key. Never a deletion, never an F-key (they are browser accelerators:
+/// F5, F11, F12, F3...), never Ctrl/Meta with Shift or Alt, and no Ctrl/Meta key that saves, prints, reloads, closes
+/// or opens something, or edits text: the follower's selection is not the leader's. `vk` must belong to the key.
+fn key_allowed(name: &str, mods: i64, vk: i64) -> bool {
+    const MOVING: [(&str, i64); 9] = [("Tab", 9), ("PageUp", 33), ("PageDown", 34), ("End", 35), ("Home", 36), ("ArrowLeft", 37), ("ArrowUp", 38), ("ArrowRight", 39), ("ArrowDown", 40)];
+    let moving = MOVING.iter().any(|(n, v)| *n == name && *v == vk);
+    if mods & 0b0111 == 0 {
+        return moving || (name == " " && vk == 32);
+    }
+    mods & 0b1001 == 0 && (moving || (name.chars().count() == 1 && "afgkbiue".contains(name.to_lowercase().as_str()) && vk == i64::from(name.to_ascii_uppercase().as_bytes()[0])))
+}
+
+fn quick(view: &Webview, kind: &str, action: &Value) -> Result<(), &'static str> {
+    let failed = |()| "halaman tidak bisa diperiksa";
+    if !same_site(view, &action["page"]).map_err(failed)? {
+        return Err("situs berbeda");
+    }
+    if kind == "nav" {
+        let history = call(view, "Page.getNavigationHistory", json!({})).map_err(failed)?;
+        let now = history["currentIndex"].as_i64().ok_or("halaman tidak bisa diperiksa")?;
+        let to = usize::try_from(if action["to"] == "back" { now - 1 } else { now + 1 }).map_err(|_| "elemen tidak ditemukan")?;
+        let entry = history["entries"].get(to).and_then(|e| e["id"].as_i64()).ok_or("elemen tidak ditemukan")?;
+        call(view, "Page.navigateToHistoryEntry", json!({ "entryId": entry })).map_err(failed)?;
+        return Ok(());
+    }
+    let (w, h) = viewport(view).map_err(failed)?;
+    let at = json!({ "x": fraction(&action["fx"])? * w, "y": fraction(&action["fy"])? * h });
+    if kind == "move" {
+        return mouse(view, "mouseMoved", &at, "none", 0, 0, 0);
+    }
+    let delta = |v: &Value| v.as_f64().filter(|d| d.is_finite()).unwrap_or(0.0).clamp(-4000.0, 4000.0);
+    let params = json!({ "type": "mouseWheel", "x": at["x"], "y": at["y"], "deltaX": delta(&action["dx"]), "deltaY": delta(&action["dy"]) });
+    mouse(view, "mouseMoved", &at, "none", 0, 0, 0)?;
+    call(view, "Input.dispatchMouseEvent", params).map(|_| ()).map_err(failed)
+}
+
 fn apply(app: &AppHandle, account: &str, view: &Webview, action: &Value) -> Result<(), &'static str> {
     let failed = |()| "halaman tidak bisa diperiksa";
     let kind = action["kind"].as_str().unwrap_or("");
-    if kind == "escape" {
-        for event in ["rawKeyDown", "keyUp"] {
-            call(view, "Input.dispatchKeyEvent", json!({ "type": event, "key": "Escape", "code": "Escape", "windowsVirtualKeyCode": 27 })).map_err(failed)?;
+    let mods = action["mods"].as_i64().unwrap_or(0) & 0b1111;
+    match kind {
+        "escape" => {
+            // Like hover and wheel: only on the leader's site.
+            if !same_site(view, &action["page"]).map_err(failed)? {
+                return Err("situs berbeda");
+            }
+            key(view, "rawKeyDown", "Escape", "Escape", 27, 0, "")?;
+            return key(view, "keyUp", "Escape", "Escape", 27, 0, "");
         }
-        return Ok(());
+        "move" | "wheel" | "nav" => return quick(view, kind, action),
+        "click" | "mouse" | "drag" | "key" | "enter" | "fill" | "select" => {}
+        _ => return Ok(()),
     }
     let context = world(view).map_err(failed)?;
-    if kind == "scroll" {
-        let percent = action["percent"].as_f64().filter(|p| p.is_finite()).unwrap_or(0.0).clamp(0.0, 1.0);
-        let _ = evaluate(view, context, format!("(()=>{{const d=document.scrollingElement;d.scrollTo({{top:(d.scrollHeight-d.clientHeight)*{percent},behavior:'instant'}})}})()"));
-        return Ok(());
-    }
     let field = (account.to_string(), key_of(action));
     let last = with(app, |s| s.mirrored.get(&field).cloned());
     // A page that is still loading gets a few seconds to show the element; nothing is sent meanwhile.
@@ -376,26 +473,62 @@ fn apply(app: &AppHandle, account: &str, view: &Webview, action: &Value) -> Resu
         context = world(view).map_err(failed)?;
     };
     if let Some(why) = found["skip"].as_str() {
-        const REASONS: [&str; 12] = ["situs berbeda", "captcha", "tanpa nama", "lebih dari satu elemen cocok", "elemen tidak ditemukan", "kolom rahasia atau berkas", "elemen nonaktif", "kolom sudah berisi nilai lain", "pilihan tidak ada", "elemen tidak bisa diketik", "fokus ditolak", "elemen tertutup"];
         return Err(REASONS.iter().find(|r| **r == why).copied().unwrap_or("elemen tidak bisa dipakai"));
     }
     if found["done"] != json!(true) {
-        if kind == "fill" {
-            let value = action["value"].as_str().unwrap_or("");
-            if value.is_empty() {
-                for event in ["rawKeyDown", "keyUp"] {
-                    call(view, "Input.dispatchKeyEvent", json!({ "type": event, "key": "Delete", "code": "Delete", "windowsVirtualKeyCode": 46 })).map_err(failed)?;
+        match kind {
+            "fill" => {
+                let value = action["value"].as_str().unwrap_or("");
+                if value.is_empty() {
+                    key(view, "rawKeyDown", "Delete", "Delete", 46, 0, "")?;
+                    key(view, "keyUp", "Delete", "Delete", 46, 0, "")?;
+                } else {
+                    call(view, "Input.insertText", json!({ "text": value })).map_err(failed)?;
                 }
-            } else {
-                call(view, "Input.insertText", json!({ "text": value })).map_err(failed)?;
             }
-        } else if kind == "click" {
-            for event in ["mousePressed", "mouseReleased"] {
-                call(view, "Input.dispatchMouseEvent", json!({ "type": event, "x": found["x"], "y": found["y"], "button": "left", "clickCount": 1 })).map_err(failed)?;
+            // Only reached once the follower holds the leader's exact text (checked above).
+            "enter" => {
+                key(view, "keyDown", "Enter", "Enter", 13, mods & 6, "\r")?;
+                key(view, "keyUp", "Enter", "Enter", 13, mods & 6, "")?;
             }
+            "click" => {
+                let clicks = action["detail"].as_u64().map_or(1, |d| d.clamp(1, 3) as u32);
+                mouse(view, "mouseMoved", &found, "none", 0, 0, mods)?;
+                mouse(view, "mousePressed", &found, "left", 1, clicks, mods)?;
+                mouse(view, "mouseReleased", &found, "left", 0, clicks, mods)?;
+            }
+            "mouse" => {
+                let (button, held) = if action["button"] == "middle" { ("middle", 4) } else { ("right", 2) };
+                mouse(view, "mouseMoved", &found, "none", 0, 0, 0)?;
+                mouse(view, "mousePressed", &found, button, held, 1, 0)?;
+                mouse(view, "mouseReleased", &found, button, 0, 1, 0)?;
+            }
+            "drag" => {
+                let points = found["points"].as_array().filter(|p| !p.is_empty()).ok_or("elemen tidak ditemukan")?;
+                mouse(view, "mouseMoved", &points[0], "none", 0, 0, 0)?;
+                mouse(view, "mousePressed", &points[0], "left", 1, 1, 0)?;
+                for point in &points[1..] {
+                    mouse(view, "mouseMoved", point, "left", 1, 0, 0)?;
+                }
+                mouse(view, "mouseReleased", &points[points.len() - 1], "left", 0, 1, 0)?;
+            }
+            "key" => {
+                let word = |name: &str| action[name].as_str().filter(|w| !w.is_empty() && w.chars().count() <= 20).map(str::to_string);
+                let (name, code) = word("key").zip(word("code")).ok_or("elemen tidak bisa dipakai")?;
+                let vk = action["vk"].as_i64().unwrap_or(-1);
+                if !key_allowed(&name, mods, vk) {
+                    return Err("elemen tidak bisa dipakai");
+                }
+                let vk = action["vk"].as_i64().filter(|v| (0..=255).contains(v)).ok_or("elemen tidak bisa dipakai")?;
+                // A character only where the leader typed one outside a text box (a shortcut, or Space).
+                let text = if action["edit"] == true && name.chars().count() == 1 { name.as_str() } else { "" };
+                key(view, if text.is_empty() { "rawKeyDown" } else { "keyDown" }, &name, &code, vk, mods, text)?;
+                key(view, "keyUp", &name, &code, vk, mods, "")?;
+            }
+            _ => {}
         }
     }
-    if let Some(value) = action["value"].as_str() {
+    if let Some(value) = action["value"].as_str().filter(|_| kind != "enter") {
         with(app, |s| s.mirrored.insert(field, value.to_string()));
     }
     // One more round trip so the echo of the input above has arrived. A click may have left the page.
@@ -404,12 +537,15 @@ fn apply(app: &AppHandle, account: &str, view: &Webview, action: &Value) -> Resu
 }
 
 fn send(app: &AppHandle, round: u64, leader: &str, action: &Value) {
+    // Best effort: a follower that misses a hover, a wheel, a key or a history step is not marked behind.
+    let quiet = matches!(action["kind"].as_str(), Some("move" | "wheel" | "key" | "nav"));
+    // A press on plain text that finds a control in the follower is skipped, not a failure: it did nothing there.
+    let plain_press = action["kind"] == "click" && action["target"].is_null();
     for account in followers(app, round, leader) {
         // Checked again per follower: Stop, pause or off must also cut off the rest of this action.
         if !followers(app, round, leader).contains(&account) {
             continue;
         }
-        let quiet = action["kind"] == "scroll";
         let result = match panel_state(app, &account) {
             Panel::Closed => Err("panel belum dibuka"),
             Panel::Asleep => Err("panel sedang tidur"),
@@ -421,7 +557,12 @@ fn send(app: &AppHandle, round: u64, leader: &str, action: &Value) {
                     (Some(_hold), Some(view)) => {
                         with(app, |s| s.applying.insert(account.clone(), action.clone()));
                         let result = apply(app, &account, &view, action);
-                        with(app, |s| s.applying.remove(&account));
+                        with(app, |s| {
+                            s.applying.remove(&account);
+                            if action["kind"] == "wheel" {
+                                s.driven.insert(account.clone(), Instant::now());
+                            }
+                        });
                         result
                     }
                     _ => Err("sedang dipakai agent"),
@@ -430,75 +571,131 @@ fn send(app: &AppHandle, round: u64, leader: &str, action: &Value) {
             }
         };
         if let Err(why) = result {
-            if !quiet {
+                    if !quiet && !(plain_press && why == "elemen berbeda jenis") {
                 lag(app, &account, why);
             }
         }
     }
 }
 
-fn worker(app: AppHandle, actions: Receiver<(u64, String, Value)>) {
-    // Typed text waits for a short pause, and always goes out before the next other action.
-    let mut typed: Option<(u64, String, Value, Instant)> = None;
+type Queued = (u64, String, Value);
+type Typed = Option<(u64, String, Value, Instant)>;
+
+/// One action from a leader. Typed text waits for a short pause and always goes out before the next other action.
+fn handle(app: &AppHandle, typed: &mut Typed, (round, from, action): Queued) {
+    let kind = action["kind"].as_str().unwrap_or("").to_string();
+    // Only hover is passive. A wheel is a deliberate act on that panel: it takes the lead like a click does, so a
+    // scroll works before anything was clicked and in a panel that was not the leader.
+    let passive = kind == "move";
+    let flush = |typed: &mut Typed| {
+        if let Some((round, from, action, _)) = typed.take() {
+            send(app, round, &from, &action);
+        }
+    };
+    let same_field = typed.as_ref().is_some_and(|(_, p, a, _)| *p == from && kind == "fill" && a["target"] == action["target"]);
+    if !same_field && !passive {
+        flush(typed);
+    }
+    // Hover never moves the lead; only the leader's own is repeated.
+    let led = with(app, |s| {
+        if s.round != round || !s.enabled || s.paused || s.lagging.contains_key(&from) {
+            return None;
+        }
+        if passive {
+            return Some((false, s.leader.as_deref() == Some(from.as_str())));
+        }
+        let moved = s.leader.as_deref() != Some(from.as_str());
+        s.leader = Some(from.clone());
+        Some((moved, true))
+    });
+    let Some((moved, true)) = led else { return };
+    if moved {
+        panels::changed(app);
+    }
+    match kind.as_str() {
+        "fill" => *typed = Some((round, from, action, Instant::now() + FILL_PAUSE)),
+        "click" | "select" | "enter" | "escape" | "move" | "wheel" | "mouse" | "drag" | "key" | "nav" => send(app, round, &from, &action),
+        _ => {}
+    }
+}
+
+/// Hover and wheel arrive faster than a follower can follow: of a run from one leader only the last position
+/// (and the sum of the wheel) is sent, and nothing else is reordered.
+fn coalesce(items: impl Iterator<Item = Queued>) -> Vec<Queued> {
+    let mut out: Vec<Queued> = vec![];
+    for item in items {
+        if let Some(last) = out.last_mut() {
+            let same = last.0 == item.0 && last.1 == item.1 && last.2["kind"] == item.2["kind"];
+            if same && item.2["kind"] == "move" {
+                *last = item;
+                continue;
+            }
+            if same && item.2["kind"] == "wheel" {
+                for axis in ["dx", "dy"] {
+                    last.2[axis] = json!(last.2[axis].as_f64().unwrap_or(0.0) + item.2[axis].as_f64().unwrap_or(0.0));
+                }
+                continue;
+            }
+        }
+        out.push(item);
+    }
+    out
+}
+
+/// Followers that were behind only because the app could not reach them (closed, asleep, an agent) come back
+/// by themselves once they can be reached. Anything about the page itself stays until "Ikutkan lagi".
+fn recover(app: &AppHandle) {
+    const TRANSIENT: [&str; 5] = ["panel belum dibuka", "panel sedang tidur", "sedang dipakai agent", "penangkap input gagal dipasang", "muat ulang atau beranda tidak dijalankan"];
+    let waiting: Vec<String> = with(app, |s| s.lagging.iter().filter(|(_, why)| TRANSIENT.contains(why)).map(|(id, _)| id.clone()).collect());
+    let mut any = false;
+    for id in waiting {
+        if matches!(panel_state(app, &id), Panel::Awake) && !agent_busy(app, &id) {
+            any |= with(app, |s| s.lagging.remove(&id).is_some());
+        }
+    }
+    if any {
+        reconcile(app);
+        panels::changed(app);
+    }
+}
+
+fn worker(app: AppHandle, actions: Receiver<Queued>) {
+    let mut typed: Typed = None;
     let mut checked = Instant::now();
     loop {
-        let flush = |typed: &mut Option<(u64, String, Value, Instant)>| {
+        match actions.recv_timeout(Duration::from_millis(50)) {
+            Ok(first) => {
+                let batch = coalesce(std::iter::once(first).chain(std::iter::from_fn(|| actions.try_recv().ok())));
+                for item in batch {
+                    handle(&app, &mut typed, item);
+                }
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return,
+        }
+        if typed.as_ref().is_some_and(|t| Instant::now() >= t.3) {
             if let Some((round, from, action, _)) = typed.take() {
                 send(&app, round, &from, &action);
             }
-        };
-        match actions.recv_timeout(Duration::from_millis(50)) {
-            Ok((round, from, action)) => {
-                let kind = action["kind"].as_str().unwrap_or("").to_string();
-                let same_field = typed.as_ref().is_some_and(|(_, p, a, _)| *p == from && kind == "fill" && a["target"] == action["target"]);
-                if !same_field {
-                    flush(&mut typed);
-                }
-                // The wheel never moves the lead; only the leader's own scrolling is repeated.
-                let led = with(&app, |s| {
-                    if s.round != round || !s.enabled || s.paused || s.lagging.contains_key(&from) {
-                        return None;
-                    }
-                    if kind == "scroll" {
-                        return Some((false, s.leader.as_deref() == Some(from.as_str())));
-                    }
-                    let moved = s.leader.as_deref() != Some(from.as_str());
-                    s.leader = Some(from.clone());
-                    Some((moved, true))
-                });
-                let Some((moved, true)) = led else { continue };
-                if moved {
-                    panels::changed(&app);
-                }
-                match kind.as_str() {
-                    "fill" => typed = Some((round, from, action, Instant::now() + FILL_PAUSE)),
-                    "click" | "select" | "escape" | "scroll" => send(&app, round, &from, &action),
-                    _ => {}
-                }
-            }
-            Err(RecvTimeoutError::Timeout) => {
-                if typed.as_ref().is_some_and(|t| Instant::now() >= t.3) {
-                    flush(&mut typed);
-                }
-            }
-            Err(RecvTimeoutError::Disconnected) => return,
         }
         // Panels opened or woken after the start get the capture too.
         if checked.elapsed() > Duration::from_secs(1) {
             checked = Instant::now();
             if with(&app, |s| s.enabled) {
+                recover(&app);
                 reconcile(&app);
             }
         }
     }
 }
 
-/// `reload` and `home` of a synced panel also run in the synced followers that are open and awake.
+/// `reload` and `home` of the leading panel (or of any synced panel before there is a leader) also run in the
+/// synced followers that are open and awake. A control on a follower acts on that follower only.
 pub fn mirror_panel_action(app: &AppHandle, source: &str, action: &str) {
     if !matches!(action, "reload" | "home") {
         return;
     }
-    let Some(round) = with(app, |s| (s.enabled && s.accounts.iter().any(|a| a == source)).then_some(s.round)) else { return };
+    let Some(round) = with(app, |s| (s.enabled && s.accounts.iter().any(|a| a == source) && s.leader.as_deref().is_none_or(|l| l == source)).then_some(s.round)) else { return };
     for account in followers(app, round, source) {
         let shared = app.state::<Shared>();
         let ok = match panel_state(app, &account) {
@@ -520,10 +717,51 @@ mod tests {
         let click = json!({ "kind": "click", "target": { "tag": "BUTTON", "name": "Simpan" } });
         assert!(is_echo(&click, &json!({ "kind": "down" })));
         assert!(is_echo(&click, &click));
-        assert!(!is_echo(&click, &json!({ "kind": "click", "target": { "tag": "BUTTON", "name": "Hapus" } })));
+        // By position the app may press another element than the one the leader pressed.
+        assert!(is_echo(&click, &json!({ "kind": "click", "target": { "tag": "BUTTON", "name": "Hapus" } })));
+        assert!(is_echo(&click, &json!({ "kind": "escape" })));
+        assert!(!is_echo(&json!({ "kind": "fill", "value": "abc" }), &json!({ "kind": "escape" })));
         let fill = json!({ "kind": "fill", "value": "abc" });
         assert!(is_echo(&fill, &fill));
         assert!(!is_echo(&fill, &json!({ "kind": "fill", "value": "abcd" })));
         assert!(!is_echo(&fill, &json!({ "kind": "down" })));
+        assert!(!is_echo(&fill, &json!({ "kind": "click" })));
+        let enter = json!({ "kind": "enter", "value": "abc" });
+        assert!(is_echo(&enter, &enter));
+        assert!(is_echo(&enter, &json!({ "kind": "fill", "value": "abc\n" })));
+        assert!(!is_echo(&enter, &json!({ "kind": "fill", "value": "xyz" })));
+        // Hover and wheel are never a follower's own intent while the app drives it.
+        for kind in ["move", "wheel"] {
+            assert!(is_echo(&fill, &json!({ "kind": kind })));
+        }
+        assert!(is_echo(&json!({ "kind": "key" }), &json!({ "kind": "key" })));
+        assert!(is_echo(&json!({ "kind": "drag" }), &json!({ "kind": "mouse" })));
+    }
+
+    fn item(from: &str, value: Value) -> Queued {
+        (1, from.into(), value)
+    }
+
+    #[test]
+    fn only_harmless_keys_are_pressed_for_the_leader() {
+        for ok in [("Tab", 0, 9), ("ArrowDown", 0, 40), (" ", 0, 32), ("a", 2, 65), ("A", 4, 65), ("f", 2, 70), ("ArrowLeft", 2, 37), ("Tab", 8, 9)] {
+            assert!(key_allowed(ok.0, ok.1, ok.2), "{ok:?}");
+        }
+        for no in [("Delete", 0, 46), ("Backspace", 0, 8), ("x", 0, 88), ("a", 0, 65), ("Enter", 0, 13), ("w", 2, 87), ("p", 2, 80), ("s", 2, 83), ("r", 2, 82), ("n", 2, 78), ("t", 2, 84), ("Delete", 2, 46),
+            ("Backspace", 2, 8), ("z", 2, 90), ("c", 2, 67), ("v", 2, 86), ("a", 1, 65), ("F5", 0, 116), ("F12", 0, 123), ("F", 0, 70), ("a", 10, 65), ("A", 12, 65), ("ArrowLeft", 10, 37),
+            ("a", 2, 66), ("Tab", 0, 40), (" ", 0, 13)] {
+            assert!(!key_allowed(no.0, no.1, no.2), "{no:?}");
+        }
+    }
+
+    #[test]
+    fn a_run_of_hovers_and_wheels_is_one_action_and_nothing_is_reordered() {
+        let moves = |x: f64| json!({ "kind": "move", "fx": x });
+        let wheel = |dy: f64| json!({ "kind": "wheel", "dx": 0.0, "dy": dy });
+        let batch = coalesce(vec![item("a", moves(0.1)), item("a", moves(0.2)), item("a", json!({ "kind": "click" })), item("a", moves(0.3)), item("b", moves(0.4)), item("b", wheel(10.0)), item("b", wheel(5.0))].into_iter());
+        let shape: Vec<(String, String)> = batch.iter().map(|(_, from, a)| (from.clone(), a["kind"].as_str().unwrap().to_string())).collect();
+        assert_eq!(shape, [("a", "move"), ("a", "click"), ("a", "move"), ("b", "move"), ("b", "wheel")].map(|(a, b)| (a.to_string(), b.to_string())));
+        assert_eq!(batch[0].2["fx"], 0.2);
+        assert_eq!(batch[4].2["dy"], 15.0);
     }
 }

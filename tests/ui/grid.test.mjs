@@ -55,3 +55,19 @@ test('show and hide', () => {
   assert.equal(G.show(view({ maximized: 'a' }), 'b', 9).maximized, null);
   assert.deepEqual(G.hide(view({ maximized: 'a' }), 'a'), view({ panels: ['b', 'c', 'd', 'e'] }));
 });
+
+test('custom:N gives N equal columns, N 1..9 only', () => {
+  for (let n = 1; n <= 9; n++) {
+    const v = G.withPreset(view({ panels: Array.from({ length: 9 }, (_, i) => 'p' + i) }), `custom:${n}`);
+    assert.equal(G.shape(v).columns, n);
+    assert.deepEqual(v.widths, Array(n).fill(1));
+    assert.equal(G.shownIds(v).length, Math.min(9, n * G.MAX_ROWS));
+  }
+  assert.equal(G.shape(view({ preset: 'custom:5', panels: ['a', 'b', 'c', 'd', 'e', 'f'] })).rows, 2);
+  assert.deepEqual(G.shape(view({ preset: 'custom:4', widths: [2] })).widths, [2, 1, 1, 1]);
+  for (const bad of ['custom:0', 'custom:10', 'custom:x', 'custom:05', 'custom:']) {
+    assert.equal(G.isPreset(bad), false, bad);
+    assert.equal(G.shape(view({ preset: bad })).columns, 2, bad);
+  }
+  assert.equal(G.isPreset('2x2'), true);
+});

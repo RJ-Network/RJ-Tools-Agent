@@ -3,23 +3,32 @@ export const PRESETS = { '1': 1, '2': 2, '2x2': 2, '3': 3 };
 /** A native panel cannot be clipped or scrolled by HTML, so rows must stay tall enough for header + panel
  *  even in the smallest window. Further panels stay in the grid list but are not drawn. */
 export const MAX_ROWS = 3;
+/** "custom:N" (N 1..9, no leading zero) is N equal columns; same rule as Rust's set_view. */
+export const MAX_CUSTOM = 9;
+export const customCount = preset => {
+  const m = /^custom:([1-9])$/.exec(preset ?? '');
+  return m ? Number(m[1]) : 0;
+};
+export const isPreset = preset => preset in PRESETS || customCount(preset) > 0;
+/** Column count of a preset; unknown ones fall back to 2 like Rust. */
+export const columnsOf = preset => customCount(preset) || (PRESETS[preset] ?? 2);
 
 /** Accounts drawn right now: the maximized one, or the first ones in grid order that fit the preset. */
 export function shownIds(view) {
   if (view.maximized && view.panels.includes(view.maximized)) return [view.maximized];
-  return view.panels.slice(0, view.preset === '2x2' ? 4 : (PRESETS[view.preset] ?? 2) * MAX_ROWS);
+  return view.panels.slice(0, view.preset === '2x2' ? 4 : columnsOf(view.preset) * MAX_ROWS);
 }
 
 export function shape(view) {
   if (view.maximized) return { columns: 1, rows: 1, widths: [1] };
-  const columns = PRESETS[view.preset] ?? 2;
+  const columns = columnsOf(view.preset);
   const rows = view.preset === '2x2' ? 2 : Math.max(1, Math.ceil(shownIds(view).length / columns));
   const widths = Array.from({ length: columns }, (_, i) => view.widths[i] ?? 1);
   return { columns, rows, widths };
 }
 
 export function withPreset(view, preset) {
-  return { ...view, preset, widths: Array(PRESETS[preset]).fill(1), maximized: null };
+  return { ...view, preset, widths: Array(columnsOf(preset)).fill(1), maximized: null };
 }
 
 /** Move a panel by `delta` places, staying inside the list. */
