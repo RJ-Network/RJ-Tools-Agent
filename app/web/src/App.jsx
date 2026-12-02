@@ -597,15 +597,51 @@ function CookieBox({ name, label }) {
   );
 }
 
-/** A script the user reads and edits: plain monospace text, with its length against the limit. */
-function CodeBox({ name, label, value, max, placeholder }) {
+/* A textarea lays out its whole text again on every key. Longer scripts stay out of it: they are shown one
+   read-only page at a time, a paste replaces them, and the form sends them from a hidden field. */
+const BIG_SCRIPT = 200000, SCRIPT_PAGE = 20000;
+const newlines = text => text.replace(/\r\n?/g, '\n'); // as a textarea keeps them
+
+/** A script the user reads and replaces: plain monospace text, with its length. */
+function CodeBox({ name, label, value, placeholder }) {
+  const [text, setText] = useState(value); // what the box started with, or the whole big script
   const [length, setLength] = useState(() => charCount(value));
+  const [page, setPage] = useState(0);
+  const big = text.length > BIG_SCRIPT, pages = Math.ceil(text.length / SCRIPT_PAGE);
+  const box = useRef(null), swapped = useRef(false);
+  const replace = next => { swapped.current = true; setText(next); setLength(charCount(next)); setPage(0); };
+  useLayoutEffect(() => { if (swapped.current) { swapped.current = false; box.current.focus(); } }, [text]);
+  useLayoutEffect(() => { if (big) box.current.scrollTop = 0; }, [page, big]);
+  const onPaste = event => {
+    const clip = newlines(event.clipboardData.getData('text/plain')), el = event.currentTarget;
+    if (!clip) return;
+    if (big) { event.preventDefault(); replace(clip); return; }
+    if (el.value.length - (el.selectionEnd - el.selectionStart) + clip.length <= BIG_SCRIPT) return; // an ordinary paste
+    event.preventDefault();
+    replace(el.value.slice(0, el.selectionStart) + clip + el.value.slice(el.selectionEnd));
+  };
+  const onInput = event => { // typing, or text that arrived without a paste (drag and drop)
+    const next = event.currentTarget.value;
+    if (next.length > BIG_SCRIPT) replace(next); else setLength(charCount(next));
+  };
   return (
-    <label className="field">
-      <span>{label}</span>
-      <textarea className="textarea code-box" name={name} rows={8} defaultValue={value} spellCheck={false} autoComplete="off" autoCapitalize="off" aria-describedby="code-count" placeholder={placeholder} onInput={event => setLength(charCount(event.currentTarget.value))} />
-      <small id="code-count" className={length > max ? 'is-over' : undefined}>{`${length.toLocaleString('id-ID')} / ${max.toLocaleString('id-ID')} karakter`}</small>
-    </label>
+    <div className="field">
+      <span id="code-label">{label}</span>
+      {big
+        ? <textarea key="page" ref={box} id="code-text" aria-labelledby="code-label" className="textarea code-box" rows={8} readOnly value={text.slice(page * SCRIPT_PAGE, (page + 1) * SCRIPT_PAGE)} spellCheck={false} aria-describedby="code-big code-count" onPaste={onPaste} />
+        : <textarea key="edit" ref={box} id="code-text" aria-labelledby="code-label" className="textarea code-box" name={name} rows={8} defaultValue={text} spellCheck={false} autoComplete="off" autoCapitalize="off" aria-describedby="code-count" placeholder={placeholder} onPaste={onPaste} onInput={onInput} />}
+      {big && <>
+        <input type="hidden" name={name} value={text} />
+        <small id="code-big">Skrip besar: ditampilkan per halaman dan tidak bisa diketik. Tempel di kotak ini untuk mengganti seluruh isinya.</small>
+        <div className="code-pages">
+          <button type="button" className="btn btn--sm" id="code-prev" disabled={page === 0} onClick={() => setPage(page - 1)}>Sebelumnya</button>
+          <span id="code-page">{`Halaman ${page + 1} / ${pages}`}</span>
+          <button type="button" className="btn btn--sm" id="code-next" disabled={page >= pages - 1} onClick={() => setPage(page + 1)}>Berikutnya</button>
+          <button type="button" className="btn btn--sm" id="code-clear" onClick={() => replace('')}>Kosongkan</button>
+        </div>
+      </>}
+      <small id="code-count">{`${length.toLocaleString('id-ID')} karakter`}</small>
+    </div>
   );
 }
 
@@ -621,7 +657,7 @@ function DialogFields({ fields, categories }) {
         : f.type === 'check'
         ? <label className="field field--check" key={f.name}><input type="checkbox" name={f.name} /><span>{f.label}</span></label>
         : f.type === 'code'
-        ? <CodeBox name={f.name} label={f.label} value={f.value} max={f.max} placeholder={f.placeholder} key={f.name} />
+        ? <CodeBox name={f.name} label={f.label} value={f.value} placeholder={f.placeholder} key={f.name} />
         : <label className="field" key={f.name}>
             <span>{f.label}</span>
             {f.options

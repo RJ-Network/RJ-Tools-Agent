@@ -435,7 +435,7 @@ pub async fn run_script(app: AppHandle, shared: State<'_, Shared>, id: String, a
     }
     let view = panels::webview(&app, &account).ok_or("Panel belum terbuka.")?;
     let out = webview2::devtools(&view, "Runtime.evaluate", json!({ "expression": store::script_source(&script.code), "returnByValue": false }))
-        .map_err(|_| "Skrip tidak bisa dijalankan di panel ini.")?;
+        .map_err(|e| format!("Skrip \"{}\" ({} karakter) tidak bisa dijalankan di panel ini: {}", script.name, script.code.chars().count(), e.chars().take(160).collect::<String>()))?;
     let Some(failure) = out.get("exceptionDetails") else { return Ok(()) };
     let text = failure["exception"]["description"].as_str().or_else(|| failure["text"].as_str()).unwrap_or("galat tidak dikenal");
     let first: String = text.lines().next().unwrap_or("").chars().take(160).collect();

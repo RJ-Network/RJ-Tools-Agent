@@ -15,7 +15,6 @@ pub const MAX_MODULES: usize = 50;
 pub const MAX_SCRIPTS: usize = 30;
 /// Accounts one bulk action may touch (create, import).
 pub const MAX_BULK: usize = 200;
-pub const MAX_SCRIPT_CHARS: usize = 500_000;
 pub const SLOTS: usize = 3;
 const MAX_DOWNLOADS: usize = 200;
 /// A file with another version is set aside, so new fields get `serde(default)` and this stays 1.
@@ -437,10 +436,6 @@ impl State {
         }
         if code.trim().is_empty() {
             return Err("Isi skrip masih kosong.".into());
-        }
-        let length = code.chars().count();
-        if length > MAX_SCRIPT_CHARS {
-            return Err(format!("Skrip terlalu panjang: {length} karakter (paling banyak {MAX_SCRIPT_CHARS})."));
         }
         match id {
             Some(id) => {
@@ -938,10 +933,10 @@ b", "a.example.org", ""),
         assert_eq!((s.scripts[0].name.as_str(), s.scripts[0].code.as_str()), ("Baru", "x()"));
         assert!(s.save_script(None, " ", "x").is_err());
         assert!(s.save_script(None, "A", "  ").is_err());
-        // characters, not bytes: a script of non-ASCII text gets the same room
-        assert!(s.save_script(Some(&id), "Baru", &"\u{2713}".repeat(MAX_SCRIPT_CHARS)).is_ok());
-        let long = s.save_script(None, "A", &"x".repeat(MAX_SCRIPT_CHARS + 1)).unwrap_err();
-        assert!(long.contains(&(MAX_SCRIPT_CHARS + 1).to_string()), "{long}");
+        // the user's own text has no length limit
+        let long = "x".repeat(3_000_000);
+        s.save_script(Some(&id), "Baru", &long).unwrap();
+        assert_eq!(s.scripts[0].code.len(), long.len());
         assert!(s.save_script(Some("nope"), "A", "x").is_err());
         s.delete_script(&id).unwrap();
         assert!(s.scripts.is_empty() && s.delete_script(&id).is_err());
