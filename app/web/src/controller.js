@@ -634,15 +634,22 @@ function siteDialog(site) {
 }
 
 // ---------- scripts ----------
-function scriptDialog(script) {
+export const MAX_SCRIPT_CHARS = 500000; // the backend checks the same number
+/** Characters as the backend counts them: a surrogate pair is one. */
+export const charCount = text => text.length - (text.match(/[\uD800-\uDBFF][\uDC00-\uDFFF]/g)?.length ?? 0);
+
+async function scriptDialog(script) {
+  const code = script ? await invoke('get_script', { id: script.id }) : '';
   return ask({
     title: script ? `Ubah skrip: ${script.name}` : 'Tambah skrip', ok: 'Simpan',
     text: 'Tempel skrip Anda (boleh berawalan javascript:). Skrip berjalan sebagai halaman yang sedang login di akun yang dipilih, hanya saat Anda menekan tombolnya. Skrip tempelan dari orang lain bisa mencuri sesi atau akun Anda: jangan tempel skrip yang tidak Anda baca dan percaya.',
     fields: [
       { name: 'name', label: 'Nama (muncul di tombol)', value: script?.name ?? '', max: 40 },
-      { name: 'code', type: 'area', label: 'Isi skrip', value: script?.code ?? '', placeholder: 'javascript:(function(){ ... })()' },
+      { name: 'code', type: 'code', label: 'Isi skrip', value: code, max: MAX_SCRIPT_CHARS, placeholder: 'javascript:(function(){ ... })()' },
     ],
     submit: async v => {
+      const length = charCount(v.code);
+      if (length > MAX_SCRIPT_CHARS) throw new Error(`Skrip terlalu panjang: ${length.toLocaleString('id-ID')} karakter (paling banyak ${MAX_SCRIPT_CHARS.toLocaleString('id-ID')}).`);
       await invoke('save_script', { id: script?.id ?? null, name: v.name, code: v.code });
       say(`Skrip "${v.name.trim()}" disimpan.`);
     },

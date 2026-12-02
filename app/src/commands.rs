@@ -50,7 +50,8 @@ pub async fn get_state(app: AppHandle, shared: State<'_, Shared>) -> R<Value> {
         "agentsStopped": shared.gate.all_stopped(), "agentCommand": adapter_path(), "agentAccess": shared.agent_access.load(Ordering::SeqCst),
         "sync": sync, "accounts": accounts, "categories": data.categories, "view": data.view, "slots": data.slots.iter().map(Option::is_some).collect::<Vec<_>>(),
         "downloads": data.downloads.iter().rev().collect::<Vec<_>>(), "notices": live.notices, "maxInGrid": MAX_IN_GRID,
-        "scripts": data.scripts,
+        // Names and sizes only: the shell re-reads the state often, and a script can be half a million characters.
+        "scripts": data.scripts.iter().map(|s| json!({ "id": s.id, "name": s.name, "length": s.code.chars().count() })).collect::<Vec<_>>(),
         "sites": data.modules.iter().map(|m| json!({ "id": m.id, "name": m.name, "startUrl": m.start_url, "domains": m.domains })).collect::<Vec<_>>(),
         "downloadDir": shared.download_dir.to_string_lossy(), "pendingDeletion": data.trash.len(),
     }))
@@ -404,6 +405,12 @@ pub async fn delete_site(shared: State<'_, Shared>, id: String) -> R<usize> {
 #[tauri::command]
 pub async fn save_script(shared: State<'_, Shared>, id: Option<String>, name: String, code: String) -> R<String> {
     lock(&shared.store).change(|s| s.save_script(id.as_deref(), &name, &code))
+}
+
+/// The text of one script, for the edit dialog.
+#[tauri::command]
+pub async fn get_script(shared: State<'_, Shared>, id: String) -> R<String> {
+    lock(&shared.store).state.scripts.iter().find(|s| s.id == id).map(|s| s.code.clone()).ok_or_else(store::missing_script)
 }
 
 #[tauri::command]

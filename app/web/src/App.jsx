@@ -6,7 +6,7 @@ import { gsap } from 'gsap';
 import { Icon } from './demo/Icons';
 import { clipIndicator, flash, initMagnetic, motionDur, popIn, pressPop, revealList, shake } from './demo/motion';
 import { Manager } from './Manager';
-import { G, TOAST_OUT, ghostOut, cancelDialog, closeDialog, closeMenu, columnsOf, connect, connectDialog, connectMenu, dialogClosed, init, status, stillFor, submitDialog, toggleTheme, ui, update } from './controller';
+import { G, TOAST_OUT, ghostOut, cancelDialog, charCount, closeDialog, closeMenu, columnsOf, connect, connectDialog, connectMenu, dialogClosed, init, status, stillFor, submitDialog, toggleTheme, ui, update } from './controller';
 
 /** What full access means. The user chose it; the app must not make it sound smaller. */
 const WARNING = 'Peringatan, akses penuh tanpa izin per akun: program apa pun di akun Windows Anda bisa tersambung tanpa didaftarkan, lalu membaca dan mengendalikan semua akun di semua situs. Termasuk mengirim, memposting, membayar, dan menghapus; mengisi password, kode, dan kartu; menambah, logout, dan menghapus akun; mengunggah file apa pun yang bisa Anda baca di PC ini, termasuk kunci dan data sesi; dan menyimpan unduhan, termasuk file program, ke folder mana pun kecuali folder Startup Windows. File program di tempat lain masih bisa dijalankan oleh Anda, Windows, atau aplikasi lain (misalnya lewat profil PowerShell atau folder XLSTART), jadi agent yang tertipu masih bisa mengambil alih PC ini. Halaman penipu bisa memancing agent melakukan semua itu, dan situs bisa membatasi akun Anda. Isi panel (teks dan gambar) dikirim ke aplikasi agent dan bisa diteruskan ke penyedia model AI-nya. Yang masih ada: tombol Stop, log, dan CAPTCHA tetap harus Anda selesaikan. RJ Tools tidak pernah membuka atau menjalankan file unduhan.';
@@ -281,7 +281,7 @@ function Scripts({ state }) {
       <ul id="scripts" aria-label="Daftar skrip">
         {scripts.map(x => (
           <li className="site script" data-script={x.id} key={x.id}>
-            <span className="cell__text meta"><b>{x.name}</b><small>{x.code.length} karakter</small></span>
+            <span className="cell__text meta"><b>{x.name}</b><small>{x.length.toLocaleString('id-ID')} karakter</small></span>
             <span className="site__tools">
               <button type="button" className="ibtn ibtn--sm ibtn--flat" data-do="script-edit" data-id={x.id} aria-label={`Ubah skrip: ${x.name}`} title="Ubah skrip"><Icon name="edit" /></button>
               <button type="button" className="ibtn ibtn--sm ibtn--flat" data-do="script-delete" data-id={x.id} aria-label={`Hapus skrip: ${x.name}`} title="Hapus skrip"><Icon name="trash" /></button>
@@ -597,6 +597,18 @@ function CookieBox({ name, label }) {
   );
 }
 
+/** A script the user reads and edits: plain monospace text, with its length against the limit. */
+function CodeBox({ name, label, value, max, placeholder }) {
+  const [length, setLength] = useState(() => charCount(value));
+  return (
+    <label className="field">
+      <span>{label}</span>
+      <textarea className="textarea code-box" name={name} rows={8} defaultValue={value} spellCheck={false} autoComplete="off" autoCapitalize="off" aria-describedby="code-count" placeholder={placeholder} onInput={event => setLength(charCount(event.currentTarget.value))} />
+      <small id="code-count" className={length > max ? 'is-over' : undefined}>{`${length.toLocaleString('id-ID')} / ${max.toLocaleString('id-ID')} karakter`}</small>
+    </label>
+  );
+}
+
 function DialogFields({ fields, categories }) {
   const [site, setSite] = useState(fields.find(f => f.name === 'site')?.options[0]?.value);
   const chosen = ui.state?.sites.find(s => s.id === site);
@@ -608,8 +620,8 @@ function DialogFields({ fields, categories }) {
         ? <label className="field" key={f.name}><span>{f.label}</span><input className="input" type="password" name={f.name} maxLength={f.max ?? 256} autoComplete="new-password" placeholder={f.placeholder ?? ''} /></label>
         : f.type === 'check'
         ? <label className="field field--check" key={f.name}><input type="checkbox" name={f.name} /><span>{f.label}</span></label>
-        : f.type === 'area'
-        ? <label className="field" key={f.name}><span>{f.label}</span><textarea className="textarea cookie-box" name={f.name} rows={8} defaultValue={f.value ?? ''} spellCheck={false} autoComplete="off" autoCapitalize="off" placeholder={f.placeholder ?? ''} /></label>
+        : f.type === 'code'
+        ? <CodeBox name={f.name} label={f.label} value={f.value} max={f.max} placeholder={f.placeholder} key={f.name} />
         : <label className="field" key={f.name}>
             <span>{f.label}</span>
             {f.options

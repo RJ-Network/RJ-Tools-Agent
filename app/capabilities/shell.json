@@ -11,6 +11,7 @@
     "allow-save-site",
     "allow-delete-site",
     "allow-save-script",
+    "allow-get-script",
     "allow-delete-script",
     "allow-run-script",
     "allow-save-credentials",
