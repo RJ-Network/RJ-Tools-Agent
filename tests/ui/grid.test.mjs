@@ -4,27 +4,30 @@ import * as G from '../../app/ui/grid.js';
 
 const view = (over = {}) => ({ preset: '2', panels: ['a', 'b', 'c', 'd', 'e'], widths: [1, 1], maximized: null, ...over });
 
-test('shape and visible panels per preset', () => {
-  assert.deepEqual(G.shape(view()), { columns: 2, rows: 3, widths: [1, 1] });
-  assert.deepEqual(G.shownIds(view({ preset: '2x2' })), ['a', 'b', 'c', 'd']);
-  assert.equal(G.shape(view({ preset: '2x2' })).rows, 2);
+test('shape: every panel is in the grid, rows keep a fixed share of the screen', () => {
+  assert.deepEqual(G.shape(view()), { columns: 2, rows: 3, perScreen: 1, widths: [1, 1] });
+  assert.deepEqual(G.shownIds(view({ preset: '2x2' })), ['a', 'b', 'c', 'd', 'e']);
+  assert.deepEqual(G.shape(view({ preset: '2x2' })), { columns: 2, rows: 3, perScreen: 2, widths: [1, 1] });
+  assert.equal(G.shape(view({ preset: '2x2', panels: ['a'] })).rows, 2);
   assert.deepEqual(G.shownIds(view({ maximized: 'e' })), ['e']);
-  assert.deepEqual(G.shape(view({ maximized: 'e' })), { columns: 1, rows: 1, widths: [1] });
+  assert.deepEqual(G.shape(view({ maximized: 'e' })), { columns: 1, rows: 1, perScreen: 1, widths: [1] });
   assert.equal(G.shape(view({ panels: [] })).rows, 1);
   assert.deepEqual(G.withPreset(view({ maximized: 'a', widths: [3, 1] }), '3'), view({ preset: '3', widths: [1, 1, 1] }));
 });
 
-test('never more than three rows, and a newly shown panel is always drawn', () => {
-  const nine = Array.from({ length: 9 }, (_, i) => 'p' + i);
-  for (const [preset, drawn, rows] of [['1', 3, 3], ['2', 6, 3], ['2x2', 4, 2], ['3', 9, 3]]) {
-    const v = view({ preset, panels: nine, widths: [1, 1, 1] });
-    assert.equal(G.shownIds(v).length, drawn, preset);
-    assert.equal(G.shape(v).rows, rows, preset);
+test('row height does not depend on the number of rows; more panels only add rows', () => {
+  const many = n => Array.from({ length: n }, (_, i) => 'p' + i);
+  for (const [preset, perScreen] of [['1', 1], ['2', 1], ['3', 1], ['custom:4', 1], ['2x2', 2]]) {
+    for (const n of [1, 4, 11, 30]) {
+      const v = view({ preset, panels: many(n), widths: [1, 1, 1, 1] });
+      const { columns, rows, perScreen: p } = G.shape(v);
+      assert.equal(p, perScreen, preset);
+      assert.equal(G.shownIds(v).length, n, `${preset} ${n}`);
+      assert.equal(rows, Math.max(perScreen, Math.ceil(n / columns)), `${preset} ${n}`);
+    }
   }
   const one = view({ preset: '1', panels: ['a', 'b', 'c'], widths: [1] });
-  assert.equal(G.shownIds(G.show(one, 'n', 9))[0], 'n');
-  const full = view({ preset: '1', panels: nine, widths: [1] });
-  assert.equal(G.shownIds(G.show(full, 'p8', 9))[0], 'p8');
+  assert.deepEqual(G.show(one, 'n', 9).panels, ['a', 'b', 'c', 'n']);
 });
 
 test('move and swap stay inside the list and do not mutate', () => {
@@ -49,9 +52,7 @@ test('resize keeps the pair total and a minimum width', () => {
 test('show and hide', () => {
   assert.deepEqual(G.show(view({ panels: ['a'] }), 'b', 9).panels, ['a', 'b']);
   assert.throws(() => G.show(view(), 'f', 5), /Grid penuh/);
-  const hidden = view({ preset: '2x2' });
-  assert.equal(G.shownIds(G.show(hidden, 'e', 9)).includes('e'), true);
-  assert.equal(G.shownIds(G.show(view({ preset: '2x2', panels: ['a', 'b', 'c', 'd'] }), 'n', 9))[0], 'n');
+  assert.equal(G.shownIds(G.show(view({ preset: '2x2', panels: ['a', 'b', 'c', 'd'] }), 'n', 9)).at(-1), 'n');
   assert.equal(G.show(view({ maximized: 'a' }), 'b', 9).maximized, null);
   assert.deepEqual(G.hide(view({ maximized: 'a' }), 'a'), view({ panels: ['b', 'c', 'd', 'e'] }));
 });
@@ -61,7 +62,7 @@ test('custom:N gives N equal columns, N 1..9 only', () => {
     const v = G.withPreset(view({ panels: Array.from({ length: 9 }, (_, i) => 'p' + i) }), `custom:${n}`);
     assert.equal(G.shape(v).columns, n);
     assert.deepEqual(v.widths, Array(n).fill(1));
-    assert.equal(G.shownIds(v).length, Math.min(9, n * G.MAX_ROWS));
+    assert.equal(G.shownIds(v).length, 9);
   }
   assert.equal(G.shape(view({ preset: 'custom:5', panels: ['a', 'b', 'c', 'd', 'e', 'f'] })).rows, 2);
   assert.deepEqual(G.shape(view({ preset: 'custom:4', widths: [2] })).widths, [2, 1, 1, 1]);

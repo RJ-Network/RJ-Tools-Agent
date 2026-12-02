@@ -8,8 +8,11 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 pub const PRESETS: [(&str, usize); 4] = [("1", 1), ("2", 2), ("2x2", 2), ("3", 3)];
-/// Technical limit so native panels stay usable; the number of saved or live accounts is not limited by it.
-pub const MAX_IN_GRID: usize = 9;
+/// Panels in the grid. The grid scrolls and only the panels in view are opened, so this is not a screen
+/// limit; the number of saved or live accounts is not limited by it.
+pub const MAX_IN_GRID: usize = 30;
+/// Columns of a `custom:N` layout (same as `MAX_CUSTOM` in app/ui/grid.js).
+pub const MAX_COLUMNS: usize = 9;
 /// User-made site modules; far more than anyone needs, and it keeps state.json small.
 pub const MAX_MODULES: usize = 50;
 pub const MAX_SCRIPTS: usize = 30;
@@ -511,11 +514,11 @@ impl State {
         View { preset, panels, widths, maximized }
     }
 
-    /// A fixed layout, or `custom:N` with N columns (1 to MAX_IN_GRID). Anything else becomes "2".
+    /// A fixed layout, or `custom:N` with N columns (1 to MAX_COLUMNS). Anything else becomes "2".
     fn preset(name: &str) -> (String, usize) {
         let custom = name.strip_prefix("custom:").filter(|n| n.len() <= 2 && n.bytes().all(|b| b.is_ascii_digit()) && !n.starts_with('0')).and_then(|n| n.parse::<usize>().ok());
         match custom {
-            Some(n) if (1..=MAX_IN_GRID).contains(&n) => (format!("custom:{n}"), n),
+            Some(n) if (1..=MAX_COLUMNS).contains(&n) => (format!("custom:{n}"), n),
             _ => {
                 let (id, columns) = PRESETS.iter().find(|p| p.0 == name).copied().unwrap_or(PRESETS[1]);
                 (id.into(), columns)
@@ -804,7 +807,7 @@ mod tests {
     #[test]
     fn layouts_are_sanitized() {
         let mut s = State::default();
-        let ids: Vec<String> = (0..12).map(|i| s.add_account(&site(), &format!("A{i}"), "a.com", "").unwrap()).collect();
+        let ids: Vec<String> = (0..MAX_IN_GRID + 3).map(|i| s.add_account(&site(), &format!("A{i}"), "a.com", "").unwrap()).collect();
         let mut panels = ids.clone();
         panels.insert(1, ids[0].clone());
         panels.push("tidak-ada".into());
@@ -813,7 +816,7 @@ mod tests {
         assert_eq!(s.view.panels, ids[..MAX_IN_GRID]);
         assert_eq!(s.view.widths, [1.0, 4.0]);
         assert_eq!(s.view.maximized, None);
-        assert_eq!(s.accounts.len(), 12, "the grid limit does not limit saved accounts");
+        assert_eq!(s.accounts.len(), MAX_IN_GRID + 3, "the grid limit does not limit saved accounts");
         assert!(s.load_slot(2).is_err());
         assert!(s.save_slot(3).is_err());
     }

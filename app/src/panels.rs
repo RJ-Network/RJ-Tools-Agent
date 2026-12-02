@@ -28,6 +28,8 @@ pub struct Panel {
     pub ready: bool,
     pub asleep: bool,
     pub visible: bool,
+    /// Visible part of the panel in physical pixels (left, top, right, bottom of its own window); `None`: all of it.
+    pub clip: Option<[i32; 4]>,
     /// Address of a blocked popup the user may open in this panel. Kept in memory only.
     pub popup: Option<Url>,
     /// Start times of this panel's recent downloads, for the rate limit.

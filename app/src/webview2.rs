@@ -16,6 +16,8 @@ use webview2_com::{
     PermissionRequestedEventHandler, SaveFileSecurityCheckStartingEventHandler, ScreenCaptureStartingEventHandler, StateChangedEventHandler,
     TrySuspendCompletedHandler,
 };
+use windows::Win32::Foundation::HWND;
+use windows::Win32::Graphics::Gdi::{CreateRectRgn, SetWindowRgn};
 use windows::Win32::System::Com::{CoTaskMemFree, IStream, STREAM_SEEK_SET};
 use windows::Win32::UI::Shell::{FOLDERID_CommonStartup, FOLDERID_Startup, SHCreateMemStream, SHGetKnownFolderPath, KF_FLAG_DONT_VERIFY};
 use windows_core::{Interface, HSTRING, IUnknown, PWSTR};
@@ -437,6 +439,22 @@ pub fn try_suspend(w: &Webview) -> R<bool> {
     })
     .map_err(text)?;
     wait(rx, "tidur")
+}
+
+/// Show only `part` (left, top, right, bottom in physical pixels of the panel's own window), or all of it.
+/// A native panel is a child window and is not clipped by the shell page, so a panel that is scrolled
+/// halfway out of the grid is cut here: the cut part also stops taking the mouse, so the wheel reaches the shell.
+pub fn clip(w: &Webview, part: Option<[i32; 4]>) -> R<()> {
+    on_ui(w, move |p| unsafe {
+        let mut host = HWND::default();
+        p.controller().ParentWindow(&mut host)?;
+        // On success the system owns the region and frees it. `None` removes the cut.
+        let region = part.map(|[l, t, r, b]| CreateRectRgn(l, t, r, b));
+        if SetWindowRgn(host, region, true) == 0 {
+            return Err(windows_core::Error::from_thread());
+        }
+        Ok(())
+    })
 }
 
 pub fn resume(w: &Webview) -> R<()> {

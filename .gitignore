@@ -74,6 +74,8 @@
 !/tests/pages/panel.html
 !/tests/e2e/ports.ps1
 !/tests/e2e/pipe-acl.ps1
+!/tests/e2e/grid-scroll.mjs
+!/tests/e2e/grid-win.ps1
 
 # Never, even if a line above is added by mistake. Later lines win.
 /spike/

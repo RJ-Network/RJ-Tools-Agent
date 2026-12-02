@@ -19,6 +19,7 @@ export const ui = {
   state: null,
   grid: null,        // what the grid currently shows; replaced only by renderGrid()
   gutters: [],       // left offset of every column border
+  gutterHeight: 0,   // scroll height of the grid: a border spans every row, not only the first screen
   frozen: false,     // true while native panels are hidden behind still pictures
   moving: false,     // true while panels are in motion: no "Memuat panel…" note may show then
   stills: {},        // live panel session key -> data URL
@@ -91,6 +92,7 @@ function entranceDelays(ids) {
 }
 
 let drawn = ''; // the view the grid currently shows
+let shownBefore = [];
 /** What decides which cards are where; column widths are left out (a gutter drag writes them itself). */
 const layoutKey = view => JSON.stringify([view.preset, view.maximized, G.shownIds(view)]);
 let drawnLayout = '';
@@ -139,6 +141,10 @@ function renderGrid(animate = false) {
   const focus = active && { id: active.dataset.account, act: document.activeElement.dataset.do };
   const enter = entranceDelays(ids); // kept up to date even when the theme's motion replaces it
   update({ grid: { view, ids, enter: move ? {} : enter, shape: G.shape(view) }, gutters: [] });
+  // A panel added below the visible rows would go unseen: scroll to it (not on the first draw).
+  const added = ids.filter(id => !shownBefore.includes(id));
+  if (shownBefore.length && added.length) $('grid').querySelector(`.card[data-account="${added.at(-1)}"]`)?.scrollIntoView({ block: 'nearest' });
+  shownBefore = ids;
   if (focus) {
     // Moving a focused node in the DOM drops the focus: put it back.
     const card = document.querySelector(`#grid .card[data-account="${focus.id}"]`);
@@ -159,7 +165,8 @@ function placeGutters() {
   const cards = [...document.querySelectorAll('#grid .card')].slice(0, columns);
   const gutters = [];
   for (let border = 0; border < columns - 1 && border < cards.length; border++) gutters.push(cards[border].offsetLeft + cards[border].offsetWidth);
-  update({ gutters });
+  const last = [...document.querySelectorAll('#grid .card')].at(-1); // not scrollHeight: the borders themselves would keep the old height alive
+  update({ gutters, gutterHeight: last ? last.offsetTop + last.offsetHeight : 0 });
 }
 
 /** Page notices and agent activity alone must not redraw the grid or re-place the panels. */
@@ -190,12 +197,17 @@ function place() {
     const tooSmall = new Set();
     if (!ui.frozen) {
       const wanted = new Set(G.shownIds(ui.state.view));
+      // The grid scrolls but a native panel does not clip itself: each one is cut to the grid's visible box.
+      const grid = $('grid'), box = grid.getBoundingClientRect();
+      const left = box.left + grid.clientLeft, top = box.top + grid.clientTop, right = left + grid.clientWidth, bottom = top + grid.clientHeight;
       for (const section of document.querySelectorAll('#grid .card')) {
         const a = account(section.dataset.account);
         if (!a || a.asleep || !wanted.has(a.id)) continue;
         const r = section.querySelector('.body').getBoundingClientRect();
         if (r.width < 24 || r.height < 24) { tooSmall.add(a.id); continue; }
-        places[a.id] = { x: r.x, y: r.y, w: r.width, h: r.height };
+        const l = Math.max(r.left, left), t = Math.max(r.top, top), rr = Math.min(r.right, right), bb = Math.min(r.bottom, bottom);
+        if (rr - l < 1 || bb - t < 1) continue; // scrolled out of sight: not listed, so the app hides it
+        places[a.id] = { x: r.x, y: r.y, w: r.width, h: r.height, clip: [l - r.x, t - r.y, rr - r.x, bb - r.y] };
       }
       update({ tooSmall });
     }
@@ -204,6 +216,18 @@ function place() {
     if (fresh.length) update({ placed: new Set([...ui.placed, ...fresh]) });
   }).catch(problem);
   return queue;
+}
+
+/** Scrolling moves every card: place again at most once per frame and keep at most one call waiting. */
+let placeBusy = false, placeDirty = false, scrollFrame = 0;
+function placeSoon() {
+  if (placeBusy) { placeDirty = true; return; }
+  placeBusy = true;
+  place().finally(() => { placeBusy = false; if (placeDirty) { placeDirty = false; placeSoon(); } });
+}
+function onGridScroll() {
+  if (scrollFrame) return;
+  scrollFrame = requestAnimationFrame(() => { scrollFrame = 0; if (ui.state && !ui.frozen && !motion) placeSoon(); });
 }
 
 let refreshing = null, again = false, forced = false;
@@ -1346,7 +1370,7 @@ export function init() {
     [window, 'pointermove', onMarqueeMove], [window, 'pointerup', endMarquee], [window, 'pointercancel', endMarquee],
     [grid, 'pointerdown', onPointerDown], [grid, 'pointermove', onPointerMove],
     [window, 'pointerup', e => endDrag(e, false)], [window, 'pointercancel', e => endDrag(e, true)],
-    [grid, 'dblclick', onDoubleClick], [grid, 'auxclick', onAuxClick],
+    [grid, 'dblclick', onDoubleClick], [grid, 'auxclick', onAuxClick], [grid, 'scroll', onGridScroll],
   ];
   for (const [target, type, fn] of listeners) target.addEventListener(type, fn);
   window.rjChanged = () => refresh();

@@ -88,7 +88,7 @@ function Seg({ view }) {
   return (
     <div className="seg seg--accent" ref={root} role="group" aria-label="Preset grid">
       <span className="seg__thumb" ref={thumb} />
-      {PRESETS.map(([id, text, short]) => <button type="button" data-preset={id} aria-pressed={id === preset} aria-label={text} title={`${text}, maks. ${id === '2x2' ? 4 : G.PRESETS[id] * G.MAX_ROWS} panel`} key={id}>{short}{id !== '2x2' && <span className="seg__word">kolom</span>}</button>)}
+      {PRESETS.map(([id, text, short]) => <button type="button" data-preset={id} aria-pressed={id === preset} aria-label={text} title={text} key={id}>{short}{id !== '2x2' && <span className="seg__word">kolom</span>}</button>)}
       <button type="button" id="columns-btn" data-do="columns-menu" aria-pressed={custom > 0} aria-haspopup="menu" aria-expanded={ui.menu?.kind === 'columns'} aria-label={custom ? `Kolom kustom: ${custom} kolom` : 'Jumlah kolom kustom'} title="Pilih 1 sampai 9 kolom">{custom || 'Lain'}<Icon name="chevD" size="sm" /></button>
     </div>
   );
@@ -415,7 +415,7 @@ function Menus({ state }) {
     return (
       <PopMenu menu={menu} label="Jumlah kolom" key={menu.key}>
         {Array.from({ length: G.MAX_CUSTOM }, (_, i) => i + 1).map(n => (
-          <button type="button" className="menu__item" role="menuitemradio" tabIndex={-1} aria-checked={menu.value === `custom:${n}`} data-do="set-columns" data-id={n} key={n}><Icon name="check" /><span>{`${n} kolom`}</span><small>{`maks. ${n * G.MAX_ROWS}`}</small></button>
+          <button type="button" className="menu__item" role="menuitemradio" tabIndex={-1} aria-checked={menu.value === `custom:${n}`} data-do="set-columns" data-id={n} key={n}><Icon name="check" /><span>{`${n} kolom`}</span></button>
         ))}
       </PopMenu>
     );
@@ -547,12 +547,12 @@ function Grid({ state }) {
   const empty = Boolean(model) && !cards.length;
   useLayoutEffect(() => { if (empty) revealList([...document.querySelectorAll('#grid > .empty')], { y: 12 }); }, [empty]);
   return (
-    <div id="grid" aria-label="Grid panel" style={model && { gridTemplateColumns: columnsOf(model.shape.widths), gridTemplateRows: `repeat(${model.shape.rows}, minmax(0, 1fr))` }}>
+    <div id="grid" aria-label="Grid panel" style={model && { gridTemplateColumns: columnsOf(model.shape.widths), gridTemplateRows: `repeat(${model.shape.rows}, calc((100% - var(--gap) * ${model.shape.perScreen - 1}) / ${model.shape.perScreen}))` }}>
       {cards.map(a => <Card a={a} state={state} key={a.id} />)}
       {model && !cards.length && (state.accounts.length
         ? <p className="empty">Grid kosong. Klik nama akun di kiri, lalu Tampilkan.</p>
         : <div className="empty"><span className="empty__icon"><Icon name="users" /></span><b>Belum ada akun.</b><button type="button" className="btn btn--primary magnetic" data-do="add">Tambah akun</button></div>)}
-      {ui.gutters.map((left, border) => <div className="gutter" tabIndex={0} role="separator" aria-orientation="vertical" aria-label={`Lebar kolom ${border + 1}. Gunakan panah kiri dan kanan.`} data-border={border} style={{ left }} key={border} />)}
+      {ui.gutters.map((left, border) => <div className="gutter" tabIndex={0} role="separator" aria-orientation="vertical" aria-label={`Lebar kolom ${border + 1}. Gunakan panah kiri dan kanan.`} data-border={border} style={{ left, height: ui.gutterHeight || undefined }} key={border} />)}
     </div>
   );
 }
@@ -567,17 +567,14 @@ function MessageBar({ state }) {
   const stopped = state?.accounts.filter(a => a.agent.stopped).length;
   const agent = !state?.agentAccess ? '' : state.agentsStopped ? 'Semua agent dihentikan' : busy ? `Agent ${busy.agent.busy} memakai ${busy.label}` : `Agent: akses penuh${stopped ? `, ${stopped} akun dihentikan` : ''}`;
   const notice = ui.error || state?.notices.at(-1) || '';
-  const drawn = state ? G.shownIds(state.view).length : 0;
-  const undrawn = state && !state.view.maximized ? state.view.panels.length - drawn : 0;
   const tools = ui.selected.size > 0 || Boolean(state?.sync?.enabled);
   useLayoutEffect(() => { if (notice) shake(alert.current); }, [notice]);
-  const agentNode = useFlash(agent), over = useFlash(undrawn);
+  const agentNode = useFlash(agent);
   return (
     <div className={`msgbar${tools ? ' has-tools' : ''}`}>
       <span ref={agentNode} id="agent-state" role="status">{agent}</span>
       <button type="button" className="btn btn--sm btn--danger" data-do="stop-all" id="stop-all" hidden={!state?.agentAccess || state.agentsStopped}>Stop semua agent</button>
       <Tray state={state} />
-      <span ref={over} id="overflow" className="muted" title="Pilih 3 kolom untuk melihat lebih banyak.">{undrawn > 0 ? `${drawn} dari ${state.view.panels.length} panel tampil. Pilih 3 kolom untuk melihat semua.` : ''}</span>
       <span id="status" className="toast" role="status" aria-live="polite" ref={node}>{ui.status.text}</span>
       <span ref={alert} id="notice" role="alert" title={notice}>{notice}</span>
       <button type="button" className="btn btn--sm" data-do="dismiss" id="dismiss" hidden={!notice}>Tutup pesan</button>

@@ -570,6 +570,8 @@ pub struct Rect {
     y: f64,
     w: f64,
     h: f64,
+    /// The part of the rectangle that is on screen: left, top, right, bottom relative to (x, y).
+    clip: Option<[f64; 4]>,
 }
 
 /// The shell sends the rectangle of every panel it shows. A listed account is opened on demand;
@@ -598,8 +600,20 @@ pub async fn place_panels(app: AppHandle, shared: State<'_, Shared>, places: Has
                 continue;
             }
         };
-        view.set_position(LogicalPosition::new(r.x.max(0.0), r.y.max(0.0))).map_err(engine)?;
+        // A panel scrolled partly above or left of the window has a negative origin; its window is cut below.
+        view.set_position(LogicalPosition::new(r.x, r.y)).map_err(engine)?;
         view.set_size(LogicalSize::new(r.w.max(1.0), r.h.max(1.0))).map_err(engine)?;
+        let scale = view.window().scale_factor().map_err(engine)?;
+        let part = r.clip.filter(|c| c.iter().all(|v| v.is_finite()) && !(c[0] <= 0.5 && c[1] <= 0.5 && c[2] >= r.w - 0.5 && c[3] >= r.h - 0.5)).map(|c| {
+            let px = |v: f64, max: f64| (v.clamp(0.0, max) * scale).round() as i32;
+            [px(c[0], r.w), px(c[1], r.h), px(c[2], r.w), px(c[3], r.h)]
+        });
+        if lock(&shared.live).panels.get(&id).is_some_and(|p| p.clip != part) {
+            webview2::clip(&view, part)?;
+            if let Some(p) = lock(&shared.live).panels.get_mut(&id) {
+                p.clip = part;
+            }
+        }
         view.show().map_err(engine)?;
         if let Some(p) = lock(&shared.live).panels.get_mut(&id) {
             p.visible = true;
