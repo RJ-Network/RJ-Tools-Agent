@@ -19,7 +19,8 @@ const BINDING: &str = "rjMirrorSend";
 const SHARED_JS: &str = include_str!("sync_shared.js");
 const CAPTURE_JS: &str = include_str!("sync_capture.js");
 const APPLY_JS: &str = include_str!("sync_apply.js");
-const FILL_PAUSE: Duration = Duration::from_millis(300);
+/// Keys typed closer together than this go out as one value. A follower that falls behind skips to the newest.
+const FILL_PAUSE: Duration = Duration::from_millis(30);
 /// A scroll goes on for a while after the app's own wheel, and the capture reports it in 40 ms batches: that echo arrives within this.
 const DRIVEN_ECHO: Duration = Duration::from_millis(1200);
 
@@ -51,6 +52,9 @@ struct State {
     mirrored: HashMap<(String, String), String>,
     /// Bumped on every on, off or pause: queued actions of an older round are dropped.
     round: u64,
+    /// One line of actions per follower: all of them get an action at the same moment, each in its own order,
+    /// and a slow one holds up only itself.
+    lanes: HashMap<String, Sender<Queued>>,
 }
 
 pub struct Sync {
@@ -121,6 +125,7 @@ pub fn off(app: &AppHandle) {
         s.leader = None;
         s.lagging.clear();
         s.mirrored.clear();
+        s.lanes.clear(); // their threads end after what they are doing
         s.round += 1;
         was
     });
@@ -536,44 +541,67 @@ fn apply(app: &AppHandle, account: &str, view: &Webview, action: &Value) -> Resu
     Ok(())
 }
 
+/// Hand the action to every follower's line. Returns without waiting for any of them.
 fn send(app: &AppHandle, round: u64, leader: &str, action: &Value) {
+    for account in followers(app, round, leader) {
+        let item = (round, leader.to_string(), action.clone());
+        with(app, |s| {
+            let lane = s.lanes.entry(account.clone()).or_insert_with(|| {
+                let (line, actions) = channel();
+                let (app, account) = (app.clone(), account.clone());
+                std::thread::spawn(move || lane(app, account, actions));
+                line
+            });
+            let _ = lane.send(item);
+        });
+    }
+}
+
+fn lane(app: AppHandle, account: String, actions: Receiver<Queued>) {
+    while let Ok(first) = actions.recv() {
+        for (round, leader, action) in coalesce(std::iter::once(first).chain(std::iter::from_fn(|| actions.try_recv().ok()))) {
+            deliver(&app, round, &leader, &account, &action);
+        }
+    }
+}
+
+/// Repeat one action in one follower.
+fn deliver(app: &AppHandle, round: u64, leader: &str, account: &str, action: &Value) {
     // Best effort: a follower that misses a hover, a wheel, a key or a history step is not marked behind.
     let quiet = matches!(action["kind"].as_str(), Some("move" | "wheel" | "key" | "nav"));
     // A press on plain text that finds a control in the follower is skipped, not a failure: it did nothing there.
     let plain_press = action["kind"] == "click" && action["target"].is_null();
-    for account in followers(app, round, leader) {
-        // Checked again per follower: Stop, pause or off must also cut off the rest of this action.
-        if !followers(app, round, leader).contains(&account) {
-            continue;
+    // Checked when its turn comes: Stop, pause or off must also cut off what is still waiting.
+    if !followers(app, round, leader).iter().any(|f| f == account) {
+        return;
+    }
+    let result = match panel_state(app, account) {
+        Panel::Closed => Err("panel belum dibuka"),
+        Panel::Asleep => Err("panel sedang tidur"),
+        Panel::Awake if agent_busy(app, account) => Err("sedang dipakai agent"),
+        Panel::Awake => {
+            let shared = app.state::<Shared>();
+            // The agent gate's own reservation: no agent command starts while the app types here.
+            let result = match (shared.gate.reserve(account), panels::webview(app, account)) {
+                (Some(_hold), Some(view)) => {
+                    with(app, |s| s.applying.insert(account.to_string(), action.clone()));
+                    let result = apply(app, account, &view, action);
+                    with(app, |s| {
+                        s.applying.remove(account);
+                        if action["kind"] == "wheel" {
+                            s.driven.insert(account.to_string(), Instant::now());
+                        }
+                    });
+                    result
+                }
+                _ => Err("sedang dipakai agent"),
+            };
+            result
         }
-        let result = match panel_state(app, &account) {
-            Panel::Closed => Err("panel belum dibuka"),
-            Panel::Asleep => Err("panel sedang tidur"),
-            Panel::Awake if agent_busy(app, &account) => Err("sedang dipakai agent"),
-            Panel::Awake => {
-                let shared = app.state::<Shared>();
-                // The agent gate's own reservation: no agent command starts while the app types here.
-                let result = match (shared.gate.reserve(&account), panels::webview(app, &account)) {
-                    (Some(_hold), Some(view)) => {
-                        with(app, |s| s.applying.insert(account.clone(), action.clone()));
-                        let result = apply(app, &account, &view, action);
-                        with(app, |s| {
-                            s.applying.remove(&account);
-                            if action["kind"] == "wheel" {
-                                s.driven.insert(account.clone(), Instant::now());
-                            }
-                        });
-                        result
-                    }
-                    _ => Err("sedang dipakai agent"),
-                };
-                result
-            }
-        };
-        if let Err(why) = result {
-                    if !quiet && !(plain_press && why == "elemen berbeda jenis") {
-                lag(app, &account, why);
-            }
+    };
+    if let Err(why) = result {
+        if !quiet && !(plain_press && why == "elemen berbeda jenis") {
+            lag(app, account, why);
         }
     }
 }
@@ -626,7 +654,8 @@ fn coalesce(items: impl Iterator<Item = Queued>) -> Vec<Queued> {
     for item in items {
         if let Some(last) = out.last_mut() {
             let same = last.0 == item.0 && last.1 == item.1 && last.2["kind"] == item.2["kind"];
-            if same && item.2["kind"] == "move" {
+            // A newer value of the same field replaces the one not yet typed.
+            if same && (item.2["kind"] == "move" || (item.2["kind"] == "fill" && last.2["target"] == item.2["target"])) {
                 *last = item;
                 continue;
             }
@@ -663,7 +692,8 @@ fn worker(app: AppHandle, actions: Receiver<Queued>) {
     let mut typed: Typed = None;
     let mut checked = Instant::now();
     loop {
-        match actions.recv_timeout(Duration::from_millis(50)) {
+        let wait = typed.as_ref().map_or(Duration::from_millis(50), |t| t.3.saturating_duration_since(Instant::now()).min(Duration::from_millis(50)));
+        match actions.recv_timeout(wait) {
             Ok(first) => {
                 let batch = coalesce(std::iter::once(first).chain(std::iter::from_fn(|| actions.try_recv().ok())));
                 for item in batch {
@@ -762,6 +792,10 @@ mod tests {
         let shape: Vec<(String, String)> = batch.iter().map(|(_, from, a)| (from.clone(), a["kind"].as_str().unwrap().to_string())).collect();
         assert_eq!(shape, [("a", "move"), ("a", "click"), ("a", "move"), ("b", "move"), ("b", "wheel")].map(|(a, b)| (a.to_string(), b.to_string())));
         assert_eq!(batch[0].2["fx"], 0.2);
+        let fill = |name: &str, value: &str| json!({ "kind": "fill", "target": { "name": name }, "value": value });
+        let typed = coalesce(vec![item("a", fill("x", "a")), item("a", fill("x", "ab")), item("a", fill("y", "c")), item("a", json!({ "kind": "enter" })), item("a", fill("y", "d"))].into_iter());
+        let values: Vec<&str> = typed.iter().filter_map(|(_, _, a)| a["value"].as_str()).collect();
+        assert_eq!(values, ["ab", "c", "d"]);
         assert_eq!(batch[4].2["dy"], 15.0);
     }
 }

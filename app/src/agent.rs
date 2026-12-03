@@ -105,7 +105,7 @@ impl Host for AppHost<'_> {
 
 /// The app commands, through the same code as the shell's own buttons.
 fn manage(app: &AppHandle, shared: &Shared, id: &str, command: &Manage) -> Result<Value, String> {
-    let _ops = lock(&shared.ops);
+    let _ops = panels::exclusive(&shared.ops);
     let done = json!({ "done": true });
     Ok(match command {
         Manage::AddAccount { site, label, address, domains } => json!({ "panel": commands::create_account(shared, site, label, address, domains)? }),
@@ -116,7 +116,18 @@ fn manage(app: &AppHandle, shared: &Shared, id: &str, command: &Manage) -> Resul
                 s.set_view(view);
                 Ok(s.view.clone())
             })?;
-            json!({ "view": saved }) // the shell now opens and places the listed panels
+            // The shell places what is on screen. A panel further down the grid is opened here and parked,
+            // so that every listed panel can be controlled without anyone scrolling to it.
+            let on_screen = |id: &str| lock(&shared.live).panels.get(id).is_some_and(|p| p.visible);
+            let not_opened: Vec<&String> = saved
+                .panels
+                .iter()
+                .filter(|id| panels::ensure_live(app, id).and_then(|_| if on_screen(id) { Ok(()) } else { panels::park(app, id) }).is_err())
+                .collect();
+            match not_opened.is_empty() {
+                true => json!({ "view": saved }),
+                false => json!({ "view": saved, "not_opened": not_opened }),
+            }
         }
         // The gate holds the panel for this command, so no other one starts while it falls asleep.
         Manage::Sleep => panels::sleep(app, id).map(|_| done)?,
@@ -190,10 +201,17 @@ const PAGE_CHECK: &str = "return { url: location.href, needsUser: all(document, 
 const SNAPSHOT: &str = r#"
 const wanted = 'a[href],button,input:not([type=hidden]),select,textarea,summary,audio,video,[role=button],[role=link],[role=checkbox],[role=tab],[role=menuitem],[contenteditable=""],[contenteditable=true]';
 const list = all(document, []).filter(n => n.matches(wanted) && (visible(n) || (n.tagName === 'INPUT' && n.type === 'file'))).slice(0, 300);
-globalThis.rjElements = list;
+// An element keeps its id for as long as its document lives, and a number is never used for a second element
+// of this panel: another caller's snapshot cannot make an id point somewhere else.
+const known = globalThis.rjIds || (globalThis.rjIds = new WeakMap());
+let next = Math.max(first, globalThis.rjNext || 0);
+const byId = new Map();
+const ids = list.map(n => { let id = known.get(n); if (!id) known.set(n, id = 'e' + (++next)); byId.set(id, n); return id; });
+globalThis.rjNext = next;
+globalThis.rjById = byId;
 const short = s => String(s || '').replace(/\s+/g, ' ').trim().slice(0, 120);
 const elements = list.map((n, i) => {
-  const item = { element: 'e' + (i + 1), tag: n.tagName.toLowerCase() };
+  const item = { element: ids[i], tag: n.tagName.toLowerCase() };
   if (n.type) item.type = n.type;
   item.name = short(n.getAttribute('aria-label') || (n.labels && n.labels[0] && n.labels[0].innerText) || (/^(INPUT|SELECT|TEXTAREA)$/.test(n.tagName) ? n.placeholder || n.name || n.id : n.innerText || n.title || (n.querySelector('img[alt]:not([alt=""])') || {}).alt || (n.querySelector('svg title') || {}).textContent || n.id || n.getAttribute('data-testid')));
   if (!secret(n) && (n.tagName === 'TEXTAREA' || n.tagName === 'SELECT' || (n.tagName === 'INPUT' && /^(text|search|email|url|tel|number|date)$/.test(n.type)))) item.value = short(n.value);
@@ -211,7 +229,7 @@ const status = all(document, []).filter(n => n.matches('progress,meter,[role=pro
 });
 const unseen = {};
 for (const [key, tag] of [['canvas', 'CANVAS'], ['iframe', 'IFRAME']]) { const count = all(document, []).filter(n => n.tagName === tag && visible(n)).length; if (count) unseen[key] = count; }
-return { url: location.origin + location.pathname, title: short(document.title), text: pageText().slice(0, 20000), elements, ...(status.length && { status }), ...(Object.keys(unseen).length && { unseen }) };
+return { url: location.origin + location.pathname, title: short(document.title), text: pageText().slice(0, 20000), elements, next, ...(status.length && { status }), ...(Object.keys(unseen).length && { unseen }) };
 "#;
 
 const MEDIA: &str = r#"
@@ -251,7 +269,7 @@ fn script(body: &str) -> String {
 /// JavaScript that leaves element `id` of the last snapshot in `n`, or returns `{stale: true}`.
 fn with_element(id: &str, body: &str) -> String {
     let index = id.trim_start_matches('e').parse::<usize>().unwrap_or(0);
-    script(&format!("const n = (globalThis.rjElements || [])[{index} - 1]; if (!n || !n.isConnected) return {{ stale: true }};{body}"))
+    script(&format!("const n = globalThis.rjById && globalThis.rjById.get('e{index}'); if (!n || !n.isConnected) return {{ stale: true }};{body}"))
 }
 
 /// The world of the last snapshot of this panel. It dies with its document, so an old id never
@@ -322,8 +340,10 @@ fn pause(cancelled: &dyn Fn() -> bool) -> Result<(), Denial> {
 /// window just for the capture (spike S3): the user sees nothing change.
 fn screenshot(app: &AppHandle, account: &str, view: &Webview, max_edge: Option<u32>) -> Result<Value, Denial> {
     let shared = app.state::<Shared>();
-    let _ops = lock(&shared.ops); // the shell must not move this panel meanwhile
-    let visible = lock(&shared.live).panels.get(account).is_some_and(|p| p.visible);
+    // The shell must not move this panel meanwhile. Shared: other panels may be captured at the same time.
+    let _ops = shared.ops.read().unwrap_or_else(|poisoned| poisoned.into_inner());
+    // A parked panel is shown (outside the window) already.
+    let visible = lock(&shared.live).panels.get(account).is_some_and(|p| p.visible || p.parked);
     // The small JPEG when asked; the full PNG otherwise, and also if the small one cannot be made.
     let capture = || -> Result<Value, String> {
         if let Some(jpeg) = max_edge.and_then(|edge| small_jpeg(view, edge).ok()) {
@@ -399,9 +419,12 @@ fn perform(app: &AppHandle, account: &str, view: &Webview, action: &Action, canc
     Ok(match action {
         Action::Snapshot => {
             let world = World::open(view)?;
-            let value = world.eval(&script(SNAPSHOT))?;
+            let first = lock(&app.state::<Shared>().live).panels.get(account).map_or(0, |p| p.next_element);
+            let mut value = world.eval(&script(&format!("const first = {first};{SNAPSHOT}")))?;
+            let next = value.as_object_mut().and_then(|v| v.remove("next")).and_then(|n| n.as_u64());
             if let Some(panel) = lock(&app.state::<Shared>().live).panels.get_mut(account) {
                 panel.snapshot_context = Some(world.context);
+                panel.next_element = next.map_or(first, |n| n as u32);
             }
             value
         }

@@ -19,10 +19,10 @@ mod registry;
 use panels::{lock, Live, Shared, SHELL};
 use rj_core::agentlog::Log;
 use rj_core::gate::Gate;
-use rj_core::store::Store;
+use rj_core::store::{State, Store};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::sync::{Mutex, RwLock};
 use tauri::webview::WebviewBuilder;
 use tauri::{LogicalPosition, LogicalSize, Manager, WebviewUrl, WindowEvent};
 use windows::core::HSTRING;
@@ -57,6 +57,17 @@ fn require_single_instance(data: &std::path::Path) {
             fail("RJ Tools sudah berjalan.");
         }
     }
+}
+
+/// The agent gate. The test build can try another parallel limit, for measurements.
+fn gate(state: &State) -> Gate {
+    let gate = Gate::new(state.stopped.clone(), state.all_stopped);
+    #[cfg(feature = "e2e")]
+    let gate = match std::env::var("RJTOOLS_PARALLEL").ok().and_then(|v| v.parse().ok()) {
+        Some(limit) => gate.limits(limit, rj_core::gate::QUEUE_LIMIT),
+        None => gate,
+    };
+    gate
 }
 
 fn main() {
@@ -106,12 +117,12 @@ fn main() {
             };
             let pipe_name = rj_core::agent_pipe_name(&data);
             app.manage(Shared {
-                gate: Gate::new(store.state.stopped.clone(), store.state.all_stopped),
+                gate: gate(&store.state),
                 agent_access: AtomicBool::new(false),
                 agent_log: Mutex::new(agent_log),
                 store: Mutex::new(store),
                 live: Mutex::new(Live { notices, ..Live::default() }),
-                ops: Mutex::new(()),
+                ops: RwLock::new(()),
                 sites,
                 engine_dir: engine_dir.clone(),
                 download_dir,
@@ -166,7 +177,7 @@ fn open_window(app: &tauri::AppHandle, engine_dir: PathBuf) -> Result<(), String
                 // Close the panels first so the engine can write sessions to disk, then exit.
                 std::thread::spawn(move || {
                     let shared = app.state::<Shared>();
-                    let _ops = lock(&shared.ops);
+                    let _ops = panels::exclusive(&shared.ops);
                     let ids: Vec<String> = lock(&shared.live).panels.keys().cloned().collect();
                     for id in ids {
                         if let Some(view) = panels::webview(&app, &id) {
@@ -195,7 +206,7 @@ fn open_window(app: &tauri::AppHandle, engine_dir: PathBuf) -> Result<(), String
 
     // Finish deletions that did not complete last time.
     let shared = app.state::<Shared>();
-    let _ops = lock(&shared.ops);
+    let _ops = panels::exclusive(&shared.ops);
     if let Err(err) = panels::empty_trash(app) {
         eprintln!("{err}"); // the shell shows the lasting warning from the queue
     }

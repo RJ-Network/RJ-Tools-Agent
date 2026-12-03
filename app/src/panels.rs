@@ -2,6 +2,7 @@
 //!
 //! Locking: engine callbacks run on the UI thread and take `store` or `live` briefly. So neither lock may
 //! be held while calling into a webview. `ops` serialises lifecycle commands and is never taken by callbacks.
+//! Screenshots share it (`read`), so several panels can be captured at once while no lifecycle command runs.
 
 use crate::sync;
 use crate::webview2::{self, Accepted};
@@ -13,7 +14,7 @@ use rj_core::store::{profile_bytes, Store};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Mutex, MutexGuard, RwLock, RwLockWriteGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::webview::{NewWindowResponse, PageLoadEvent, WebviewBuilder};
 use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, Url, Webview, WebviewUrl};
@@ -28,6 +29,9 @@ pub struct Panel {
     pub ready: bool,
     pub asleep: bool,
     pub visible: bool,
+    /// Not on screen but shown far outside the window, because it is part of the grid: the engine holds back
+    /// input and timers of a hidden panel, and then controlling it silently does nothing.
+    pub parked: bool,
     /// Visible part of the panel in physical pixels (left, top, right, bottom of its own window); `None`: all of it.
     pub clip: Option<[i32; 4]>,
     /// Address of a blocked popup the user may open in this panel. Kept in memory only.
@@ -36,6 +40,8 @@ pub struct Panel {
     recent_downloads: Vec<Instant>,
     /// Script context of the last agent snapshot; element ids are valid only there.
     pub snapshot_context: Option<i64>,
+    /// The highest element number any snapshot of this panel has handed out.
+    pub next_element: u32,
     /// Set while an agent acts on this panel and shortly after.
     pub agent_guard: Option<AgentGuard>,
 }
@@ -63,7 +69,7 @@ pub struct Live {
 pub struct Shared {
     pub store: Mutex<Store>,
     pub live: Mutex<Live>,
-    pub ops: Mutex<()>,
+    pub ops: RwLock<()>,
     pub sites: Vec<Site>,
     pub engine_dir: PathBuf,
     pub download_dir: PathBuf,
@@ -77,6 +83,11 @@ pub struct Shared {
 /// A panic elsewhere must not lock the user out of their accounts.
 pub fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// `ops` for a lifecycle command: no other one, and no screenshot, meanwhile.
+pub fn exclusive(ops: &RwLock<()>) -> RwLockWriteGuard<'_, ()> {
+    ops.write().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /// Tell the shell to re-read the state.
@@ -323,6 +334,30 @@ fn ensure_live_inner(app: &AppHandle, account: &str, navigate_start: bool) -> Re
     created.map_err(|e| format!("Panel tidak bisa dibuka: {e}"))
 }
 
+/// Keep a grid panel that is not on screen running, outside the window. Each one gets its own spot, so that
+/// none covers another. Hold `ops`.
+pub fn park(app: &AppHandle, account: &str) -> Result<(), String> {
+    let shared = app.state::<Shared>();
+    let Some(spot) = lock(&shared.store).state.view.panels.iter().position(|id| id == account) else { return Ok(()) };
+    let view = webview(app, account).ok_or("Panel belum dibuka.")?;
+    if lock(&shared.live).panels.get(account).is_none_or(|p| p.asleep) {
+        return Ok(());
+    }
+    // Coming off the screen it must give up the keyboard: the user's typing may not go into a panel they cannot see.
+    if lock(&shared.live).panels.get(account).is_some_and(|p| p.visible) {
+        view.hide().map_err(|e| e.to_string())?;
+    }
+    view.set_position(LogicalPosition::new(-20000.0 - 4000.0 * spot as f64, 0.0)).map_err(|e| e.to_string())?;
+    if lock(&shared.live).panels.get(account).is_some_and(|p| p.clip.is_some()) {
+        webview2::clip(&view, None)?;
+    }
+    view.show().map_err(|e| e.to_string())?;
+    if let Some(p) = lock(&shared.live).panels.get_mut(account) {
+        (p.visible, p.parked, p.clip) = (false, true, None);
+    }
+    Ok(())
+}
+
 /// Destroy the account's webview. Its profile stays on disk.
 pub fn close(app: &AppHandle, account: &str) -> Result<(), String> {
     app.state::<Shared>().gate.forget_page(account);
@@ -352,7 +387,7 @@ pub fn sleep(app: &AppHandle, account: &str) -> Result<(), String> {
     let view = webview(app, account).ok_or("Panel belum dibuka.")?;
     view.hide().map_err(|e| e.to_string())?; // the engine only suspends hidden panels
     if let Some(p) = lock(&shared.live).panels.get_mut(account) {
-        p.visible = false;
+        (p.visible, p.parked) = (false, false);
     }
     let reason = match webview2::try_suspend(&view) {
         Ok(true) => {
@@ -364,6 +399,7 @@ pub fn sleep(app: &AppHandle, account: &str) -> Result<(), String> {
         Ok(false) => "mesin web menolak (halaman mungkin sedang sibuk)".to_string(),
         Err(err) => err,
     };
+    let _ = park(app, account);
     Err(format!("Panel gagal ditidurkan: {reason}. Panel tetap aktif."))
 }
 
@@ -373,7 +409,8 @@ pub fn wake(app: &AppHandle, account: &str) -> Result<(), String> {
     if let Some(p) = lock(&app.state::<Shared>().live).panels.get_mut(account) {
         p.asleep = false;
     }
-    Ok(())
+    // One that is on screen is placed by the shell right after this.
+    park(app, account)
 }
 
 /// A panel's own buttons.

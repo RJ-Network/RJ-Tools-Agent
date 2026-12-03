@@ -55,7 +55,7 @@ async function stable() {
   let last = -1, same = 0;
   await until(async () => { const sh = await shell('document.getElementById("grid").scrollHeight'); same = sh === last ? same + 1 : 0; last = sh; return same >= 4; }, 'scroll height stable', 20000);
 }
-/** Re-read the page until every in-view panel is open at the right place and every other one is hidden. */
+/** Re-read the page until every in-view panel is open at the right place and every other one is off the window (hidden, or parked far left of it). */
 async function aligned(what) {
   let bad = [], d;
   try { await until(async () => { d = await dom(); bad = await alignment(d); return bad.length === 0; }, what, 25000); }
@@ -70,7 +70,7 @@ async function alignment(d) {
   const live = await rpc('live');
   const bad = [];
   for (const c of d.cards) {
-    if (!c.inView) { if (live.includes(c.id) && (await rpc('info', { target: c.id })).visible) bad.push('scrolled-out panel still visible ' + c.id); continue; }
+    if (!c.inView) { if (live.includes(c.id)) { const off = await rpc('info', { target: c.id }); if (off.visible && off.rect[0] > -10000) bad.push('scrolled-out panel still on the window ' + c.id); } continue; }
     if (!live.includes(c.id)) { bad.push('in-view panel not live ' + c.id); continue; }
     const info = await rpc('info', { target: c.id });
     if (!info.visible || c.body.some((v, i) => Math.abs(v - info.rect[i]) > 2)) bad.push(`misplaced ${c.id} body=${c.body.map(Math.round)} native=${info.rect.map(Math.round)} visible=${info.visible}`);

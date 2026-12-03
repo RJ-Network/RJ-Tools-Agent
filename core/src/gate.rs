@@ -1,4 +1,5 @@
-//! The only door for AI agents: Stop, one command per panel, the human check, and the log.
+//! The only door for AI agents: Stop, one command at a time per panel (others wait in turn), a limit on
+//! how many panels work at once, the human check, and the log.
 //! No MCP, no model provider, no Tauri and no web engine is known here; callers pass plain data and the
 //! app supplies the panels through `Host`.
 //!
@@ -11,10 +12,17 @@ use crate::policy::{self, PathRefusal};
 use crate::sites::Site;
 use crate::store::{Account, State, View};
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Condvar, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 use url::Url;
+
+/// Page reads (snapshot, screenshot, media_info) that may run at once, over all agents together: they are the
+/// heavy ones. Input and navigation are not held back, so many panels receive them at the same moment.
+pub const MAX_PARALLEL: usize = 8;
+/// How long a command waits for its turn on a panel before it is refused as busy.
+pub const QUEUE_LIMIT: Duration = Duration::from_secs(45);
 
 /// Every tool that exists. There is none for cookies, storage, raw engine commands or free script.
 pub const TOOLS: [&str; 23] = [
@@ -76,7 +84,7 @@ impl Reason {
             Reason::NeedsUser => "Halaman menampilkan verifikasi (CAPTCHA). Hanya user yang boleh menyelesaikannya.",
             Reason::Asleep => "Panel sedang tidur. Pakai wake_panel.",
             Reason::NotOpen => "Panel belum dibuka. Masukkan ke grid dengan set_view, lalu tunggu statusnya siap.",
-            Reason::Busy => "Masih ada perintah lain yang berjalan untuk panel atau agent ini.",
+            Reason::Busy => "Panel masih dipakai perintah lain dan giliran tidak datang. Perintah ini TIDAK dijalankan; coba lagi.",
             Reason::NoLog => "Log agent tidak bisa ditulis, jadi hasil tidak diberikan.",
             Reason::Failed => "Perintah gagal.",
         }
@@ -355,6 +363,11 @@ pub fn caller_name(agent: &str) -> &str {
 
 // ---------- the gate ----------
 
+/// How often everything, and this key, was stopped.
+fn stop_mark(inner: &Inner, key: &str) -> (u64, u64) {
+    (inner.stop_alls, inner.stops.get(key).copied().unwrap_or(0))
+}
+
 /// Reservation key of the app commands that have no panel.
 const APP: &str = "(aplikasi)";
 
@@ -366,22 +379,45 @@ struct Inner {
     /// "Stop all": also covers accounts added later and the app commands without a panel.
     all_stopped: bool,
     needs_user: HashSet<String>,
+    /// Commands waiting for their turn, oldest first, by the same key as `busy`.
+    queue: HashMap<String, VecDeque<u64>>,
+    tickets: u64,
+    /// Held commands that count against the parallel limit.
+    running: usize,
+    /// How often each panel, and everything, was stopped: a waiting command sees a Stop that was lifted again.
+    stops: HashMap<String, u64>,
+    stop_alls: u64,
 }
 
-#[derive(Default)]
 pub struct Gate {
     inner: Mutex<Inner>,
+    freed: Condvar,
+    limit: usize,
+    patience: Duration,
+}
+
+impl Default for Gate {
+    fn default() -> Self {
+        Gate { inner: Mutex::default(), freed: Condvar::new(), limit: MAX_PARALLEL, patience: QUEUE_LIMIT }
+    }
 }
 
 /// Keeps a panel reserved until dropped.
 pub struct Hold<'a> {
     gate: &'a Gate,
     account: String,
+    counted: bool,
+    /// The panel's Stop count when the command got its turn.
+    mark: (u64, u64),
 }
 
 impl Drop for Hold<'_> {
     fn drop(&mut self) {
-        self.gate.lock().busy.remove(&self.account);
+        let mut inner = self.gate.lock();
+        inner.busy.remove(&self.account);
+        inner.running -= usize::from(self.counted);
+        drop(inner);
+        self.gate.freed.notify_all();
     }
 }
 
@@ -403,7 +439,13 @@ struct Trace {
 
 impl Gate {
     pub fn new(stopped: impl IntoIterator<Item = String>, all_stopped: bool) -> Gate {
-        Gate { inner: Mutex::new(Inner { stopped: stopped.into_iter().collect(), all_stopped, ..Inner::default() }) }
+        Gate { inner: Mutex::new(Inner { stopped: stopped.into_iter().collect(), all_stopped, ..Inner::default() }), ..Gate::default() }
+    }
+
+    /// Other limits than the normal ones, for tests and measurements.
+    pub fn limits(mut self, parallel: usize, patience: Duration) -> Gate {
+        (self.limit, self.patience) = (parallel.max(1), patience);
+        self
     }
 
     fn lock(&self) -> MutexGuard<'_, Inner> {
@@ -412,7 +454,11 @@ impl Gate {
 
     /// Blocks every following command on the panel until `resume`. Takes effect at once.
     pub fn stop(&self, account: &str) {
-        self.lock().stopped.insert(account.to_string());
+        let mut inner = self.lock();
+        inner.stopped.insert(account.to_string());
+        *inner.stops.entry(account.to_string()).or_default() += 1;
+        drop(inner);
+        self.freed.notify_all();
     }
 
     /// Does not lift "stop all".
@@ -422,7 +468,11 @@ impl Gate {
 
     /// Blocks every command except `list_panels` until `resume_all`.
     pub fn stop_all(&self) {
-        self.lock().all_stopped = true;
+        let mut inner = self.lock();
+        inner.all_stopped = true;
+        inner.stop_alls += 1;
+        drop(inner);
+        self.freed.notify_all();
     }
 
     pub fn resume_all(&self) {
@@ -454,27 +504,62 @@ impl Gate {
         self.lock().needs_user.remove(account);
     }
 
-    /// Reserve a panel for the app (to put it to sleep). `None` while a command runs on it.
+    /// Reserve a panel for the app (to put it to sleep). `None` while a command runs or waits on it.
     pub fn reserve(&self, account: &str) -> Option<Hold<'_>> {
         let mut inner = self.lock();
-        if inner.busy.contains_key(account) {
+        if inner.busy.contains_key(account) || inner.queue.contains_key(account) {
             return None;
         }
         inner.busy.insert(account.to_string(), String::new());
-        Some(Hold { gate: self, account: account.to_string() })
+        let mark = stop_mark(&inner, account);
+        Some(Hold { gate: self, account: account.to_string(), counted: false, mark })
     }
 
-    /// One command per panel, and one at a time per agent.
-    fn claim(&self, key: &str, agent: &str) -> Result<Hold<'_>, Reason> {
+    /// One command at a time per panel. With `queue`, wait for the turn (in order of arrival) instead of
+    /// refusing at once. `counted` commands also wait for one of the parallel places. A Stop that arrives
+    /// while waiting ends the wait, even if it is lifted again before the turn comes.
+    fn claim(&self, key: &str, agent: &str, queue: bool, counted: bool) -> Result<Hold<'_>, Reason> {
         let mut inner = self.lock();
         if inner.all_stopped || inner.stopped.contains(key) {
             return Err(Reason::Stopped);
         }
-        if inner.busy.contains_key(key) || inner.busy.values().any(|a| a == agent) {
-            return Err(Reason::Busy);
+        let before = stop_mark(&inner, key);
+        inner.tickets += 1;
+        let ticket = inner.tickets;
+        inner.queue.entry(key.to_string()).or_default().push_back(ticket);
+        let deadline = Instant::now() + if queue { self.patience } else { Duration::ZERO };
+        let outcome = loop {
+            if stop_mark(&inner, key) != before {
+                break Err(Reason::Stopped);
+            }
+            let first = inner.queue.get(key).and_then(VecDeque::front) == Some(&ticket);
+            if first && !inner.busy.contains_key(key) && (!counted || inner.running < self.limit) {
+                break Ok(());
+            }
+            if Instant::now() >= deadline {
+                break Err(Reason::Busy);
+            }
+            inner = self.freed.wait_timeout(inner, Duration::from_millis(50)).unwrap_or_else(|poisoned| poisoned.into_inner()).0;
+        };
+        if let Some(waiting) = inner.queue.get_mut(key) {
+            waiting.retain(|t| *t != ticket);
+            if waiting.is_empty() {
+                inner.queue.remove(key);
+            }
         }
-        inner.busy.insert(key.to_string(), agent.to_string());
-        Ok(Hold { gate: self, account: key.to_string() })
+        if outcome.is_ok() {
+            inner.busy.insert(key.to_string(), agent.to_string());
+            inner.running += usize::from(counted);
+        }
+        drop(inner);
+        self.freed.notify_all();
+        outcome.map(|_| Hold { gate: self, account: key.to_string(), counted, mark: before })
+    }
+
+    /// Stopped now, or since this command got its turn: a Stop ends it even if it is lifted again at once.
+    fn stopped_since(&self, hold: &Hold<'_>) -> bool {
+        let inner = self.lock();
+        inner.all_stopped || inner.stopped.contains(&hold.account) || stop_mark(&inner, &hold.account) != hold.mark
     }
 
     /// Run one agent command. Every call, allowed or refused, ends up in the log without its arguments.
@@ -526,12 +611,14 @@ impl Gate {
                 true => Some(account.ok_or(Reason::UnknownPanel)?.id.as_str()),
                 false => None,
             };
-            let _hold = self.claim(id.unwrap_or(APP), agent)?;
+            // What cannot be taken back is not left waiting to happen later: refused at once, as before.
+            let queue = !matches!(command, Manage::DeleteAccount | Manage::LogoutAccount | Manage::Close);
+            let hold = self.claim(id.unwrap_or(APP), agent, queue, false)?;
             trace.claimed = true;
             // Fail closed: nothing changes before the log accepted it.
             log_start("").map_err(|_| Reason::NoLog)?;
             host.changed();
-            if self.is_stopped(id.unwrap_or(APP)) {
+            if self.stopped_since(&hold) {
                 return Err(Reason::Stopped.into());
             }
             // A change that already happened is reported as it is, also when Stop came during it.
@@ -541,20 +628,32 @@ impl Gate {
         if self.is_stopped(&account.id) {
             return Err(Reason::Stopped.into());
         }
-        let action = parse(tool, args)?;
+        let mut action = parse(tool, args)?;
         if let Action::Download { folder, .. } = &action {
             allowed_download_folder(host, folder.as_deref())?;
         }
         if let Action::Navigate { url } = &action {
             trace.domain = policy::origin(url);
         }
+        let counted = matches!(action, Action::Snapshot | Action::Screenshot { .. } | Action::MediaInfo);
+        let hold = self.claim(&account.id, agent, true, counted)?;
+        trace.claimed = true;
+        // Looked at after the wait: the command before this one may have closed, slept or removed the panel,
+        // and a file or folder named long ago is resolved again.
+        if host.data().account(&account.id).is_err() {
+            return Err(Reason::UnknownPanel.into());
+        }
         match host.presence(&account.id) {
             Presence::Closed => return Err(Reason::NotOpen.into()),
             Presence::Asleep => return Err(Reason::Asleep.into()),
             Presence::Open => {}
         }
-        let _hold = self.claim(&account.id, agent)?;
-        trace.claimed = true;
+        if matches!(action, Action::Upload { .. } | Action::Download { .. }) {
+            action = parse(tool, args)?;
+            if let Action::Download { folder, .. } = &action {
+                allowed_download_folder(host, folder.as_deref())?;
+            }
+        }
         self.check_human(host, &account.id, trace)?;
 
         // Fail closed: nothing happens in a panel before the log accepted it.
@@ -562,7 +661,7 @@ impl Gate {
         host.changed();
 
         // Stop, and the account being removed, both end the command.
-        let cancelled = || self.is_stopped(&account.id) || host.data().account(&account.id).is_err();
+        let cancelled = || self.stopped_since(&hold) || host.data().account(&account.id).is_err();
         if cancelled() {
             return Err(Reason::Stopped.into());
         }

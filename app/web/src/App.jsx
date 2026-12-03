@@ -563,9 +563,10 @@ function MessageBar({ state }) {
   const toastIn = element => gsap.fromTo(element, { y: 30, opacity: 0, scale: 0.94 }, { y: 0, opacity: 1, scale: 1, duration: motionDur(0.5), ease: 'back.out(1.8)', clearProps: 'transform,opacity', overwrite: true });
   useLayoutEffect(() => { if (ui.status.text) toastIn(node.current); }, [ui.status.seq]);
   const alert = useRef(null);
-  const busy = state?.accounts.find(a => a.agent.busy);
+  const used = state?.accounts.filter(a => a.agent.busy) ?? [];
+  const busy = used[0];
   const stopped = state?.accounts.filter(a => a.agent.stopped).length;
-  const agent = !state?.agentAccess ? '' : state.agentsStopped ? 'Semua agent dihentikan' : busy ? `Agent ${busy.agent.busy} memakai ${busy.label}` : `Agent: akses penuh${stopped ? `, ${stopped} akun dihentikan` : ''}`;
+  const agent = !state?.agentAccess ? '' : state.agentsStopped ? 'Semua agent dihentikan' : busy ? `Agent ${busy.agent.busy} memakai ${used.length > 1 ? `${used.length} akun` : busy.label}` : `Agent: akses penuh${stopped ? `, ${stopped} akun dihentikan` : ''}`;
   const notice = ui.error || state?.notices.at(-1) || '';
   const tools = ui.selected.size > 0 || Boolean(state?.sync?.enabled);
   useLayoutEffect(() => { if (notice) shake(alert.current); }, [notice]);

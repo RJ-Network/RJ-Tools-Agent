@@ -241,7 +241,7 @@ pub async fn set_accounts_category(shared: State<'_, Shared>, ids: Vec<String>, 
 /// when `drop_sessions` is true; the shell asks for that separately and it is off by default.
 #[tauri::command]
 pub async fn delete_accounts(app: AppHandle, shared: State<'_, Shared>, ids: Vec<String>, drop_sessions: bool) -> R<Value> {
-    let _ops = lock(&shared.ops);
+    let _ops = panels::exclusive(&shared.ops);
     panels::delete_many(&app, &ids, drop_sessions)
 }
 
@@ -422,7 +422,7 @@ pub async fn delete_script(shared: State<'_, Shared>, id: String) -> R<()> {
 /// on the page like a bookmarklet). Never fans out to other panels. A failure says why in a few words.
 #[tauri::command]
 pub async fn run_script(app: AppHandle, shared: State<'_, Shared>, id: String, account: String) -> R<()> {
-    let _ops = lock(&shared.ops);
+    let _ops = panels::exclusive(&shared.ops);
     let _hold = shared.gate.reserve(&account).ok_or("Panel sedang dipakai agent; coba lagi.")?;
     let script = lock(&shared.store).state.scripts.iter().find(|s| s.id == id).cloned().ok_or_else(store::missing_script)?;
     {
@@ -459,7 +459,7 @@ fn write_cookies(view: &tauri::Webview, import: &cookie_import::Import) -> R<()>
 /// There is nothing to roll back to: cookies written before a failing one stay, and the error says so.
 #[tauri::command]
 pub async fn import_cookie_text(app: AppHandle, shared: State<'_, Shared>, id: String, origin: String, text: String) -> R<Value> {
-    let _ops = lock(&shared.ops);
+    let _ops = panels::exclusive(&shared.ops);
     let _hold = shared.gate.reserve(&id).ok_or("Panel sedang dipakai agent; coba lagi.")?;
     let account = lock(&shared.store).state.account(&id)?.clone();
     let start = policy::parse_start_url(&account.start_url)?;
@@ -535,13 +535,13 @@ pub async fn set_account_category(shared: State<'_, Shared>, id: String, categor
 
 #[tauri::command]
 pub async fn logout_account(app: AppHandle, shared: State<'_, Shared>, id: String) -> R<bool> {
-    let _ops = lock(&shared.ops);
+    let _ops = panels::exclusive(&shared.ops);
     panels::logout(&app, &id)
 }
 
 #[tauri::command]
 pub async fn delete_account(app: AppHandle, shared: State<'_, Shared>, id: String) -> R<bool> {
-    let _ops = lock(&shared.ops);
+    let _ops = panels::exclusive(&shared.ops);
     panels::delete(&app, &id)
 }
 
@@ -578,15 +578,27 @@ pub struct Rect {
 /// every other live panel is hidden (it stays alive). Sleeping panels are never shown by this.
 #[tauri::command]
 pub async fn place_panels(app: AppHandle, shared: State<'_, Shared>, places: HashMap<String, Rect>) -> R<()> {
-    let _ops = lock(&shared.ops);
+    let _ops = panels::exclusive(&shared.ops);
     let mut errors = vec![];
-    let hide: Vec<String> = lock(&shared.live).panels.iter().filter(|(id, p)| p.visible && !places.contains_key(*id)).map(|(id, _)| id.clone()).collect();
-    for id in hide {
+    let grid = lock(&shared.store).state.view.panels.clone();
+    let off: Vec<(String, bool)> = lock(&shared.live)
+        .panels
+        .iter()
+        .filter(|(id, p)| p.ready && (p.visible || p.parked) && !places.contains_key(*id))
+        .map(|(id, p)| (id.clone(), p.parked))
+        .collect();
+    for (id, parked) in off {
+        if grid.contains(&id) {
+            if !parked {
+                panels::park(&app, &id)?;
+            }
+            continue;
+        }
         if let Some(view) = panels::webview(&app, &id) {
             view.hide().map_err(engine)?;
         }
         if let Some(p) = lock(&shared.live).panels.get_mut(&id) {
-            p.visible = false;
+            (p.visible, p.parked) = (false, false);
         }
     }
     for (id, r) in places {
@@ -616,7 +628,7 @@ pub async fn place_panels(app: AppHandle, shared: State<'_, Shared>, places: Has
         }
         view.show().map_err(engine)?;
         if let Some(p) = lock(&shared.live).panels.get_mut(&id) {
-            p.visible = true;
+            (p.visible, p.parked) = (true, false);
         }
     }
     if errors.is_empty() {
@@ -629,7 +641,7 @@ pub async fn place_panels(app: AppHandle, shared: State<'_, Shared>, places: Has
 /// Manual sleep. On failure the panel stays awake and the user is told.
 #[tauri::command]
 pub async fn sleep_panel(app: AppHandle, shared: State<'_, Shared>, id: String) -> R<()> {
-    let _ops = lock(&shared.ops);
+    let _ops = panels::exclusive(&shared.ops);
     // Held until the panel is marked asleep, so no agent command can start in between.
     let _hold = shared.gate.reserve(&id).ok_or("Panel sedang dipakai agent. Tekan Stop dulu, tunggu sebentar, lalu tidurkan.")?;
     panels::sleep(&app, &id)
@@ -637,14 +649,14 @@ pub async fn sleep_panel(app: AppHandle, shared: State<'_, Shared>, id: String) 
 
 #[tauri::command]
 pub async fn wake_panel(app: AppHandle, shared: State<'_, Shared>, id: String) -> R<()> {
-    let _ops = lock(&shared.ops);
+    let _ops = panels::exclusive(&shared.ops);
     panels::wake(&app, &id)
 }
 
 /// Unload a panel to free memory. The shell warns first: session-only sign-ins are lost.
 #[tauri::command]
 pub async fn close_panel(app: AppHandle, shared: State<'_, Shared>, id: String) -> R<()> {
-    let _ops = lock(&shared.ops);
+    let _ops = panels::exclusive(&shared.ops);
     // Off the saved grid before the webview goes, so the shell's next read cannot ask to place it again.
     lock(&shared.store).change(|s| {
         s.remove_from_view(&id);
@@ -655,7 +667,7 @@ pub async fn close_panel(app: AppHandle, shared: State<'_, Shared>, id: String) 
 
 #[tauri::command]
 pub async fn panel_action(app: AppHandle, shared: State<'_, Shared>, id: String, action: String) -> R<()> {
-    let _ops = lock(&shared.ops);
+    let _ops = panels::exclusive(&shared.ops);
     panels::action(&app, &id, &action)?;
     sync::mirror_panel_action(&app, &id, &action);
     Ok(())
@@ -665,7 +677,7 @@ pub async fn panel_action(app: AppHandle, shared: State<'_, Shared>, id: String,
 /// A panel that cannot be captured is left out; the shell then shows a placeholder.
 #[tauri::command]
 pub async fn snapshot_panels(app: AppHandle, shared: State<'_, Shared>) -> R<HashMap<String, String>> {
-    let _ops = lock(&shared.ops);
+    let _ops = panels::exclusive(&shared.ops);
     let visible: Vec<String> = lock(&shared.live).panels.iter().filter(|(_, p)| p.visible && !p.asleep).map(|(id, _)| id.clone()).collect();
     Ok(visible
         .into_iter()

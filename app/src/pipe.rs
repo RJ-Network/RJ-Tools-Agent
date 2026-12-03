@@ -24,7 +24,9 @@ use windows::Win32::System::Pipes::{
 use windows::Win32::System::Threading::{GetCurrentProcess, GetCurrentThreadId, OpenProcessToken, OpenThread, THREAD_TERMINATE};
 
 const MAX_REQUEST: u64 = 256 * 1024;
-const MAX_CLIENTS: usize = 8;
+/// Commands wait for their turn inside the gate while their connection is open: two adapters with a bulk
+/// command each must fit.
+const MAX_CLIENTS: usize = 160;
 /// A client must deliver its request, and later take the reply, within these times. The command in
 /// between is not limited here. Without this a silent client keeps one of the few slots forever.
 const READ_LIMIT: Duration = Duration::from_secs(5);
