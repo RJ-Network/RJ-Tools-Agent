@@ -23,6 +23,7 @@
 !/core/src/store.rs
 
 !/adapters/mcp/Cargo.toml
+!/adapters/mcp/src/batch.rs
 !/adapters/mcp/src/main.rs
 
 !/app/Cargo.toml
