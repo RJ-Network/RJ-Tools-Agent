@@ -558,3 +558,12 @@ fn an_old_data_file_with_agents_and_grants_still_loads() {
     let state: State = serde_json::from_str(old).unwrap();
     assert_eq!((state.stopped.as_slice(), state.all_stopped), (["x".to_string()].as_slice(), false));
 }
+
+#[test]
+fn a_screenshot_size_is_checked() {
+    assert!(matches!(parse("screenshot", &json!({})), Ok(Action::Screenshot { max_edge: None })));
+    assert!(matches!(parse("screenshot", &json!({ "max_edge": 1024 })), Ok(Action::Screenshot { max_edge: Some(1024) })));
+    for bad in [json!(0), json!(199), json!(4097), json!(-1), json!("1024")] {
+        assert!(parse("screenshot", &json!({ "max_edge": bad })).is_err(), "{bad}");
+    }
+}

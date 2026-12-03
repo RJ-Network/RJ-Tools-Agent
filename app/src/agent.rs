@@ -178,6 +178,7 @@ const visible = n => { const r = n.getBoundingClientRect(); return r.width > 1 &
 const autocomplete = n => (n.getAttribute('autocomplete') || '').toLowerCase();
 const secret = n => n.tagName === 'INPUT' && (n.type === 'password' || /one-time-code|current-password|new-password|(^|\s)cc-/.test(autocomplete(n)));
 const widget = n => n.tagName === 'IFRAME' && /recaptcha|hcaptcha\.com|challenges\.cloudflare\.com|arkoselabs|funcaptcha/i.test(n.src);
+const pageText = () => !document.body ? '' : [document.body.innerText, ...all(document, []).filter(n => n.shadowRoot).flatMap(n => [...n.shadowRoot.children].filter(c => !/^(STYLE|SCRIPT|TEMPLATE)$/.test(c.tagName) && visible(c)).map(c => c.innerText || ''))].join('\n');
 const focused = () => { let n = document.activeElement; while (n && n.shadowRoot && n.shadowRoot.activeElement) n = n.shadowRoot.activeElement; return n; };
 "#;
 
@@ -194,20 +195,30 @@ const short = s => String(s || '').replace(/\s+/g, ' ').trim().slice(0, 120);
 const elements = list.map((n, i) => {
   const item = { element: 'e' + (i + 1), tag: n.tagName.toLowerCase() };
   if (n.type) item.type = n.type;
-  item.name = short(n.getAttribute('aria-label') || (n.labels && n.labels[0] && n.labels[0].innerText) || (/^(INPUT|SELECT|TEXTAREA)$/.test(n.tagName) ? n.placeholder || n.name || n.id : n.innerText || n.title || n.id));
+  item.name = short(n.getAttribute('aria-label') || (n.labels && n.labels[0] && n.labels[0].innerText) || (/^(INPUT|SELECT|TEXTAREA)$/.test(n.tagName) ? n.placeholder || n.name || n.id : n.innerText || n.title || (n.querySelector('img[alt]:not([alt=""])') || {}).alt || (n.querySelector('svg title') || {}).textContent || n.id || n.getAttribute('data-testid')));
   if (!secret(n) && (n.tagName === 'TEXTAREA' || n.tagName === 'SELECT' || (n.tagName === 'INPUT' && /^(text|search|email|url|tel|number|date)$/.test(n.type)))) item.value = short(n.value);
   if (n.type === 'checkbox' || n.type === 'radio') item.checked = n.checked;
-  if (n.disabled) item.disabled = true;
+  if (n.disabled || n.getAttribute('aria-disabled') === 'true') item.disabled = true;
+  if (n.tagName === 'A' && n.hasAttribute('download')) item.download = true;
   return item;
 });
-return { url: location.origin + location.pathname, title: short(document.title), text: (document.body ? document.body.innerText : '').slice(0, 20000), elements };
+// What only a picture would show otherwise: progress bars and live notices, and what cannot be read at all.
+const status = all(document, []).filter(n => n.matches('progress,meter,[role=progressbar],[role=status],[role=alert],[aria-busy=true]') && visible(n)).slice(0, 20).map(n => {
+  const item = { role: n.getAttribute('role') || (n.getAttribute('aria-busy') === 'true' ? 'busy' : n.tagName.toLowerCase()), name: short(n.getAttribute('aria-label') || n.innerText) };
+  if (n.tagName === 'PROGRESS' || n.tagName === 'METER') { if (n.hasAttribute('value')) item.value = n.value; item.max = n.max; }
+  else if (n.hasAttribute('aria-valuenow')) { item.value = short(n.getAttribute('aria-valuetext') || n.getAttribute('aria-valuenow')); item.max = short(n.getAttribute('aria-valuemax') || '100'); }
+  return item;
+});
+const unseen = {};
+for (const [key, tag] of [['canvas', 'CANVAS'], ['iframe', 'IFRAME']]) { const count = all(document, []).filter(n => n.tagName === tag && visible(n)).length; if (count) unseen[key] = count; }
+return { url: location.origin + location.pathname, title: short(document.title), text: pageText().slice(0, 20000), elements, ...(status.length && { status }), ...(Object.keys(unseen).length && { unseen }) };
 "#;
 
 const MEDIA: &str = r#"
 const source = n => { try { return new URL(n.currentSrc || n.src, location.href).origin; } catch { return ''; } };
 return { media: all(document, []).filter(n => /^(VIDEO|AUDIO|IMG)$/.test(n.tagName)).slice(0, 100).map(n => n.tagName === 'IMG'
   ? { kind: 'img', origin: source(n), alt: String(n.alt || '').slice(0, 120), width: n.naturalWidth, height: n.naturalHeight }
-  : { kind: n.tagName.toLowerCase(), origin: source(n), duration: Number.isFinite(n.duration) ? n.duration : null, paused: n.paused, width: n.videoWidth || 0, height: n.videoHeight || 0 }) };
+  : { kind: n.tagName.toLowerCase(), origin: source(n), duration: Number.isFinite(n.duration) ? n.duration : null, paused: n.paused, ready: n.readyState >= 3, ended: n.ended, time: Math.round(n.currentTime), width: n.videoWidth || 0, height: n.videoHeight || 0 }) };
 "#;
 
 const CLICK_TARGET: &str = r#"
@@ -309,20 +320,39 @@ fn pause(cancelled: &dyn Fn() -> bool) -> Result<(), Denial> {
 
 /// PNG of a panel. The engine cannot capture a hidden panel, so a hidden one is shown far outside the
 /// window just for the capture (spike S3): the user sees nothing change.
-fn screenshot(app: &AppHandle, account: &str, view: &Webview) -> Result<Value, Denial> {
+fn screenshot(app: &AppHandle, account: &str, view: &Webview, max_edge: Option<u32>) -> Result<Value, Denial> {
     let shared = app.state::<Shared>();
     let _ops = lock(&shared.ops); // the shell must not move this panel meanwhile
     let visible = lock(&shared.live).panels.get(account).is_some_and(|p| p.visible);
-    let png = if visible {
-        webview2::capture_png(view)
+    // The small JPEG when asked; the full PNG otherwise, and also if the small one cannot be made.
+    let capture = || -> Result<Value, String> {
+        if let Some(jpeg) = max_edge.and_then(|edge| small_jpeg(view, edge).ok()) {
+            return Ok(json!({ "jpeg_base64": jpeg }));
+        }
+        webview2::capture_png(view).map(|png| json!({ "png_base64": base64::engine::general_purpose::STANDARD.encode(png) }))
+    };
+    let picture = if visible {
+        capture()
     } else {
         let shown = view.set_position(LogicalPosition::new(-20000.0, 0.0)).and_then(|_| view.show()).map_err(|e| e.to_string());
-        let png = shown.and_then(|_| webview2::capture_png(view));
+        let picture = shown.and_then(|_| capture());
         view.hide().map_err(|e| Denial::failed(e.to_string()))?;
-        png
-    }
-    .map_err(|e| Denial::failed(format!("Gambar panel gagal: {e}")))?;
-    Ok(json!({ "png_base64": base64::engine::general_purpose::STANDARD.encode(png) }))
+        picture
+    };
+    picture.map_err(|e| Denial::failed(format!("Gambar panel gagal: {e}")))
+}
+
+/// The visible part of the page as base64 JPEG, scaled by the engine so its long side is at most `edge` pixels.
+fn small_jpeg(view: &Webview, edge: u32) -> Result<String, String> {
+    let metrics = webview2::devtools(view, "Page.getLayoutMetrics", json!({}))?;
+    let css = &metrics["cssVisualViewport"];
+    let number = |v: &Value| v.as_f64().filter(|n| n.is_finite()).ok_or_else(|| "ukuran halaman tidak diketahui".to_string());
+    let (width, height) = (number(&css["clientWidth"])?, number(&css["clientHeight"])?);
+    let ratio = number(&metrics["visualViewport"]["clientWidth"])? / width; // device pixels per CSS pixel
+    let scale = (f64::from(edge) / (width.max(height) * ratio)).min(1.0);
+    let clip = json!({ "x": number(&css["pageX"])?, "y": number(&css["pageY"])?, "width": width, "height": height, "scale": scale });
+    let out = webview2::devtools(view, "Page.captureScreenshot", json!({ "format": "jpeg", "quality": 80, "clip": clip }))?;
+    out["data"].as_str().map(str::to_string).ok_or_else(|| "gambar kosong".to_string())
 }
 
 /// Click, then wait for the one download it causes. It lands in the granted folder (see `AgentGuard`).
@@ -375,11 +405,11 @@ fn perform(app: &AppHandle, account: &str, view: &Webview, action: &Action, canc
             }
             value
         }
-        Action::Screenshot => screenshot(app, account, view)?,
+        Action::Screenshot { max_edge } => screenshot(app, account, view, *max_edge)?,
         Action::MediaInfo => World::open(view)?.eval(&script(MEDIA))?,
         Action::WaitFor { text, ms } => {
             let needle = serde_json::to_string(text).map_err(|e| Denial::failed(e.to_string()))?;
-            let expression = format!("!!document.body && document.body.innerText.includes({needle})");
+            let expression = script(&format!("return pageText().includes({needle});"));
             let start = Instant::now();
             loop {
                 // A new world each time: the page may have navigated.

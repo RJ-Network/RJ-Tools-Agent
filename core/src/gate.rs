@@ -106,7 +106,8 @@ impl Denial {
 #[derive(Clone, PartialEq)]
 pub enum Action {
     Snapshot,
-    Screenshot,
+    /// `Some`: a JPEG at most that many pixels on its long side; `None`: the full PNG.
+    Screenshot { max_edge: Option<u32> },
     WaitFor { text: String, ms: u64 },
     MediaInfo,
     Click { element: String },
@@ -120,7 +121,7 @@ pub enum Action {
 
 impl Action {
     pub fn reads(&self) -> bool {
-        matches!(self, Action::Snapshot | Action::Screenshot | Action::WaitFor { .. } | Action::MediaInfo)
+        matches!(self, Action::Snapshot | Action::Screenshot { .. } | Action::WaitFor { .. } | Action::MediaInfo)
     }
 }
 
@@ -244,7 +245,12 @@ fn plain(path: PathBuf) -> PathBuf {
 fn parse(tool: &str, args: &Value) -> Result<Action, Denial> {
     Ok(match tool {
         "snapshot" => Action::Snapshot,
-        "screenshot" => Action::Screenshot,
+        "screenshot" => Action::Screenshot {
+            max_edge: match &args["max_edge"] {
+                Value::Null => None,
+                v => Some(v.as_u64().filter(|px| (200..=4096).contains(px)).ok_or(Reason::BadArgs)? as u32),
+            },
+        },
         "media_info" => Action::MediaInfo,
         "wait_for" => {
             let ms = match &args["timeout_ms"] {
