@@ -986,24 +986,25 @@ const actions = {
   popup: async a => { await invoke('panel_action', { id: a.id, action: 'popup' }); await refresh(); },
   'dismiss-popup': async a => { await invoke('panel_action', { id: a.id, action: 'dismiss-popup' }); await refresh(); },
   reveal: (_, id) => invoke('reveal_download', { id: Number(id) }),
-  'download-dir': () => ask({
-    title: 'Folder unduhan', ok: 'Simpan',
-    text: 'Unduhan dan hasil ekspor berikutnya disimpan di sini. Unduhan yang sedang berjalan tidak pindah. Folder Startup Windows ditolak.',
-    fields: [{ name: 'path', label: 'Path folder lengkap', value: ui.state?.downloadDir ?? '', placeholder: 'D:\\Unduhan\\RJ Tools' }],
+  settings: () => ask({
+    title: 'Pengaturan', ok: 'Simpan',
+    text: `Folder unduhan berlaku langsung; unduhan yang sedang berjalan tidak pindah. Folder data berlaku setelah RJ Tools ditutup dan dibuka lagi: isinya (akun, sesi login, log) disalin ke folder baru yang harus kosong, dan folder lama tidak dihapus. Data sekarang di ${ui.state?.dataDir ?? ''}. Folder Startup Windows ditolak.`,
+    fields: [
+      { name: 'download', label: 'Folder unduhan', value: ui.state?.downloadDir ?? '', placeholder: 'D:\\Unduhan\\RJ Tools' },
+      { name: 'data', label: 'Pindahkan folder data ke (kosong: tidak pindah)', value: ui.state?.pendingDataDir ?? '', placeholder: 'D:\\RJTools\\Data' },
+    ],
     submit: async v => {
-      const dir = await invoke('set_download_dir', { path: v.path });
+      const done = [];
+      if (v.download.trim() !== (ui.state?.downloadDir ?? '')) {
+        await invoke('set_download_dir', { path: v.download });
+        done.push('Folder unduhan diubah.');
+      }
+      if (v.data.trim() !== (ui.state?.pendingDataDir ?? '')) {
+        const dir = await invoke('set_data_dir', { path: v.data });
+        done.push(dir ? 'Data pindah saat RJ Tools dibuka lagi.' : 'Pemindahan data dibatalkan.');
+      }
       await refresh();
-      say(`Folder unduhan: ${dir}`);
-    },
-  }),
-  'data-dir': () => ask({
-    title: 'Folder data', ok: 'Simpan',
-    text: `Sekarang: ${ui.state?.dataDir ?? ''}. Folder baru harus kosong atau belum ada. Data (akun, sesi login, log) disalin saat RJ Tools dibuka lagi; folder lama tidak dihapus. Kosongkan isian untuk membatalkan pemindahan yang menunggu.`,
-    fields: [{ name: 'path', label: 'Path folder baru', value: ui.state?.pendingDataDir ?? '', placeholder: 'D:\\RJTools\\Data' }],
-    submit: async v => {
-      const dir = await invoke('set_data_dir', { path: v.path });
-      await refresh();
-      say(dir ? `Data pindah ke ${dir} saat RJ Tools ditutup dan dibuka lagi.` : 'Pemindahan data dibatalkan.');
+      say(done.join(' ') || 'Tidak ada yang berubah.');
     },
   }),
   'save-slot': async (_, __, data) => {

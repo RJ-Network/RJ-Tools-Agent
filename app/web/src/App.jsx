@@ -299,10 +299,7 @@ function Downloads({ state }) {
   const root = useReveal(visible);
   return (
     <section id="tab-downloads" className="sidetab" aria-label="Unduhan" hidden={!visible} ref={root}>
-      <p className="muted" id="download-dir">{state && `Disimpan di ${state.downloadDir}. File tidak dibuka otomatis.`}</p>
-      <p className="muted" id="data-dir">{state && `Data di ${state.dataDir}.${state.pendingDataDir ? ` Pindah ke ${state.pendingDataDir} saat dibuka lagi.` : ''}`}</p>
-      <div className="actions"><button type="button" className="btn btn--sm" data-do="download-dir">Ubah folder unduhan</button><button type="button" className="btn btn--sm" data-do="data-dir">Ubah folder data</button></div>
-      <ul id="downloads">
+      <p className="muted" id="download-dir">{state && `Disimpan di ${state.downloadDir}. File tidak dibuka otomatis.`}</p>      <ul id="downloads">
         {(state?.downloads ?? []).map(d => {
           const [text, tone] = DOWNLOAD_STATUS[d.status] ?? [d.status, 'plain'];
           return (
@@ -724,6 +721,7 @@ function Dock() {
       {item('panel', railLabel, { id: 'rail', 'data-do': 'rail', 'aria-expanded': !ui.mini })}
       <span className="dock__sep" aria-hidden="true" />
       {item(darkNow ? 'sun' : 'moon', darkNow ? 'Mode terang' : 'Mode gelap', { id: 'theme', onClick: e => toggleTheme(e.currentTarget) })}
+      {item('gear', 'Pengaturan', { id: 'settings', 'data-do': 'settings' })}
     </nav>
   );
 }
