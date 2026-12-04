@@ -20,12 +20,22 @@ export function shownIds(view) {
   return view.panels;
 }
 
+/** `height`: every row's height as a multiple of the usual one (a panel's corner drag sets it). */
+export const MIN_HEIGHT = 0.4, MAX_HEIGHT = 3;
 export function shape(view) {
-  if (view.maximized) return { columns: 1, rows: 1, perScreen: 1, widths: [1] };
+  if (view.maximized) return { columns: 1, rows: 1, perScreen: 1, widths: [1], height: 1 };
   const columns = columnsOf(view.preset), perScreen = rowsPerScreen(view.preset);
   const rows = Math.max(perScreen, Math.ceil(shownIds(view).length / columns));
   const widths = Array.from({ length: columns }, (_, i) => view.widths[i] ?? 1);
-  return { columns, rows, perScreen, widths };
+  const height = Number.isFinite(view.height) ? Math.min(MAX_HEIGHT, Math.max(MIN_HEIGHT, view.height)) : 1;
+  return { columns, rows, perScreen, widths, height };
+}
+
+export const setHeight = (view, height) => ({ ...view, height: Math.min(MAX_HEIGHT, Math.max(MIN_HEIGHT, height)) });
+
+/** Widen column `column` by `widen` units. Its right border moves; the last column has none, so its left one does. */
+export function resizeColumn(view, column, widen) {
+  return column === shape(view).columns - 1 ? resize(view, column - 1, -widen) : resize(view, column, widen);
 }
 
 export function withPreset(view, preset) {

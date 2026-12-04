@@ -6,7 +6,7 @@ import { gsap } from 'gsap';
 import { Icon } from './demo/Icons';
 import { clipIndicator, flash, initMagnetic, motionDur, popIn, pressPop, revealList, shake } from './demo/motion';
 import { Manager } from './Manager';
-import { G, TOAST_OUT, ghostOut, cancelDialog, charCount, closeDialog, closeMenu, columnsOf, connect, connectDialog, connectMenu, dialogClosed, init, status, stillFor, submitDialog, toggleTheme, ui, update } from './controller';
+import { G, TOAST_OUT, ghostOut, cancelDialog, charCount, closeDialog, closeMenu, columnsOf, rowsOf, connect, connectDialog, connectMenu, dialogClosed, init, status, stillFor, submitDialog, toggleTheme, ui, update } from './controller';
 
 /** What full access means. The user chose it; the app must not make it sound smaller. */
 const WARNING = 'Peringatan, akses penuh tanpa izin per akun: program apa pun di akun Windows Anda bisa tersambung tanpa didaftarkan, lalu membaca dan mengendalikan semua akun di semua situs. Termasuk mengirim, memposting, membayar, dan menghapus; mengisi password, kode, dan kartu; menambah, logout, dan menghapus akun; mengunggah file apa pun yang bisa Anda baca di PC ini, termasuk kunci dan data sesi; dan menyimpan unduhan, termasuk file program, ke folder mana pun kecuali folder Startup Windows. File program di tempat lain masih bisa dijalankan oleh Anda, Windows, atau aplikasi lain (misalnya lewat profil PowerShell atau folder XLSTART), jadi agent yang tertipu masih bisa mengambil alih PC ini. Halaman penipu bisa memancing agent melakukan semua itu, dan situs bisa membatasi akun Anda. Isi panel (teks dan gambar) dikirim ke aplikasi agent dan bisa diteruskan ke penyedia model AI-nya. Yang masih ada: tombol Stop, log, dan CAPTCHA tetap harus Anda selesaikan. RJ Tools tidak pernah membuka atau menjalankan file unduhan.';
@@ -496,6 +496,7 @@ function Card({ a, state }) {
           : <span>{note === 'Memuat panel…' && <i className="live" aria-hidden="true" />}{note}</span>}
         {still && <img src={still} alt="" />}
       </div>
+      {!view.maximized && <span className={`corner${ui.grid.shape.columns > 1 && ui.grid.ids.indexOf(a.id) % ui.grid.shape.columns === ui.grid.shape.columns - 1 ? ' corner--left' : ''}`} aria-hidden="true" title="Tarik untuk mengubah ukuran" />}
     </section>
   );
 }
@@ -551,12 +552,11 @@ function Grid({ state }) {
   const empty = Boolean(model) && !cards.length;
   useLayoutEffect(() => { if (empty) revealList([...document.querySelectorAll('#grid > .empty')], { y: 12 }); }, [empty]);
   return (
-    <div id="grid" aria-label="Grid panel" style={model && { gridTemplateColumns: columnsOf(model.shape.widths), gridTemplateRows: `repeat(${model.shape.rows}, calc((100% - var(--gap) * ${model.shape.perScreen - 1}) / ${model.shape.perScreen}))` }}>
+    <div id="grid" aria-label="Grid panel" style={model && { gridTemplateColumns: columnsOf(model.shape.widths), gridTemplateRows: rowsOf(model.shape) }}>
       {cards.map(a => <Card a={a} state={state} key={a.id} />)}
       {model && !cards.length && (state.accounts.length
         ? <p className="empty">Grid kosong. Klik nama akun di kiri, lalu Tampilkan.</p>
         : <div className="empty"><span className="empty__icon"><Icon name="users" /></span><b>Belum ada akun.</b><button type="button" className="btn btn--primary magnetic" data-do="add">Tambah akun</button></div>)}
-      {ui.gutters.map((left, border) => <div className="gutter" tabIndex={0} role="separator" aria-orientation="vertical" aria-label={`Lebar kolom ${border + 1}. Gunakan panah kiri dan kanan.`} data-border={border} style={{ left, height: ui.gutterHeight || undefined }} key={border} />)}
     </div>
   );
 }

@@ -18,8 +18,6 @@ export { G };
 export const ui = {
   state: null,
   grid: null,        // what the grid currently shows; replaced only by renderGrid()
-  gutters: [],       // left offset of every column border
-  gutterHeight: 0,   // scroll height of the grid: a border spans every row, not only the first screen
   frozen: false,     // true while native panels are hidden behind still pictures
   moving: false,     // true while panels are in motion: no "Memuat panel…" note may show then
   stills: {},        // live panel session key -> data URL
@@ -93,7 +91,7 @@ function entranceDelays(ids) {
 
 let drawn = ''; // the view the grid currently shows
 let shownBefore = [];
-/** What decides which cards are where; column widths are left out (a gutter drag writes them itself). */
+/** What decides which cards are where; column widths are left out (a resize writes them itself). */
 const layoutKey = view => JSON.stringify([view.preset, view.maximized, G.shownIds(view)]);
 let drawnLayout = '';
 const cardNodes = () => [...document.querySelectorAll('#grid .card')];
@@ -140,7 +138,7 @@ function renderGrid(animate = false) {
   const active = document.activeElement?.closest?.('#grid .card');
   const focus = active && { id: active.dataset.account, act: document.activeElement.dataset.do };
   const enter = entranceDelays(ids); // kept up to date even when the theme's motion replaces it
-  update({ grid: { view, ids, enter: move ? {} : enter, shape: G.shape(view) }, gutters: [] });
+  update({ grid: { view, ids, enter: move ? {} : enter, shape: G.shape(view) } });
   // A panel added below the visible rows would go unseen: scroll to it (not on the first draw).
   const added = ids.filter(id => !shownBefore.includes(id));
   if (shownBefore.length && added.length) $('grid').querySelector(`.card[data-account="${added.at(-1)}"]`)?.scrollIntoView({ block: 'nearest' });
@@ -150,7 +148,6 @@ function renderGrid(animate = false) {
     const card = document.querySelector(`#grid .card[data-account="${focus.id}"]`);
     (card?.querySelector(focus.act ? `[data-do="${focus.act}"]` : '.title') ?? card?.querySelector('.title'))?.focus();
   }
-  placeGutters();
   if (!move) return Promise.resolve();
   const nodes = cardNodes();
   const kept = nodes.filter(n => was.has(n.dataset.account)), fresh = nodes.filter(n => !was.has(n.dataset.account));
@@ -158,15 +155,7 @@ function renderGrid(animate = false) {
   if (before && kept.length) tweens.push(Flip.from(before, { ...FLIP, targets: kept }));
   if (fresh.length) tweens.push(dealCards(fresh));
   if (!tweens.length) return Promise.resolve();
-  return settle(tweens, 1500).then(() => { gsap.set(cardNodes(), { clearProps: 'transform,opacity,width,height' }); placeGutters(); });
-}
-function placeGutters() {
-  const columns = ui.grid?.ids.length ? ui.grid.shape.columns : 0;
-  const cards = [...document.querySelectorAll('#grid .card')].slice(0, columns);
-  const gutters = [];
-  for (let border = 0; border < columns - 1 && border < cards.length; border++) gutters.push(cards[border].offsetLeft + cards[border].offsetWidth);
-  const last = [...document.querySelectorAll('#grid .card')].at(-1); // not scrollHeight: the borders themselves would keep the old height alive
-  update({ gutters, gutterHeight: last ? last.offsetTop + last.offsetHeight : 0 });
+  return settle(tweens, 1500).then(() => { gsap.set(cardNodes(), { clearProps: 'transform,opacity,width,height' }); });
 }
 
 /** Page notices and agent activity alone must not redraw the grid or re-place the panels. */
@@ -1099,7 +1088,7 @@ function panelShortcut(event) {
 }
 
 async function onKeyDown(event) {
-  if (drag && event.key === 'Escape') { event.preventDefault(); return endDrag(event, true); }
+  if (drag && event.key === 'Escape') { event.preventDefault(); return endDrag(true); }
   const shortcut = panelShortcut(event);
   if (shortcut) {
     event.preventDefault();
@@ -1121,16 +1110,9 @@ async function onKeyDown(event) {
   }
   const step = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
   if (!step || $('dialog').open) return;
-  const gutter = event.target.closest?.('.gutter');
   const section = event.target.closest?.('#grid .card');
   try {
-    if (gutter) {
-      event.preventDefault();
-      const border = Number(gutter.dataset.border);
-      await setView(G.resize(ui.state.view, border, step * 0.1), { glide: true });
-      await motion;
-      document.querySelector(`.gutter[data-border="${border}"]`)?.focus();
-    } else if (section && event.altKey) {
+    if (section && event.altKey) {
       event.preventDefault();
       await setView(G.move(ui.state.view, section.dataset.account, step), { glide: true });
     } else if (section && event.ctrlKey) {
@@ -1150,13 +1132,16 @@ let drag = null;
 let marquee = null;
 let suppressNextClick = false;
 export const columnsOf = widths => widths.map(w => `minmax(0, ${w}fr)`).join(' ');
-function follow(d, x) {
-  ui.state = { ...ui.state, view: G.resize(d.view, d.border, (x - d.x) * d.unitsPerPixel) };
-  // Written straight to the DOM: a render per pointer move is not needed, the drop renders.
-  $('grid').style.gridTemplateColumns = columnsOf(G.shape(ui.state.view).widths);
-  const node = document.querySelectorAll('#grid .card')[d.border];
-  const gutter = document.querySelector(`.gutter[data-border="${d.border}"]`);
-  if (node && gutter) gutter.style.left = `${node.offsetLeft + node.offsetWidth}px`;
+export const rowsOf = ({ rows, perScreen, height }) => `repeat(${rows}, calc((100% - var(--gap) * ${perScreen - 1}) / ${perScreen} * ${height}))`;
+/** A corner drag: width and height of the rows follow the pointer. Written straight to the DOM (a render per pointer
+ *  move is not needed); the drop renders and saves. */
+function follow(d, { clientX, clientY }) {
+  const { column, dir, unitsPerPixel, rowPixels } = d.corner;
+  const height = G.shape(d.view).height * Math.max(0.1, (rowPixels + clientY - d.y) / rowPixels);
+  const view = G.setHeight(G.resizeColumn(d.view, column, (clientX - d.x) * dir * unitsPerPixel), height);
+  ui.state = { ...ui.state, view };
+  $('grid').style.gridTemplateColumns = columnsOf(G.shape(view).widths);
+  $('grid').style.gridTemplateRows = rowsOf(G.shape(view));
 }
 
 function rectsIntersect(a, b) {
@@ -1222,7 +1207,6 @@ async function endMarquee() {
 }
 
 function onPointerDown(event) {
-  const gutter = event.target.closest('.gutter');
   const header = event.target.closest('#grid .card header');
   // buttons and the popup and sync rows keep their own clicks
   const handle = header && !event.target.closest('button, .popup, .sync-row') ? header : null;
@@ -1240,20 +1224,26 @@ function onPointerDown(event) {
     event.preventDefault();
     return;
   }
-  if (!gutter && !handle) return;
-  const start = { x: event.clientX, y: event.clientY, pointer: event.pointerId, frozen: null };
-  if (gutter) {
-    const columns = cardNodes().slice(0, G.shape(ui.state.view).columns);
-    const border = Number(gutter.dataset.border);
-    const pixels = columns[border].offsetWidth + (columns[border + 1]?.offsetWidth ?? columns[border].offsetWidth);
-    const { widths } = G.shape(ui.state.view);
-    drag = { ...start, border, view: ui.state.view, unitsPerPixel: (widths[border] + widths[border + 1]) / pixels };
+  const corner = event.target.closest('.corner');
+  if (corner) {
+    // Bottom-right corner of a card: drag to size it. The last column has no right border, so its corner sits at the
+    // bottom left and widens it to the left.
+    const nodes = cardNodes(), card = corner.closest('.card');
+    const { columns, widths } = G.shape(ui.state.view);
+    const column = nodes.indexOf(card) % columns;
+    const dir = columns > 1 && column === columns - 1 ? -1 : 1;
+    const pair = dir < 0 ? column - 1 : column;
+    const pixels = columns > 1 ? nodes[pair].offsetWidth + (nodes[pair + 1]?.offsetWidth ?? nodes[pair].offsetWidth) : 1;
+    const unitsPerPixel = columns > 1 ? (widths[pair] + widths[pair + 1]) / pixels : 0;
+    drag = { x: event.clientX, y: event.clientY, pointer: event.pointerId, frozen: null, view: ui.state.view, corner: { column, dir, unitsPerPixel, rowPixels: card.offsetHeight } };
     capture(event.pointerId);
-  } else {
-    // Captured only once it really moves: until then a click or double click stays on the header.
-    drag = { ...start, from: handle.closest('.card').dataset.account, view: ui.state.view };
-    handle.querySelector('.title')?.focus({ preventScroll: true });
+    event.preventDefault();
+    return;
   }
+  if (!handle) return;
+  // Captured only once it really moves: until then a click or double click stays on the header.
+  drag = { x: event.clientX, y: event.clientY, pointer: event.pointerId, frozen: null, from: handle.closest('.card').dataset.account, view: ui.state.view };
+  handle.querySelector('.title')?.focus({ preventScroll: true });
   event.preventDefault();
 }
 function capture(pointer) {
@@ -1278,13 +1268,18 @@ function onPointerMove(event) {
   if (!drag) return;
   const point = { clientX: event.clientX, clientY: event.clientY };
   drag.last = point;
-  if (!drag.frozen && Math.hypot(point.clientX - drag.x, point.clientY - drag.y) > 6) {
-    if (drag.border === undefined) { capture(drag.pointer); ui.moving = true; }
-    const current = drag;
-    drag.frozen = freeze().then(() => { if (drag === current && current.border === undefined) lift(current, current.last); }).catch(problem);
+  if (drag.corner) {
+    if (!drag.frozen && Math.hypot(point.clientX - drag.x, point.clientY - drag.y) > 6) drag.frozen = freeze().catch(problem);
+    if (drag.frozen) follow(drag, point);
+    return;
   }
-  if (drag.border !== undefined) follow(drag, point.clientX);
-  else if (drag.slots) carry(drag, point);
+  if (!drag.frozen && Math.hypot(point.clientX - drag.x, point.clientY - drag.y) > 6) {
+    capture(drag.pointer);
+    ui.moving = true;
+    const current = drag;
+    drag.frozen = freeze().then(() => { if (drag === current) lift(current, current.last); }).catch(problem);
+  }
+  if (drag.slots) carry(drag, point);
 }
 /** Pick the card up. The slots are measured once: they do not move when the cards swap places. */
 function lift(d, point) {
@@ -1316,21 +1311,23 @@ function preview(d, over) {
   renderGrid();
   if (before) Flip.from(before, { ...FLIP, targets: rest });
 }
-async function endDrag(event, cancelled) {
+async function endDrag(cancelled) {
   const done = drag;
   drag = null;
   if (!done) return;
   try { $('grid').releasePointerCapture(done.pointer); } catch { /* not captured */ }
   try {
     await done.frozen;
-    if (done.border !== undefined) {
+    if (done.corner) {
+      if (!done.frozen) return; // a plain click on the corner
       if (!cancelled) {
-        follow(done, event.clientX);
+        follow(done, done.last);
         if (!asking) ui.frozen = false;
         return await setView(ui.state.view);
       }
       ui.state = { ...ui.state, view: done.view };
       $('grid').style.gridTemplateColumns = columnsOf(G.shape(done.view).widths);
+      $('grid').style.gridTemplateRows = rowsOf(G.shape(done.view));
       return await unfreeze();
     }
     if (!done.frozen) return; // a plain click on the header
@@ -1389,7 +1386,7 @@ export function init() {
     [$('search'), 'input', e => update({ search: e.target.value })],
     [window, 'pointermove', onMarqueeMove], [window, 'pointerup', endMarquee], [window, 'pointercancel', endMarquee],
     [grid, 'pointerdown', onPointerDown], [grid, 'pointermove', onPointerMove],
-    [window, 'pointerup', e => endDrag(e, false)], [window, 'pointercancel', e => endDrag(e, true)],
+    [window, 'pointerup', () => endDrag(false)], [window, 'pointercancel', () => endDrag(true)],
     [grid, 'dblclick', onDoubleClick], [grid, 'auxclick', onAuxClick], [grid, 'scroll', onGridScroll],
   ];
   for (const [target, type, fn] of listeners) target.addEventListener(type, fn);

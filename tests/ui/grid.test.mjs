@@ -5,14 +5,24 @@ import * as G from '../../app/ui/grid.js';
 const view = (over = {}) => ({ preset: '2', panels: ['a', 'b', 'c', 'd', 'e'], widths: [1, 1], maximized: null, ...over });
 
 test('shape: every panel is in the grid, rows keep a fixed share of the screen', () => {
-  assert.deepEqual(G.shape(view()), { columns: 2, rows: 3, perScreen: 1, widths: [1, 1] });
+  assert.deepEqual(G.shape(view()), { columns: 2, rows: 3, perScreen: 1, widths: [1, 1], height: 1 });
   assert.deepEqual(G.shownIds(view({ preset: '2x2' })), ['a', 'b', 'c', 'd', 'e']);
-  assert.deepEqual(G.shape(view({ preset: '2x2' })), { columns: 2, rows: 3, perScreen: 2, widths: [1, 1] });
+  assert.deepEqual(G.shape(view({ preset: '2x2' })), { columns: 2, rows: 3, perScreen: 2, widths: [1, 1], height: 1 });
   assert.equal(G.shape(view({ preset: '2x2', panels: ['a'] })).rows, 2);
   assert.deepEqual(G.shownIds(view({ maximized: 'e' })), ['e']);
-  assert.deepEqual(G.shape(view({ maximized: 'e' })), { columns: 1, rows: 1, perScreen: 1, widths: [1] });
+  assert.deepEqual(G.shape(view({ maximized: 'e' })), { columns: 1, rows: 1, perScreen: 1, widths: [1], height: 1 });
   assert.equal(G.shape(view({ panels: [] })).rows, 1);
   assert.deepEqual(G.withPreset(view({ maximized: 'a', widths: [3, 1] }), '3'), view({ preset: '3', widths: [1, 1, 1] }));
+});
+
+test('corner drag: height is clamped, a column widens by its right border, the last one by its left', () => {
+  assert.equal(G.shape(view({ height: 2 })).height, 2);
+  assert.equal(G.shape(view({ height: 99 })).height, 3);
+  assert.equal(G.shape(view({ height: NaN })).height, 1);
+  assert.equal(G.setHeight(view(), 0.01).height, 0.4);
+  assert.deepEqual(G.resizeColumn(view(), 0, 0.5).widths, [1.5, 0.5]);
+  assert.deepEqual(G.resizeColumn(view(), 1, 0.5).widths, [0.5, 1.5]);
+  assert.deepEqual(G.resizeColumn(view({ preset: '1', widths: [1] }), 0, 0.5).widths, [1]);
 });
 
 test('row height does not depend on the number of rows; more panels only add rows', () => {

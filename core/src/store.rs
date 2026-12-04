@@ -76,11 +76,18 @@ pub struct View {
     pub panels: Vec<String>,
     pub widths: Vec<f64>,
     pub maximized: Option<String>,
+    /// Height of every row, as a multiple of the usual one (see `clean_view`). Old files have none: 1.
+    #[serde(default = "usual_height")]
+    pub height: f64,
+}
+
+fn usual_height() -> f64 {
+    1.0
 }
 
 impl Default for View {
     fn default() -> Self {
-        View { preset: "2".into(), panels: vec![], widths: vec![1.0, 1.0], maximized: None }
+        View { preset: "2".into(), panels: vec![], widths: vec![1.0, 1.0], maximized: None, height: 1.0 }
     }
 }
 
@@ -511,7 +518,8 @@ impl State {
             .map(|i| view.widths.get(i).copied().filter(|w| w.is_finite()).map_or(1.0, |w| w.clamp(0.25, 4.0)))
             .collect();
         let maximized = view.maximized.clone().filter(|m| panels.contains(m));
-        View { preset, panels, widths, maximized }
+        let height = if view.height.is_finite() { view.height.clamp(0.4, 3.0) } else { 1.0 };
+        View { preset, panels, widths, maximized, height }
     }
 
     /// A fixed layout, or `custom:N` with N columns (1 to MAX_COLUMNS). Anything else becomes "2".
@@ -687,7 +695,7 @@ mod tests {
         let mut s = State::default();
         let a = s.add_account(&site(), "A", "a.com", "").unwrap();
         let b = s.add_account(&site(), "B", "b.com", "").unwrap();
-        s.set_view(&View { preset: "2".into(), panels: vec![a.clone(), b.clone()], widths: vec![1.0, 1.0], maximized: Some(a.clone()) });
+        s.set_view(&View { preset: "2".into(), panels: vec![a.clone(), b.clone()], widths: vec![1.0, 1.0], maximized: Some(a.clone()), height: 1.0 });
         s.remove_from_view(&a);
         assert_eq!((s.view.panels.clone(), s.view.maximized.clone()), (vec![b.clone()], None));
         s.remove_from_view("tidak-ada");
@@ -795,7 +803,7 @@ mod tests {
         s.reset_profile(&a).unwrap();
         assert_ne!(s.account(&a).unwrap().profile, old);
         assert_eq!(s.trash, [old]);
-        s.set_view(&View { preset: "3".into(), panels: vec![a.clone()], widths: vec![], maximized: Some(a.clone()) });
+        s.set_view(&View { preset: "3".into(), panels: vec![a.clone()], widths: vec![], maximized: Some(a.clone()), height: 1.0 });
         s.save_slot(0).unwrap();
         s.delete_account(&a).unwrap();
         assert!(s.view.panels.is_empty() && s.view.maximized.is_none());
@@ -811,10 +819,11 @@ mod tests {
         let mut panels = ids.clone();
         panels.insert(1, ids[0].clone());
         panels.push("tidak-ada".into());
-        s.set_view(&View { preset: "9x9".into(), panels, widths: vec![f64::NAN, 100.0, 5.0], maximized: Some("tidak-ada".into()) });
+        s.set_view(&View { preset: "9x9".into(), panels, widths: vec![f64::NAN, 100.0, 5.0], maximized: Some("tidak-ada".into()), height: 9.0 });
         assert_eq!(s.view.preset, "2");
         assert_eq!(s.view.panels, ids[..MAX_IN_GRID]);
         assert_eq!(s.view.widths, [1.0, 4.0]);
+        assert_eq!(s.view.height, 3.0, "a height out of range is clamped");
         assert_eq!(s.view.maximized, None);
         assert_eq!(s.accounts.len(), MAX_IN_GRID + 3, "the grid limit does not limit saved accounts");
         assert!(s.load_slot(2).is_err());
@@ -1039,11 +1048,12 @@ b", "a.example.org", ""),
         let ids: Vec<String> = (0..9).map(|i| s.add_account(&site(), &format!("A{i}"), "a.com", "").unwrap()).collect();
         for (given, want, columns) in [("custom:5", "custom:5", 5), ("custom:1", "custom:1", 1), ("custom:9", "custom:9", 9), ("3", "3", 3), ("2x2", "2x2", 2),
             ("custom:0", "2", 2), ("custom:10", "2", 2), ("custom:05", "2", 2), ("custom:-1", "2", 2), ("custom:", "2", 2), ("custom:x", "2", 2), ("custom:99999999999999999999", "2", 2), ("custom 4", "2", 2)] {
-            s.set_view(&View { preset: given.into(), panels: ids.clone(), widths: vec![2.0; 20], maximized: None });
+            s.set_view(&View { preset: given.into(), panels: ids.clone(), widths: vec![2.0; 20], maximized: None, height: 1.0 });
             assert_eq!((s.view.preset.as_str(), s.view.widths.len()), (want, columns), "{given}");
         }
-        s.set_view(&View { preset: "custom:6".into(), panels: ids.clone(), widths: vec![1.0, 9.0], maximized: None });
+        s.set_view(&View { preset: "custom:6".into(), panels: ids.clone(), widths: vec![1.0, 9.0], maximized: None, height: f64::NAN });
         assert_eq!(s.view.widths, [1.0, 4.0, 1.0, 1.0, 1.0, 1.0]);
+        assert_eq!(s.view.height, 1.0, "a height that is not a number becomes the usual one");
         s.save_slot(0).unwrap();
         s.set_view(&View::default());
         s.load_slot(0).unwrap();
