@@ -171,6 +171,7 @@ main { grid-area: main; display: flex; flex-direction: column; gap: 8px; min-wid
 .pop .menu__item { display: flex; }
 .card .sync-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .card .sync-pill { height: 20px; font-size: 11px; padding: 0 8px; }
+.card .sync-why { flex: 1 1 0; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--muted); font-size: 11px; }
 .card .sync-resync { height: 22px; padding: 0 9px; font-size: 11px; border-radius: 999px; }
 .card .popup { display: flex; gap: 4px; min-width: 0; white-space: nowrap; }
 .card .popup button:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }

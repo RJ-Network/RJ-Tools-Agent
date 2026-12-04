@@ -64,7 +64,15 @@
     if (!t) return { skip: 'tanpa elemen' };
     if (!same && !t.name) return { skip: 'tanpa nama' };
     const found = [...document.getElementsByTagName(t.tag)].filter(n => { const d = H.describe(n); return keys.every(k => d[k] === t[k]); });
-    const shown = found.filter(n => n.checkVisibility({ opacityProperty: true, visibilityProperty: true }));
+    const visible = n => n.checkVisibility({ opacityProperty: true, visibilityProperty: true });
+    let shown = found.filter(visible);
+    // A chat box is labelled by the state of its page ("Ask anything" on a new chat, "Reply to ..." in an open one), and
+    // accounts sit on different chats. For typing only, a box of the same kind with another label is used: the one that
+    // has the focus here (the press before it was repeated), or the only one. Enter still needs the leader's exact text.
+    if (!shown.length && (action.kind === 'fill' || action.kind === 'enter')) {
+      const kind = [...document.getElementsByTagName(t.tag)].filter(n => { const d = H.describe(n); return ['tag', 'type', 'role', 'edit', 'form'].every(k => d[k] === t[k]) && H.textual(n) && visible(n); });
+      shown = kind.includes(document.activeElement) ? [document.activeElement] : kind.length === 1 ? kind : [];
+    }
     if (shown.length !== 1) return { skip: shown.length ? 'lebih dari satu elemen cocok' : 'elemen tidak ditemukan' };
     const n = shown[0];
     if (H.secret(n)) return { skip: 'kolom rahasia atau berkas' };
@@ -106,6 +114,9 @@
   const FALLBACK = ['lebih dari satu elemen cocok', 'elemen tidak ditemukan', 'elemen tertutup', 'tanpa nama', 'tanpa elemen', 'elemen tidak terlihat'];
   if (action.kind === 'click' && out.skip && FALLBACK.includes(out.skip) && typeof action.fx === 'number') {
     const p = point(action.fx, action.fy, t, out.skip === 'elemen tertutup', false);
+    // The leader's button is not here yet and its spot holds another one (a Stop button while a reply is written):
+    // nothing is pressed, and the app looks again a moment later.
+    if (p.skip === 'elemen berbeda jenis' && out.skip === 'elemen tidak ditemukan') return out;
     return p.skip ? p : { ...p, by: 'position' };
   }
   return out;

@@ -152,7 +152,8 @@ function syncInfo(state, id) {
   const raw = sync.statuses?.[id];
   const val = typeof raw === 'string' ? raw.toLowerCase() : typeof raw?.status === 'string' ? raw.status.toLowerCase() : '';
   if (val === 'lagging' || val === 'behind' || val === 'tertinggal' || val === 'desynced' || val === 'out_of_sync' || val === 'stale') {
-    return { kind: 'lagging', label: 'Tertinggal', tone: 'warn' };
+    const why = sync.reasons?.[id];
+    return { kind: 'lagging', label: 'Tertinggal', tone: 'warn', why: typeof why === 'string' && why ? why : '' };
   }
   return { kind: 'synced', label: 'Sinkron', tone: 'good' };
 }
@@ -481,6 +482,7 @@ function Card({ a, state }) {
         {sync && (
           <div className="sync-row">
             <span className={`pill pill--${sync.tone} sync-pill`}>{sync.label}</span>
+            {sync.why && <small className="sync-why" title={`Alasan: ${sync.why}`}>{`Alasan: ${sync.why}`}</small>}
             {sync.kind === 'lagging' && <button type="button" className="btn btn--sm sync-resync" data-do="resync-account" data-id={a.id}>Ikutkan</button>}
           </div>
         )}
