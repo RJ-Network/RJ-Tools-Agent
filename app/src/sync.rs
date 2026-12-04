@@ -23,6 +23,11 @@ const APPLY_JS: &str = include_str!("sync_apply.js");
 const FILL_PAUSE: Duration = Duration::from_millis(30);
 /// A scroll goes on for a while after the app's own wheel, and the capture reports it in 40 ms batches: that echo arrives within this.
 const DRIVEN_ECHO: Duration = Duration::from_millis(1200);
+/// A file box that opens this soon after the app acted in a panel belongs to the mirrored press, not to the user.
+/// Short on purpose: a user who clicks upload in a panel the app just drove must still get the box.
+const APP_ACTED: Duration = Duration::from_secs(1);
+/// A box that opens this soon after the files were chosen is filled with them at once.
+const CHOOSER_WINDOW: Duration = Duration::from_secs(5);
 
 #[derive(Default)]
 struct Hook {
@@ -53,6 +58,14 @@ struct State {
     /// One line of actions per follower: all of them get an action at the same moment, each in its own order,
     /// and a slow one holds up only itself.
     lanes: HashMap<String, Sender<Queued>>,
+    /// When the app last acted in a follower.
+    applied: HashMap<String, Instant>,
+    /// Followers whose file box was opened by a mirrored press and waits for the one choice: the input node it is for.
+    choosers: HashMap<String, i64>,
+    /// The files of the last choice, for a box that opens a moment after it.
+    chosen: Option<(Vec<String>, Instant)>,
+    /// The one file box is open now.
+    choosing: bool,
 }
 
 pub struct Sync {
@@ -118,6 +131,8 @@ pub fn off(app: &AppHandle) {
         s.accounts.clear();
         s.leader = None;
         s.mirrored.clear();
+        s.choosers.clear();
+        s.chosen = None;
         s.lanes.clear(); // their threads end after what they are doing
         s.round += 1;
         was
@@ -215,9 +230,14 @@ fn hook(app: &AppHandle, account: &str) -> Result<(), ()> {
         let (handle, id) = (app.clone(), account.to_string());
         // Runs on the UI thread in protocol order: the echo of an input call arrives before its reply.
         webview2::on_devtools_event(&view, "Runtime.bindingCalled", move |event| captured(&handle, &id, &event)).map_err(|_| ())?;
+        let (handle, id) = (app.clone(), account.to_string());
+        webview2::on_devtools_event(&view, "Page.fileChooserOpened", move |event| chooser_opened(&handle, &id, &event)).map_err(|_| ())?;
         with(app, |s| s.hooks.entry(account.to_string()).or_default().subscribed = true);
     }
     call(&view, "Page.enable", json!({}))?;
+    // The engine's own file box stays shut in a synced panel: one box is shown for all of them (see `chooser_opened`).
+    // If the engine cannot do this, every panel simply opens its own box as before.
+    let _ = call(&view, "Page.setInterceptFileChooserDialog", json!({ "enabled": true }));
     call(&view, "Runtime.enable", json!({}))?;
     call(&view, "Runtime.addBinding", json!({ "name": BINDING, "executionContextName": WORLD }))?;
     let source = format!("{SHARED_JS}\n{CAPTURE_JS}");
@@ -238,12 +258,75 @@ fn unhook(app: &AppHandle, account: &str) {
         hook.script.take()
     });
     let Some(view) = panels::webview(app, account) else { return };
+    let _ = call(&view, "Page.setInterceptFileChooserDialog", json!({ "enabled": false }));
     if let Some(identifier) = script {
         let _ = call(&view, "Page.removeScriptToEvaluateOnNewDocument", json!({ "identifier": identifier }));
         let _ = call(&view, "Runtime.removeBinding", json!({ "name": BINDING }));
         // Disabled so that the next enable reports the existing worlds again.
         let _ = call(&view, "Runtime.disable", json!({}));
     }
+}
+
+/// A page opened its file box (the engine's own stays shut). Runs on the UI thread: it only decides and hands off.
+/// - A box the user opened: one Windows box is shown, and its files go into that input and into every follower's.
+/// - A box in a follower, opened by a mirrored press: it waits for that one choice, or is filled at once when the
+///   choice was made a moment ago.
+fn chooser_opened(app: &AppHandle, account: &str, event: &Value) {
+    let Some(node) = event["backendNodeId"].as_i64() else { return };
+    let multiple = event["mode"] == "selectMultiple";
+    // `Some(files)`: fill now. `None` after "follower": wait. `Err`: the user's own box.
+    let role = with(app, |s| {
+        let ours = s.enabled && s.accounts.iter().any(|a| a == account);
+        let by_app = s.applying.contains_key(account) || s.applied.get(account).is_some_and(|at| at.elapsed() < APP_ACTED);
+        if ours && (by_app || s.choosing) {
+            let ready = s.chosen.as_ref().filter(|(_, at)| at.elapsed() < CHOOSER_WINDOW).map(|(files, _)| files.clone());
+            if ready.is_none() {
+                s.choosers.insert(account.to_string(), node);
+            }
+            return Ok(ready);
+        }
+        if ours {
+            s.choosing = true;
+            s.chosen = None;
+            s.choosers.clear();
+        }
+        Err(())
+    });
+    let (app, account) = (app.clone(), account.to_string());
+    match role {
+        Ok(Some(files)) => {
+            std::thread::spawn(move || attach(&app, &account, node, &files));
+        }
+        Ok(None) => {}
+        Err(()) => {
+            std::thread::spawn(move || choose(&app, &account, node, multiple));
+        }
+    }
+}
+
+/// The user's file box: shown once, then its files go into the input that asked and into the waiting followers'.
+fn choose(app: &AppHandle, account: &str, node: i64, multiple: bool) {
+    let owner = app.get_window("main").and_then(|window| window.hwnd().ok()).unwrap_or_default();
+    let files: Option<Vec<String>> = webview2::open_files(owner, multiple).map(|paths| paths.iter().map(|p| p.to_string_lossy().into_owned()).collect());
+    let waiting: Vec<(String, i64)> = with(app, |s| {
+        s.choosing = false;
+        s.chosen = files.clone().map(|files| (files, Instant::now()));
+        std::mem::take(&mut s.choosers).into_iter().collect()
+    });
+    let Some(files) = files else { return }; // cancelled: nothing is filled anywhere
+    attach(app, account, node, &files);
+    for (id, node) in waiting {
+        if !agent_busy(app, &id) {
+            attach(app, &id, node, &files);
+        }
+    }
+}
+
+/// Put the chosen files into one file input, as if they had been picked in its own box.
+fn attach(app: &AppHandle, account: &str, node: i64, files: &[String]) {
+    let Some(view) = panels::webview(app, account) else { return };
+    let _ = call(&view, "DOM.enable", json!({}));
+    let _ = call(&view, "DOM.setFileInputFiles", json!({ "files": files, "backendNodeId": node }));
 }
 
 fn captured(app: &AppHandle, account: &str, event: &Value) {
@@ -534,6 +617,7 @@ fn deliver(app: &AppHandle, round: u64, leader: &str, account: &str, action: &Va
     let _ = apply(app, account, &view, action);
     with(app, |s| {
         s.applying.remove(account);
+        s.applied.insert(account.to_string(), Instant::now());
         if action["kind"] == "wheel" {
             s.driven.insert(account.to_string(), Instant::now());
         }

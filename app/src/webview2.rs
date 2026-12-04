@@ -423,6 +423,34 @@ pub fn on_devtools_event(w: &Webview, event: &'static str, f: impl Fn(serde_json
     })
 }
 
+/// The one Windows "open file" box for a shared upload. `None`: the user cancelled, or it could not open.
+pub fn open_files(owner: HWND, multiple: bool) -> Option<Vec<PathBuf>> {
+    use windows::Win32::UI::Controls::Dialogs::{GetOpenFileNameW, OFN_ALLOWMULTISELECT, OFN_EXPLORER, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST, OPENFILENAMEW};
+    let mut buffer = vec![0u16; 32 * 1024];
+    let mut flags = OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+    if multiple {
+        flags |= OFN_ALLOWMULTISELECT;
+    }
+    let mut ask = OPENFILENAMEW {
+        lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
+        hwndOwner: owner,
+        lpstrFile: PWSTR(buffer.as_mut_ptr()),
+        nMaxFile: buffer.len() as u32,
+        Flags: flags,
+        ..Default::default()
+    };
+    if !unsafe { GetOpenFileNameW(&mut ask) }.as_bool() {
+        return None;
+    }
+    // One file: "dir\file". Several: "dir", "a", "b" (each ended by a zero, the list by two).
+    let parts: Vec<String> = buffer.split(|c| *c == 0).take_while(|part| !part.is_empty()).map(String::from_utf16_lossy).collect();
+    match parts.as_slice() {
+        [] => None,
+        [one] => Some(vec![PathBuf::from(one)]),
+        [dir, files @ ..] => Some(files.iter().map(|file| Path::new(dir).join(file)).collect()),
+    }
+}
+
 /// Sleep a hidden panel. `Ok(false)` means the engine refused.
 pub fn try_suspend(w: &Webview) -> R<bool> {
     let (tx, rx) = channel::<R<bool>>();
