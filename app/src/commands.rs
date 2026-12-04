@@ -3,6 +3,7 @@
 
 use crate::panels::{self, lock, Shared};
 use crate::cookie_import;
+use crate::settings;
 use crate::sync;
 use crate::webview2;
 use base64::Engine;
@@ -53,7 +54,8 @@ pub async fn get_state(app: AppHandle, shared: State<'_, Shared>) -> R<Value> {
         // Names and sizes only: the shell re-reads the state often, and a script can be half a million characters.
         "scripts": data.scripts.iter().map(|s| json!({ "id": s.id, "name": s.name, "length": s.code.chars().count() })).collect::<Vec<_>>(),
         "sites": data.modules.iter().map(|m| json!({ "id": m.id, "name": m.name, "startUrl": m.start_url, "domains": m.domains })).collect::<Vec<_>>(),
-        "downloadDir": shared.download_dir.to_string_lossy(), "pendingDeletion": data.trash.len(),
+        "downloadDir": shared.download_dir().to_string_lossy(), "pendingDeletion": data.trash.len(),
+        "dataDir": shared.data_dir.to_string_lossy(), "pendingDataDir": settings::load(&shared.boot_dir).move_data_to.map(|p| p.to_string_lossy().into_owned()),
     }))
 }
 
@@ -153,6 +155,44 @@ fn save_credentials_of(shared: &Shared, id: &str, username: &str, password: Opti
 #[tauri::command]
 pub async fn save_credentials(shared: State<'_, Shared>, id: String, username: String, password: Option<String>) -> R<()> {
     save_credentials_of(&shared, &id, &username, password.as_deref())
+}
+
+/// A folder the user typed for data or downloads. Windows' Startup folders are closed to both: what lies there runs
+/// at the next login.
+fn chosen_folder(path: &str) -> R<std::path::PathBuf> {
+    let folder = settings::folder(path)?;
+    let startup = panels::startup_folders().ok_or("Lokasi folder Startup tidak bisa diketahui.")?;
+    if policy::may_lie_in(&folder, &startup) {
+        return Err("Folder Startup Windows tidak boleh dipakai. Pilih folder lain.".into());
+    }
+    Ok(folder)
+}
+
+/// Downloads and exports go to `path` from now on. A download already running keeps its folder.
+#[tauri::command]
+pub async fn set_download_dir(shared: State<'_, Shared>, path: String) -> R<String> {
+    let folder = chosen_folder(&path)?;
+    std::fs::create_dir_all(&folder).map_err(|e| format!("Folder tidak bisa dibuat: {e}"))?;
+    // The folder must take a file now, not fail at the first download.
+    let probe = folder.join(".rjtools-tulis-uji");
+    std::fs::write(&probe, b"").and_then(|()| std::fs::remove_file(&probe)).map_err(|e| format!("Folder tidak bisa ditulisi: {e}"))?;
+    settings::update(&shared.boot_dir, |s| s.download_dir = Some(folder.clone()))?;
+    *shared.download_dir.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = folder.clone();
+    Ok(folder.to_string_lossy().into_owned())
+}
+
+/// The data folder moves at the next start: the files are copied then, before anything opens them. The old folder
+/// stays. An empty `path` cancels a move that waits.
+#[tauri::command]
+pub async fn set_data_dir(shared: State<'_, Shared>, path: String) -> R<Option<String>> {
+    if path.trim().is_empty() {
+        settings::update(&shared.boot_dir, |s| s.move_data_to = None)?;
+        return Ok(None);
+    }
+    let folder = chosen_folder(&path)?;
+    settings::check_new_data_dir(&shared.data_dir, &folder)?;
+    settings::update(&shared.boot_dir, |s| s.move_data_to = Some(folder.clone()))?;
+    Ok(Some(folder.to_string_lossy().into_owned()))
 }
 
 /// Only for the user's own click on "Tampilkan" or "Salin" in the shell (ACL: the shell webview only).
@@ -269,12 +309,13 @@ pub async fn export_accounts(shared: State<'_, Shared>, ids: Option<Vec<String>>
     let (file, skipped) = accounts_io::build(&state, ids.as_deref(), with_passwords.then_some(&reader as accounts_io::PasswordReader));
     let count = file["accounts"].as_array().map_or(0, Vec::len);
     let body = if with_passwords { secret::seal(&passphrase, file.to_string().as_bytes())? } else { file };
-    std::fs::create_dir_all(&shared.download_dir).map_err(io_error)?;
+    let download_dir = shared.download_dir();
+    std::fs::create_dir_all(&download_dir).map_err(io_error)?;
     // Never over an older export: a second one in the same second gets a number.
     let (stamp, tag) = (agent::now(), if with_passwords { "-terenkripsi" } else { "" });
     let (path, mut out) = (0..50)
         .find_map(|n| {
-            let path = shared.download_dir.join(if n == 0 { format!("akun-{stamp}{tag}.json") } else { format!("akun-{stamp}{tag}-{n}.json") });
+            let path = download_dir.join(if n == 0 { format!("akun-{stamp}{tag}.json") } else { format!("akun-{stamp}{tag}-{n}.json") });
             std::fs::OpenOptions::new().write(true).create_new(true).open(&path).ok().map(|file| (path, file))
         })
         .ok_or("Berkas ekspor tidak bisa dibuat di folder unduhan.")?;

@@ -306,6 +306,8 @@ function Downloads({ state }) {
   return (
     <section id="tab-downloads" className="sidetab" aria-label="Unduhan" hidden={!visible} ref={root}>
       <p className="muted" id="download-dir">{state && `Disimpan di ${state.downloadDir}. File tidak dibuka otomatis.`}</p>
+      <p className="muted" id="data-dir">{state && `Data di ${state.dataDir}.${state.pendingDataDir ? ` Pindah ke ${state.pendingDataDir} saat dibuka lagi.` : ''}`}</p>
+      <div className="actions"><button type="button" className="btn btn--sm" data-do="download-dir">Ubah folder unduhan</button><button type="button" className="btn btn--sm" data-do="data-dir">Ubah folder data</button></div>
       <ul id="downloads">
         {(state?.downloads ?? []).map(d => {
           const [text, tone] = DOWNLOAD_STATUS[d.status] ?? [d.status, 'plain'];

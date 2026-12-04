@@ -39,6 +39,7 @@
 !/app/src/panels.rs
 !/app/src/pipe.rs
 !/app/src/secret.rs
+!/app/src/settings.rs
 !/app/src/accounts_io.rs
 !/app/src/sync.rs
 !/app/src/sync_apply.js

@@ -72,12 +72,22 @@ pub struct Shared {
     pub ops: RwLock<()>,
     pub sites: Vec<Site>,
     pub engine_dir: PathBuf,
-    pub download_dir: PathBuf,
+    /// Changed at run time by the user (`set_download_dir`); read through `download_dir()`.
+    pub download_dir: RwLock<PathBuf>,
+    /// The folder in use now, and the fixed folder that holds `settings.json`.
+    pub data_dir: PathBuf,
+    pub boot_dir: PathBuf,
     pub gate: Gate,
     /// The agent pipe is being served.
     pub agent_access: AtomicBool,
     /// `None` when the log file cannot be opened: agent commands are then refused.
     pub agent_log: Mutex<Option<Log>>,
+}
+
+impl Shared {
+    pub fn download_dir(&self) -> PathBuf {
+        self.download_dir.read().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
+    }
 }
 
 /// A panic elsewhere must not lock the user out of their accounts.
@@ -203,7 +213,8 @@ fn download_start(app: &AppHandle, account: &str, name: &str, url: &str, suggest
         notice(app, format!("{name}: unduhan saat agent bekerja diblokir (agent mengunduh lewat tool download)."));
         return None;
     };
-    let folder = agent_folder.as_ref().unwrap_or(&shared.download_dir);
+    let download_dir = shared.download_dir();
+    let folder = agent_folder.as_ref().unwrap_or(&download_dir);
     // The gate refused this already. Asked again as the file is about to be written: the path may have
     // turned into a link since.
     if agent_folder.is_some() && startup_folders().is_none_or(|startup| policy::may_lie_in(folder, &startup)) {

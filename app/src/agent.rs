@@ -50,7 +50,7 @@ impl Host for AppHost<'_> {
         &self.shared.sites
     }
     fn download_dir(&self) -> String {
-        self.shared.download_dir.to_string_lossy().into_owned()
+        self.shared.download_dir().to_string_lossy().into_owned()
     }
     fn startup_folders(&self) -> Option<Vec<PathBuf>> {
         panels::startup_folders()
@@ -85,7 +85,7 @@ impl Host for AppHost<'_> {
         }
         // While an agent acts, the page cannot save a file anywhere but the folder of a `download` call.
         let folder = match action {
-            Action::Download { folder, .. } => Some(folder.clone().unwrap_or_else(|| self.shared.download_dir.clone())),
+            Action::Download { folder, .. } => Some(folder.clone().unwrap_or_else(|| self.shared.download_dir())),
             _ => None,
         };
         if let Some(panel) = lock(&self.shared.live).panels.get_mut(account) {

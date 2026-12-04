@@ -10,6 +10,7 @@ mod panels;
 mod pipe;
 mod accounts_io;
 mod secret;
+mod settings;
 mod sync;
 mod webview2;
 
@@ -38,13 +39,41 @@ fn fail(message: &str) -> ! {
     std::process::exit(1)
 }
 
-/// `%LOCALAPPDATA%\RJTools`. Only the test build may point elsewhere.
-fn data_dir() -> PathBuf {
+/// `%LOCALAPPDATA%\RJTools`, where `settings.json` lives. Only the test build may point elsewhere.
+fn boot_dir() -> PathBuf {
     if cfg!(feature = "e2e") {
         return std::env::var_os("RJTOOLS_DATA_DIR").map(PathBuf::from).unwrap_or_else(|| fail("e2e: set RJTOOLS_DATA_DIR"));
     }
     let local = std::env::var_os("LOCALAPPDATA").unwrap_or_else(|| fail("LOCALAPPDATA tidak ada."));
     PathBuf::from(local).join("RJTools")
+}
+
+/// The data folder in use, and a notice about a move that was asked for. A move chosen in the shell runs here, before
+/// any file is opened; the old folder stays. A failed copy is dropped, not retried at every start.
+fn data_dir(boot: &std::path::Path) -> (PathBuf, Option<String>) {
+    if cfg!(feature = "e2e") {
+        return (boot.to_path_buf(), None);
+    }
+    let settings = settings::load(boot);
+    let current = settings.data_dir.clone().unwrap_or_else(|| boot.to_path_buf());
+    if let Some(to) = settings.move_data_to.clone() {
+        let copied = settings::migrate(&current, &to);
+        let _ = settings::update(boot, |s| {
+            s.move_data_to = None;
+            if copied.is_ok() {
+                s.data_dir = Some(to.clone());
+            }
+        });
+        return match copied {
+            Ok(()) => (to.clone(), Some(format!("Data dipindah ke {}. Folder lama ({}) tidak dihapus.", to.display(), current.display()))),
+            Err(why) => (current, Some(why)),
+        };
+    }
+    // A folder that is gone (a drive that is not plugged in) must not start the app on empty data.
+    if settings.data_dir.is_some() && !current.is_dir() {
+        fail(&format!("Folder data {} tidak ditemukan. Sambungkan drive-nya, atau hapus data_dir dari settings.json di {}.", current.display(), boot.display()));
+    }
+    (current, None)
 }
 
 /// Two instances would overwrite each other's data file.
@@ -75,7 +104,9 @@ fn main() {
     for name in ["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "WEBVIEW2_USER_DATA_FOLDER", "WEBVIEW2_BROWSER_EXECUTABLE_FOLDER", "WEBVIEW2_PIPE_FOR_SCRIPT_DEBUGGER"] {
         std::env::remove_var(name);
     }
-    let data = data_dir();
+    let boot = boot_dir();
+    let (data, moved) = data_dir(&boot);
+    let settings = settings::load(&boot);
     require_single_instance(&data);
     let sites = rj_core::sites::load(registry::SITES).unwrap_or_else(|e| fail(&e));
     let (mut store, warning) = Store::open(&data.join("state.json")).unwrap_or_else(|e| fail(&e));
@@ -97,17 +128,18 @@ fn main() {
             commands::add_category, commands::rename_category, commands::delete_category, commands::set_account_category, commands::save_categories,
             commands::set_view, commands::save_slot, commands::load_slot, commands::place_panels, commands::sleep_panel,
             commands::wake_panel, commands::close_panel, commands::panel_action, commands::snapshot_panels, commands::reveal_download,
-            commands::dismiss_notice, commands::stop_agents,
+            commands::dismiss_notice, commands::stop_agents, commands::set_download_dir, commands::set_data_dir,
             commands::resume_agents, commands::get_agent_log
         ])
         .setup(move |app| {
             let test_override = if cfg!(feature = "e2e") { std::env::var_os("RJTOOLS_DOWNLOAD_DIR") } else { None };
-            let download_dir = match test_override {
-                Some(dir) => PathBuf::from(dir),
-                None => app.path().download_dir()?.join("RJ Tools"),
+            let download_dir = match (test_override, settings.download_dir.clone()) {
+                (Some(dir), _) => PathBuf::from(dir),
+                (None, Some(dir)) => dir,
+                (None, None) => app.path().download_dir()?.join("RJ Tools"),
             };
             let engine_dir = data.join("webview");
-            let mut notices: Vec<String> = warning.into_iter().collect();
+            let mut notices: Vec<String> = warning.into_iter().chain(moved).collect();
             let agent_log = match Log::open(&data.join("agent-log.jsonl"), agent::now()) {
                 Ok(log) => Some(log),
                 Err(err) => {
@@ -125,7 +157,9 @@ fn main() {
                 ops: RwLock::new(()),
                 sites,
                 engine_dir: engine_dir.clone(),
-                download_dir,
+                download_dir: RwLock::new(download_dir),
+                data_dir: data.clone(),
+                boot_dir: boot,
             });
             sync::start(app.handle());
             let handle = app.handle().clone();

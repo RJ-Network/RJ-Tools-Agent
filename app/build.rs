@@ -5,6 +5,7 @@ const COMMANDS: &[&str] = &[
     "stop_agents", "resume_agents", "get_agent_log", "add_category", "rename_category", "delete_category", "set_account_category", "save_categories",
     "import_cookie_text", "save_site", "delete_site",
     "set_sync_control", "resync_account", "save_script", "get_script", "delete_script", "run_script",
+    "set_download_dir", "set_data_dir",
     "save_credentials", "reveal_password", "create_accounts", "rename_accounts", "move_accounts_platform", "set_accounts_category", "delete_accounts", "export_accounts", "preview_import", "apply_import",
 ];
 
