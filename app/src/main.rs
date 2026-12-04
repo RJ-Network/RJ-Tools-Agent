@@ -123,7 +123,7 @@ fn main() {
             commands::get_state, commands::add_account, commands::import_cookie_text, commands::save_site, commands::delete_site, commands::save_script, commands::get_script, commands::delete_script, commands::run_script,
             commands::save_credentials, commands::reveal_password, commands::create_accounts, commands::rename_accounts, commands::move_accounts_platform,
             commands::set_accounts_category, commands::delete_accounts, commands::export_accounts, commands::preview_import, commands::apply_import,
-            commands::set_sync_control, commands::resync_account,
+            commands::set_sync_control,
             commands::rename_account, commands::logout_account, commands::delete_account,
             commands::add_category, commands::rename_category, commands::delete_category, commands::set_account_category, commands::save_categories,
             commands::set_view, commands::save_slot, commands::load_slot, commands::place_panels, commands::sleep_panel,

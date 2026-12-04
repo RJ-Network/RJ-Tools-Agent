@@ -149,12 +149,6 @@ function syncInfo(state, id) {
   const list = Array.isArray(sync.accounts) ? sync.accounts : [];
   if (!list.includes(id)) return null;
   if (sync.leader === id) return { kind: 'leader', label: 'Pemimpin', tone: 'accent' };
-  const raw = sync.statuses?.[id];
-  const val = typeof raw === 'string' ? raw.toLowerCase() : typeof raw?.status === 'string' ? raw.status.toLowerCase() : '';
-  if (val === 'lagging' || val === 'behind' || val === 'tertinggal' || val === 'desynced' || val === 'out_of_sync' || val === 'stale') {
-    const why = sync.reasons?.[id];
-    return { kind: 'lagging', label: 'Tertinggal', tone: 'warn', why: typeof why === 'string' && why ? why : '' };
-  }
   return { kind: 'synced', label: 'Sinkron', tone: 'good' };
 }
 
@@ -484,8 +478,6 @@ function Card({ a, state }) {
         {sync && (
           <div className="sync-row">
             <span className={`pill pill--${sync.tone} sync-pill`}>{sync.label}</span>
-            {sync.why && <small className="sync-why" title={`Alasan: ${sync.why}`}>{`Alasan: ${sync.why}`}</small>}
-            {sync.kind === 'lagging' && <button type="button" className="btn btn--sm sync-resync" data-do="resync-account" data-id={a.id}>Ikutkan</button>}
           </div>
         )}
         {a.popup && <div className="popup"><RowButton a={a} act="popup">{`Buka popup di sini (${a.popup})`}</RowButton><RowButton a={a} act="dismiss-popup">Abaikan</RowButton></div>}

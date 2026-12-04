@@ -871,12 +871,6 @@ const actions = {
     say('Kendali bersama dimatikan.');
     await refresh();
   },
-  'resync-account': async a => {
-    if (!a) return;
-    await invoke('resync_account', { id: a.id });
-    say(`Menyelaraskan "${a.label}"…`);
-    await refresh();
-  },
   'agent-stop': async a => { await invoke('stop_agents', { account: a.id }); say(`Agent dihentikan di "${a.label}".`); await refresh(); },
   'agent-resume': async a => { await invoke('resume_agents', { account: a.id }); say(`Agent dilanjutkan di "${a.label}".`); await refresh(); },
   'stop-all': async () => { await invoke('stop_agents', { account: null }); say('Semua agent dihentikan.'); await refresh(); },

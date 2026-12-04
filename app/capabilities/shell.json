@@ -27,7 +27,6 @@
     "allow-preview-import",
     "allow-apply-import",
     "allow-set-sync-control",
-    "allow-resync-account",
     "allow-rename-account",
     "allow-logout-account",
     "allow-delete-account",

@@ -40,8 +40,6 @@ struct State {
     paused: bool,
     accounts: Vec<String>,
     leader: Option<String>,
-    /// Selected accounts that fell behind, with a fixed reason that holds no page content.
-    lagging: HashMap<String, &'static str>,
     hooks: HashMap<String, Hook>,
     /// What the app is doing in a follower right now: its own echo is expected, anything else is not.
     applying: HashMap<String, Value>,
@@ -74,10 +72,7 @@ fn with<T>(app: &AppHandle, f: impl FnOnce(&mut State) -> T) -> T {
 }
 
 pub fn view(app: &AppHandle) -> Value {
-    with(app, |s| {
-        let statuses: HashMap<&String, &str> = s.accounts.iter().map(|a| (a, if s.lagging.contains_key(a) { "lagging" } else { "synced" })).collect();
-        json!({ "enabled": s.enabled, "paused": s.paused, "accounts": s.accounts, "leader": s.leader, "statuses": statuses, "reasons": s.lagging })
-    })
+    with(app, |s| json!({ "enabled": s.enabled, "paused": s.paused, "accounts": s.accounts, "leader": s.leader }))
 }
 
 pub fn set(app: &AppHandle, accounts: Vec<String>, enabled: bool, paused: bool) -> Result<(), String> {
@@ -102,7 +97,6 @@ pub fn set(app: &AppHandle, accounts: Vec<String>, enabled: bool, paused: bool) 
     }
     with(app, |s| {
         if !s.enabled || s.accounts != wanted {
-            s.lagging.retain(|id, _| s.enabled && wanted.contains(id));
             s.leader = s.leader.take().filter(|id| s.enabled && wanted.contains(id));
         }
         s.enabled = true;
@@ -123,7 +117,6 @@ pub fn off(app: &AppHandle) {
         s.paused = false;
         s.accounts.clear();
         s.leader = None;
-        s.lagging.clear();
         s.mirrored.clear();
         s.lanes.clear(); // their threads end after what they are doing
         s.round += 1;
@@ -158,22 +151,6 @@ pub fn panel_closed(app: &AppHandle, account: &str) {
     });
 }
 
-pub fn resync(app: &AppHandle, account: &str) -> Result<(), String> {
-    if !with(app, |s| s.enabled && s.accounts.iter().any(|a| a == account)) {
-        return Err("Akun ini tidak sedang ikut kendali bersama.".into());
-    }
-    match panel_state(app, account) {
-        Panel::Closed => return Err("Panel belum dibuka. Tampilkan panelnya dulu, lalu ikutkan lagi.".into()),
-        Panel::Asleep => return Err("Panel sedang tidur. Bangunkan dulu, lalu ikutkan lagi.".into()),
-        Panel::Awake => {}
-    }
-    unhook(app, account);
-    hook(app, account).map_err(|_| "Penangkap input tidak bisa dipasang di panel ini.".to_string())?;
-    with(app, |s| s.lagging.remove(account));
-    panels::changed(app);
-    Ok(())
-}
-
 enum Panel {
     Closed,
     Asleep,
@@ -198,19 +175,6 @@ fn agent_busy(app: &AppHandle, account: &str) -> bool {
     live.panels.get(account).and_then(|p| p.agent_guard.as_ref()).is_some_and(|g| g.until.is_none_or(|until| Instant::now() < until))
 }
 
-fn lag(app: &AppHandle, account: &str, why: &'static str) {
-    let new = with(app, |s| {
-        let selected = s.enabled && s.accounts.iter().any(|a| a == account);
-        if s.leader.as_deref() == Some(account) {
-            s.leader = None;
-        }
-        selected && s.lagging.insert(account.to_string(), why).is_none()
-    });
-    if new {
-        panels::changed(app);
-    }
-}
-
 /// Capture is on exactly in the selected panels that are open and awake.
 fn reconcile(app: &AppHandle) {
     let (wanted, stale): (Vec<String>, Vec<String>) = with(app, |s| {
@@ -224,8 +188,8 @@ fn reconcile(app: &AppHandle) {
         }
     }
     for id in wanted {
-        if matches!(panel_state(app, &id), Panel::Awake) && !agent_busy(app, &id) && hook(app, &id).is_err() {
-            lag(app, &id, "penangkap input gagal dipasang");
+        if matches!(panel_state(app, &id), Panel::Awake) && !agent_busy(app, &id) {
+            let _ = hook(app, &id); // a failure is tried again at the next check
         }
     }
 }
@@ -282,26 +246,6 @@ fn unhook(app: &AppHandle, account: &str) {
     }
 }
 
-/// Whether a captured event is what the app's own input in that follower must produce.
-fn is_echo(expected: &Value, got: &Value) -> bool {
-    let (want, kind) = (expected["kind"].as_str(), got["kind"].as_str());
-    // Hover and wheel are never a follower's own intent while the app drives it.
-    if matches!(kind, Some("move" | "wheel")) {
-        return true;
-    }
-    match (want, kind) {
-        // By position the app may press another element than the leader did, and a click beside an open
-        // dialog may close it, which the capture reports as Escape.
-        (Some("click" | "mouse" | "drag" | "key" | "nav"), Some("down" | "click" | "mouse" | "drag" | "key" | "nav" | "escape")) => true,
-        (Some("fill"), Some("fill")) | (Some("select"), Some("select")) => got["value"] == expected["value"],
-        (Some("escape"), Some("escape")) => true,
-        // Enter may add a line to a multi-line box, which is an input of its own.
-        (Some("enter"), Some("enter" | "click")) => true,
-        (Some("enter"), Some("fill")) => got["value"].as_str().zip(expected["value"].as_str()).is_some_and(|(got, was)| got.starts_with(was)),
-        _ => false,
-    }
-}
-
 fn captured(app: &AppHandle, account: &str, event: &Value) {
     if event["name"] != BINDING {
         return;
@@ -309,7 +253,6 @@ fn captured(app: &AppHandle, account: &str, event: &Value) {
     let Some(message) = event["payload"].as_str().filter(|p| p.len() <= 32_768).and_then(|p| serde_json::from_str::<Value>(p).ok()) else { return };
     enum Verdict {
         Ignore,
-        Lag,
         User(u64),
     }
     let agent = agent_busy(app, account);
@@ -319,17 +262,16 @@ fn captured(app: &AppHandle, account: &str, event: &Value) {
             return Verdict::Ignore;
         }
         match s.applying.get(account) {
-            Some(expected) if is_echo(expected, &message) => Verdict::Ignore,
-            // The user (or the page) did something else while the app was typing there.
-            Some(_) => Verdict::Lag,
-            None if agent || s.paused || s.lagging.contains_key(account) => Verdict::Ignore,
+            // The app's own echo, or something else the user or the page did while the app was typing there: neither
+            // is passed on.
+            Some(_) => Verdict::Ignore,
+            None if agent || s.paused => Verdict::Ignore,
             None if message["kind"] == "wheel" && s.driven.get(account).is_some_and(|at| at.elapsed() < DRIVEN_ECHO) => Verdict::Ignore,
             None => Verdict::User(s.round),
         }
     });
     match verdict {
         Verdict::Ignore => {}
-        Verdict::Lag => lag(app, account, "ada input lain saat meniru"),
         Verdict::User(round) => {
             let _ = app.state::<Sync>().queue.send((round, account.to_string(), message));
         }
@@ -342,10 +284,10 @@ fn followers(app: &AppHandle, round: u64, leader: &str) -> Vec<String> {
         return vec![];
     }
     with(app, |s| {
-        if !s.enabled || s.paused || s.round != round || s.lagging.contains_key(leader) {
+        if !s.enabled || s.paused || s.round != round {
             return vec![];
         }
-        s.accounts.iter().filter(|id| *id != leader && !s.lagging.contains_key(*id)).cloned().collect()
+        s.accounts.iter().filter(|id| *id != leader).cloned().collect()
     })
 }
 
@@ -576,43 +518,26 @@ fn lane(app: AppHandle, account: String, actions: Receiver<Queued>) {
 
 /// Repeat one action in one follower.
 fn deliver(app: &AppHandle, round: u64, leader: &str, account: &str, action: &Value) {
-    // Best effort: a follower that misses a hover, a wheel, a key or a history step is not marked behind.
-    let quiet = matches!(action["kind"].as_str(), Some("move" | "wheel" | "key" | "nav"));
-    // A press on plain text that finds a control in the follower is skipped, not a failure: it did nothing there.
-    let plain_press = action["kind"] == "click" && action["target"].is_null();
     // Checked when its turn comes: Stop, pause or off must also cut off what is still waiting.
     if !followers(app, round, leader).iter().any(|f| f == account) {
         return;
     }
-    let result = match panel_state(app, account) {
-        Panel::Closed => Err("panel belum dibuka"),
-        Panel::Asleep => Err("panel sedang tidur"),
-        Panel::Awake if agent_busy(app, account) => Err("sedang dipakai agent"),
-        Panel::Awake => {
-            let shared = app.state::<Shared>();
-            // The agent gate's own reservation: no agent command starts while the app types here.
-            let result = match (shared.gate.reserve(account), panels::webview(app, account)) {
-                (Some(_hold), Some(view)) => {
-                    with(app, |s| s.applying.insert(account.to_string(), action.clone()));
-                    let result = apply(app, account, &view, action);
-                    with(app, |s| {
-                        s.applying.remove(account);
-                        if action["kind"] == "wheel" {
-                            s.driven.insert(account.to_string(), Instant::now());
-                        }
-                    });
-                    result
-                }
-                _ => Err("sedang dipakai agent"),
-            };
-            result
-        }
-    };
-    if let Err(why) = result {
-        if !quiet && !(plain_press && why == "elemen berbeda jenis") {
-            lag(app, account, why);
-        }
+    // A panel that is closed, asleep or used by an agent, or a page that cannot take the action, only misses this one
+    // action: the follower stays in the group and the user lines it up by hand.
+    if !matches!(panel_state(app, account), Panel::Awake) || agent_busy(app, account) {
+        return;
     }
+    // The agent gate's own reservation: no agent command starts while the app types here.
+    let shared = app.state::<Shared>();
+    let (Some(_hold), Some(view)) = (shared.gate.reserve(account), panels::webview(app, account)) else { return };
+    with(app, |s| s.applying.insert(account.to_string(), action.clone()));
+    let _ = apply(app, account, &view, action);
+    with(app, |s| {
+        s.applying.remove(account);
+        if action["kind"] == "wheel" {
+            s.driven.insert(account.to_string(), Instant::now());
+        }
+    });
 }
 
 type Queued = (u64, String, Value);
@@ -635,7 +560,7 @@ fn handle(app: &AppHandle, typed: &mut Typed, (round, from, action): Queued) {
     }
     // Hover never moves the lead; only the leader's own is repeated.
     let led = with(app, |s| {
-        if s.round != round || !s.enabled || s.paused || s.lagging.contains_key(&from) {
+        if s.round != round || !s.enabled || s.paused {
             return None;
         }
         if passive {
@@ -680,23 +605,6 @@ fn coalesce(items: impl Iterator<Item = Queued>) -> Vec<Queued> {
     out
 }
 
-/// Followers that were behind only because the app could not reach them (closed, asleep, an agent) come back
-/// by themselves once they can be reached. Anything about the page itself stays until "Ikutkan lagi".
-fn recover(app: &AppHandle) {
-    const TRANSIENT: [&str; 5] = ["panel belum dibuka", "panel sedang tidur", "sedang dipakai agent", "penangkap input gagal dipasang", "muat ulang atau beranda tidak dijalankan"];
-    let waiting: Vec<String> = with(app, |s| s.lagging.iter().filter(|(_, why)| TRANSIENT.contains(why)).map(|(id, _)| id.clone()).collect());
-    let mut any = false;
-    for id in waiting {
-        if matches!(panel_state(app, &id), Panel::Awake) && !agent_busy(app, &id) {
-            any |= with(app, |s| s.lagging.remove(&id).is_some());
-        }
-    }
-    if any {
-        reconcile(app);
-        panels::changed(app);
-    }
-}
-
 fn worker(app: AppHandle, actions: Receiver<Queued>) {
     let mut typed: Typed = None;
     let mut checked = Instant::now();
@@ -721,7 +629,6 @@ fn worker(app: AppHandle, actions: Receiver<Queued>) {
         if checked.elapsed() > Duration::from_secs(1) {
             checked = Instant::now();
             if with(&app, |s| s.enabled) {
-                recover(&app);
                 reconcile(&app);
             }
         }
@@ -736,13 +643,10 @@ pub fn mirror_panel_action(app: &AppHandle, source: &str, action: &str) {
     }
     let Some(round) = with(app, |s| (s.enabled && s.accounts.iter().any(|a| a == source) && s.leader.as_deref().is_none_or(|l| l == source)).then_some(s.round)) else { return };
     for account in followers(app, round, source) {
-        let shared = app.state::<Shared>();
-        let ok = match panel_state(app, &account) {
-            Panel::Awake if !agent_busy(app, &account) => shared.gate.reserve(&account).is_some_and(|_hold| panels::action(app, &account, action).is_ok()),
-            _ => false,
-        };
-        if !ok {
-            lag(app, &account, "muat ulang atau beranda tidak dijalankan");
+        if matches!(panel_state(app, &account), Panel::Awake) && !agent_busy(app, &account) {
+            if let Some(_hold) = app.state::<Shared>().gate.reserve(&account) {
+                let _ = panels::action(app, &account, action);
+            }
         }
     }
 }
@@ -750,32 +654,6 @@ pub fn mirror_panel_action(app: &AppHandle, source: &str, action: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn only_the_apps_own_input_counts_as_echo() {
-        let click = json!({ "kind": "click", "target": { "tag": "BUTTON", "name": "Simpan" } });
-        assert!(is_echo(&click, &json!({ "kind": "down" })));
-        assert!(is_echo(&click, &click));
-        // By position the app may press another element than the one the leader pressed.
-        assert!(is_echo(&click, &json!({ "kind": "click", "target": { "tag": "BUTTON", "name": "Hapus" } })));
-        assert!(is_echo(&click, &json!({ "kind": "escape" })));
-        assert!(!is_echo(&json!({ "kind": "fill", "value": "abc" }), &json!({ "kind": "escape" })));
-        let fill = json!({ "kind": "fill", "value": "abc" });
-        assert!(is_echo(&fill, &fill));
-        assert!(!is_echo(&fill, &json!({ "kind": "fill", "value": "abcd" })));
-        assert!(!is_echo(&fill, &json!({ "kind": "down" })));
-        assert!(!is_echo(&fill, &json!({ "kind": "click" })));
-        let enter = json!({ "kind": "enter", "value": "abc" });
-        assert!(is_echo(&enter, &enter));
-        assert!(is_echo(&enter, &json!({ "kind": "fill", "value": "abc\n" })));
-        assert!(!is_echo(&enter, &json!({ "kind": "fill", "value": "xyz" })));
-        // Hover and wheel are never a follower's own intent while the app drives it.
-        for kind in ["move", "wheel"] {
-            assert!(is_echo(&fill, &json!({ "kind": kind })));
-        }
-        assert!(is_echo(&json!({ "kind": "key" }), &json!({ "kind": "key" })));
-        assert!(is_echo(&json!({ "kind": "drag" }), &json!({ "kind": "mouse" })));
-    }
 
     fn item(from: &str, value: Value) -> Queued {
         (1, from.into(), value)

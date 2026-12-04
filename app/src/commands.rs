@@ -532,11 +532,6 @@ pub async fn set_sync_control(app: AppHandle, accounts: Vec<String>, enabled: bo
 }
 
 #[tauri::command]
-pub async fn resync_account(app: AppHandle, id: String) -> R<()> {
-    sync::resync(&app, &id)
-}
-
-#[tauri::command]
 pub async fn rename_account(shared: State<'_, Shared>, id: String, label: String) -> R<()> {
     lock(&shared.store).change(|s| s.rename_account(&id, &label))
 }
