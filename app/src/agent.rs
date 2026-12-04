@@ -199,8 +199,19 @@ const PAGE_CHECK: &str = "return { url: location.href, needsUser: all(document, 
 /// Never includes hidden fields, secret fields' values, link addresses or URL queries. The agent may fill
 /// secret fields, but what already is in one is not read back.
 const SNAPSHOT: &str = r#"
-const wanted = 'a[href],button,input:not([type=hidden]),select,textarea,summary,audio,video,[role=button],[role=link],[role=checkbox],[role=tab],[role=menuitem],[contenteditable=""],[contenteditable=true]';
-const list = all(document, []).filter(n => n.matches(wanted) && (visible(n) || (n.tagName === 'INPUT' && n.type === 'file'))).slice(0, 300);
+const wanted = 'a[href],button,input:not([type=hidden]),select,textarea,summary,audio,video,[role=button],[role=link],[role=checkbox],[role=switch],[role=radio],[role=option],[role=combobox],[role=tab],[role=menuitem],[role=menuitemcheckbox],[role=menuitemradio],[contenteditable=""],[contenteditable=true]';
+const nodes = all(document, []);
+const semantic = new Set(nodes.filter(n => n.matches(wanted) && (visible(n) || (n.tagName === 'INPUT' && n.type === 'file'))));
+// Many sites build buttons, date and time fields, dropdown items and switches from plain divs that only show a
+// pointer. The outermost such element counts, and an element with its own text (an item in a pointer list),
+// but not one inside a real control, and not a wrapper around another listed element.
+const pointer = n => !!n && n.nodeType === 1 && getComputedStyle(n).cursor === 'pointer';
+const ownText = n => [...n.childNodes].some(c => c.nodeType === 3 && c.textContent.trim());
+const loose = nodes.filter(n => !semantic.has(n) && !(n.parentElement && n.parentElement.closest(wanted)) && pointer(n) && (!pointer(n.parentElement) || ownText(n)) && visible(n));
+const clickable = new Set(loose.filter(n => !loose.some(m => m !== n && n.contains(m)) && ![...semantic].some(m => n.contains(m))));
+const list = nodes.filter(n => semantic.has(n) || clickable.has(n)).slice(0, 300);
+// The text next to a control without a label of its own (a checkbox or switch whose name is a generated id).
+const near = n => { for (let p = n.parentElement, i = 0; p && i < 5; p = p.parentElement, i++) { const t = (p.innerText || '').trim(); if (t) return t; } return ''; };
 // An element keeps its id for as long as its document lives, and a number is never used for a second element
 // of this panel: another caller's snapshot cannot make an id point somewhere else.
 const known = globalThis.rjIds || (globalThis.rjIds = new WeakMap());
@@ -215,7 +226,10 @@ const elements = list.map((n, i) => {
   if (n.type) item.type = n.type;
   item.name = short(n.getAttribute('aria-label') || (n.labels && n.labels[0] && n.labels[0].innerText) || (/^(INPUT|SELECT|TEXTAREA)$/.test(n.tagName) ? n.placeholder || n.name || n.id : n.innerText || n.title || (n.querySelector('img[alt]:not([alt=""])') || {}).alt || (n.querySelector('svg title') || {}).textContent || n.id || n.getAttribute('data-testid')));
   if (!secret(n) && (n.tagName === 'TEXTAREA' || n.tagName === 'SELECT' || (n.tagName === 'INPUT' && /^(text|search|email|url|tel|number|date)$/.test(n.type)))) item.value = short(n.value);
-  if (n.type === 'checkbox' || n.type === 'radio') item.checked = n.checked;
+  if (n.getAttribute('role')) item.role = n.getAttribute('role');
+  const state = n.type === 'checkbox' || n.type === 'radio' ? n : n.hasAttribute('aria-checked') ? n : clickable.has(n) && n.querySelector('input[type=checkbox],input[type=radio],[aria-checked]');
+  if (state) item.checked = state.tagName === 'INPUT' ? state.checked : state.getAttribute('aria-checked') === 'true';
+  if (state && (!item.name || item.name === short(n.id))) item.name = short(near(n));
   if (n.disabled || n.getAttribute('aria-disabled') === 'true') item.disabled = true;
   if (n.tagName === 'A' && n.hasAttribute('download')) item.download = true;
   return item;
@@ -242,7 +256,10 @@ return { media: all(document, []).filter(n => /^(VIDEO|AUDIO|IMG)$/.test(n.tagNa
 const CLICK_TARGET: &str = r#"
 const fileInput = e => !!e && e.tagName === 'INPUT' && e.type === 'file';
 const label = n.closest('label');
-if (fileInput(n) || fileInput(label && label.control)) return { refuse: 'Tombol pilih file tidak diklik agent. Pakai upload_file.' };
+// A click on text inside a pointer area also reaches that area: no area that holds a file input.
+let zone = false;
+for (let p = n; p && !zone && (p === n || getComputedStyle(p).cursor === 'pointer'); p = p.parentElement) zone = !!p.querySelector('input[type=file]');
+if (fileInput(n) || fileInput(label && label.control) || zone) return { refuse: 'Tombol pilih file tidak diklik agent. Pakai upload_file.' };
 n.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
 const r = n.getBoundingClientRect();
 if (r.width < 1 || r.height < 1) return { refuse: 'Elemen tidak terlihat.' };

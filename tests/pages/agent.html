@@ -14,6 +14,13 @@
 <img alt="gambar uji" src="data:image/gif;base64,R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==">
 <span style="position:relative;display:inline-block"><button id="tertutup" type="button">tombol tertutup</button><span style="position:absolute;inset:0;background:#c00"></span></span>
 <div id="tambahan"></div>
+<!-- Controls built from plain divs, as on TikTok Studio: only the pointer cursor says they can be clicked. -->
+<div id="lagi" style="cursor:pointer;display:inline-block">Tampilkan lagi</div> <span id="hasillagi"></span>
+<div id="jam" style="cursor:pointer;display:inline-block;border:1px solid"><span id="jamteks">03:55</span>
+  <div id="daftarjam" style="display:none;height:60px;overflow:auto"></div></div>
+<div><div id="ungkap" style="cursor:pointer;display:inline-block;width:30px;height:16px;border:1px solid"><input type="checkbox" style="opacity:0;margin:0"></div> <span>Ungkap konten</span></div>
+<div><input type="checkbox" id=":r78:" checked> <span>Izinkan komentar</span></div>
+<div id="zona" style="cursor:pointer"><span>Pilih video</span> <input type="file" style="display:none"></div>
 <script>
 const $ = id => document.getElementById(id);
 $('kirim').onclick = e => { $('hasil').textContent = 'terkirim:' + $('catatan').value + ':' + e.isTrusted; };
@@ -21,6 +28,14 @@ $('formcari').onsubmit = e => { e.preventDefault(); $('hasilcari').textContent =
 $('berkas').onchange = async () => { $('isiberkas').textContent = 'berkas:' + await $('berkas').files[0].text(); };
 $('unduh').href = URL.createObjectURL(new Blob(['isi-laporan-agent'], { type: 'text/plain' }));
 $('unduhtunda').onclick = () => setTimeout(() => $('unduh').click(), 600);
+$('lagi').onclick = () => { $('hasillagi').textContent = 'lagi-terbuka'; };
+$('ungkap').onclick = e => { if (e.target.tagName !== 'INPUT') $('ungkap').firstElementChild.click(); }; // a switch: the whole track toggles
+$('jam').onclick =() => { $('daftarjam').style.display = $('daftarjam').style.display === 'none' ? 'block' : 'none'; };
+for (let h = 0; h < 24; h++) {
+  const item = $('daftarjam').appendChild(document.createElement('div'));
+  item.textContent = 'jam ' + String(h).padStart(2, '0');
+  item.onclick = e => { e.stopPropagation(); $('jamteks').textContent = String(h).padStart(2, '0') + ':00'; $('daftarjam').style.display = 'none'; };
+}
 // What a login, payment or verification step looks like.
 window.mintaUser = kind => {
   const box = $('tambahan');
