@@ -204,6 +204,7 @@ cargo build -p rj-tools -p rj-mcp --features rj-tools/e2e --locked
 node tests/e2e/concurrent.mjs target\debug\rj-tools.exe target\debug\rj-mcp.exe
 node tests/e2e/recording.mjs target\debug\rj-tools.exe target\debug\rj-mcp.exe
 node tests/e2e/tasks.mjs target\debug\rj-tools.exe target\debug\rj-mcp.exe
+node tests/e2e/data.mjs target\debug\rj-tools.exe target\debug\rj-mcp.exe
 ```
 
 Cara pakai tiap skrip ada di baris komentar paling atas filenya di [`tests/e2e/`](tests/e2e).
@@ -230,20 +231,12 @@ Jangan laporkan celah keamanan lewat issue publik. Pakai **Report a vulnerabilit
 
 ## Peta jalan
 
-Arah berikutnya: RJ Tools menjadi aplikasi dengan banyak alat, dan panel akun menjadi salah satunya. Urutan yang direncanakan:
+RJ Tools menjadi aplikasi dengan banyak alat, dan panel akun menjadi salah satunya. Sudah ada: ruang alat (Platform, Skrip, Tugas, Bahan, Data, Unduhan, Agent), Log agent yang bisa dicari dengan daftar **Perlu Anda**, Skrip rekaman, kolom Status di Kelola akun, **Tugas** (antrean dan jadwal), palet perintah (Ctrl+K), **Bahan**, dan **Data** (tabel ke CSV).
 
-1. Kerangka alat: dock untuk pindah alat, dan tab yang ada sekarang dipindah menjadi alat.
-2. Agent sebagai ruangan sendiri dengan Log agent yang bisa dicari, dan daftar **Perlu Anda**.
-3. Skrip rekaman: rekam aksi sekali, jalankan lagi di akun lain.
-4. Kolom Status di Kelola akun.
-5. **Tugas**: antrean, lalu jadwal.
-6. Palet perintah (Ctrl+K).
-7. **Bahan**: teks dan file siap pakai untuk skrip dan agent.
-8. Semua isian modul situs dari tab Platform.
-9. **Data**: mengambil tabel dari halaman ke CSV.
-10. Obrolan agent di dalam aplikasi.
+Belum:
 
-Belum ada tanggal untuk satu pun.
+1. Semua isian modul situs dari tab Platform (`loginDomains`, `terms`, `agentMax`, `uploadFolders`). Isian ini sekarang hanya catatan yang tidak dipakai gate, dan labelnya belum diputuskan.
+2. Obrolan agent di dalam aplikasi. Perlu memilih penyedia model dan kunci API-nya.
 
 Versi Android (APK) sedang dikaji di jalur terpisah. Langkah pertamanya uji kelayakan: apakah WebView Android bisa memberi profil terpisah per akun.
 
