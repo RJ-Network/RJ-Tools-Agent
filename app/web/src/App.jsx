@@ -328,25 +328,43 @@ function Agents({ state }) {
   const visible = ui.tab === 'agents';
   const root = useReveal(visible);
   const waiting = state?.accounts.filter(a => a.agent.needsUser) ?? [];
+  const failed = state?.downloads.filter(d => d.status === 'failed') ?? [];
+  const [find, setFind] = useState('');
+  const q = find.trim().toLowerCase();
+  const log = (ui.log ?? []).filter(e => !q || `${e.agent} ${e.account} ${e.tool} ${e.domain ?? ''} ${e.result}`.toLowerCase().includes(q));
   return (
     <section id="tab-agents" className="sidetab" aria-label="Akses agent AI" hidden={!visible} ref={root}>
       <RoomHead title="Agent" />
-      <h3 className="section-label"><span>Perlu Anda</span><span>{waiting.length}</span></h3>
+      <h3 className="section-label"><span>Perlu Anda</span><span>{waiting.length + failed.length}</span></h3>
       <ul id="needs-user" aria-label="Perlu Anda">
-        {waiting.length ? waiting.map(a => (
+        {waiting.map(a => (
           <li key={a.id}>
             <span className="cell__text meta"><b>{a.label}</b><small>{`${a.siteName} · agent menunggu Anda (misalnya CAPTCHA atau kode)`}</small></span>
             <button type="button" className="btn btn--sm btn--primary" data-do="goto" data-id={a.id}>Buka panel</button>
           </li>
-        )) : <li className="muted">Tidak ada yang menunggu Anda.</li>}
+        ))}
+        {failed.map(d => (
+          <li key={d.id}>
+            <span className="cell__text meta"><b>{d.file.split('\\').pop()}</b><small>{`Unduhan gagal · ${d.account} · ${time(d.started)}`}</small></span>
+            <button type="button" className="btn btn--sm" data-tab="downloads">Lihat Unduhan</button>
+          </li>
+        ))}
+        {!waiting.length && !failed.length && <li className="muted">Tidak ada yang menunggu Anda.</li>}
       </ul>
       <p className="muted" id="agent-note">{state && (state.agentAccess ? WARNING : 'Akses agent mati di sesi ini: pipa lokal tidak terbuka.')}</p>
       <p className="muted">Perintah MCP (stdio). NAMA hanya label untuk log:<code id="agent-command">{state && `"${state.agentCommand}" --agent NAMA`}</code></p>
       <div className="actions"><button type="button" className="btn btn--sm" data-do="resume-all">Lanjutkan semua</button><button type="button" className="btn btn--sm" data-do="load-log">Muat ulang log</button></div>
       <p className="muted">Log agent, terbaru di atas. Tanpa isi ketikan; disimpan 30 hari.</p>
-      <ul id="agent-log" aria-label="Log agent">
-        {ui.log && (ui.log.length ? ui.log.map((e, i) => <li key={`${e.time}-${i}`}>{`${time(e.time)} · ${e.agent} · ${e.account || '-'} · ${e.tool} · ${e.result}${e.domain ? ` · ${e.domain}` : ''}`}</li>) : <li className="muted">Belum ada.</li>)}
-      </ul>
+      <label className="inwrap"><Icon name="search" /><input className="input" type="search" placeholder="Cari di log agent" aria-label="Cari di log agent" value={find} onChange={e => setFind(e.target.value)} /></label>
+      <div id="agent-log" role="table" aria-label="Log agent" aria-rowcount={log.length + 1}>
+        <div className="log-row log-head" role="row">{['Waktu', 'Agent', 'Akun', 'Perintah', 'Domain', 'Hasil'].map(h => <span role="columnheader" key={h}>{h}</span>)}</div>
+        {log.slice(0, 500).map((e, i) => (
+          <div className="log-row" role="row" key={`${e.time}-${i}`}>
+            <span role="cell">{time(e.time)}</span><span role="cell">{e.agent}</span><span role="cell">{e.account || '-'}</span><span role="cell">{e.tool}</span><span role="cell">{e.domain || '-'}</span><span role="cell" data-result={e.result}>{e.result}</span>
+          </div>
+        ))}
+        {ui.log && !log.length && <p className="muted">{q ? 'Tidak ada baris yang cocok.' : 'Belum ada.'}</p>}
+      </div>
     </section>
   );
 }
@@ -625,7 +643,7 @@ function MessageBar({ state }) {
   const tools = ui.selected.size > 0 || Boolean(state?.sync?.enabled);
   useLayoutEffect(() => { if (notice) shake(alert.current); }, [notice]);
   const agentNode = useFlash(agent);
-  const waiting = state?.accounts.filter(a => a.agent.needsUser).length ?? 0;
+  const waiting = (state?.accounts.filter(a => a.agent.needsUser).length ?? 0) + (state?.downloads.filter(d => d.status === 'failed').length ?? 0);
   const waitingNode = useFlash(waiting);
   return (
     <div className={`msgbar${tools ? ' has-tools' : ''}`}>

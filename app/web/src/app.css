@@ -115,7 +115,9 @@ li[data-st="tidur"] .dot { background: var(--muted); border-color: transparent; 
 #tab-agents > * { flex-shrink: 0; }
 #agent-command { display: block; font-size: 11px; overflow-wrap: anywhere; user-select: all; }
 #agent-log { flex: 1 0 150px; height: 150px; overflow: auto; font-size: 11.5px; }
-#agent-log li { padding: 4px; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.log-row { display: grid; grid-template-columns: minmax(130px, 1.2fr) minmax(70px, .8fr) minmax(80px, 1fr) minmax(90px, 1fr) minmax(90px, 1fr) minmax(80px, .8fr); gap: 8px; padding: 5px 4px; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.log-head { position: sticky; top: 0; background: var(--card); color: var(--muted); font-weight: 700; }
+.log-row [data-result]:not([data-result="ok"], [data-result="mulai"]) { color: var(--warn); }
 body.rail-mini:not([data-room]) .side { padding: 12px 8px; }
 body.rail-mini:not([data-room]) :is(#tab-sites, #counts, .search-wrap, .catbar, #accounts .section-label, .sitem .meta, .sitem .dot, #accounts .detail, #tab-downloads, #tab-agents) { display: none !important; }
 body.rail-mini:not([data-room]) .sitem { justify-content: center; padding: 5px 0; }
