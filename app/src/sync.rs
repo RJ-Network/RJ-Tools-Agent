@@ -494,25 +494,17 @@ fn apply(app: &AppHandle, account: &str, view: &Webview, action: &Value) -> Resu
     let context = world(view).map_err(failed)?;
     let field = (account.to_string(), key_of(action));
     let last = with(app, |s| s.mirrored.get(&field).cloned());
-    // A page that is still loading, or still writing a reply, gets a few seconds to show the element; nothing is
-    // sent meanwhile. Only this follower's own line waits.
-    let started = Instant::now();
+    // One look, no waiting: an element that is not there yet (a page still loading) only misses this action, and the
+    // follower's next actions are not held up behind it.
     let mut context = context;
-    // Built once: the ~10 KB script and the action do not change between looks.
     let expression = format!("{SHARED_JS}\n({APPLY_JS})({action}, {})", json!(last));
-    let found = loop {
-        // The world is kept between looks; a new one is made only when the page has left it (navigation).
-        let found = match evaluate(view, context, expression.clone()) {
-            Ok(found) => found,
-            Err(()) => {
-                context = world(view).map_err(failed)?;
-                evaluate(view, context, expression.clone()).map_err(failed)?
-            }
-        };
-        if found["skip"] != "elemen tidak ditemukan" || started.elapsed() > Duration::from_secs(10) {
-            break found;
+    let found = match evaluate(view, context, expression.clone()) {
+        Ok(found) => found,
+        // The page has left the world (navigation): once more in a new one.
+        Err(()) => {
+            context = world(view).map_err(failed)?;
+            evaluate(view, context, expression).map_err(failed)?
         }
-        std::thread::sleep(Duration::from_millis(250));
     };
     if let Some(why) = found["skip"].as_str() {
         return Err(REASONS.iter().find(|r| **r == why).copied().unwrap_or("elemen tidak bisa dipakai"));

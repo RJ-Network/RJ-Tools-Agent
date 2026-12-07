@@ -115,7 +115,7 @@
   if (action.kind === 'click' && out.skip && FALLBACK.includes(out.skip) && typeof action.fx === 'number') {
     const p = point(action.fx, action.fy, t, out.skip === 'elemen tertutup', false);
     // The leader's button is not here yet and its spot holds another one (a Stop button while a reply is written):
-    // nothing is pressed, and the app looks again a moment later.
+    // nothing is pressed.
     if (p.skip === 'elemen berbeda jenis' && out.skip === 'elemen tidak ditemukan') return out;
     return p.skip ? p : { ...p, by: 'position' };
   }

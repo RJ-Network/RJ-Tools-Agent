@@ -625,7 +625,9 @@ pub async fn place_panels(app: AppHandle, shared: State<'_, Shared>, places: Has
     let off: Vec<(String, bool)> = lock(&shared.live)
         .panels
         .iter()
-        .filter(|(id, p)| p.ready && (p.visible || p.parked) && !places.contains_key(*id))
+        // A grid panel that is hidden without being parked (just restored or opened below the fold) is parked too:
+        // the engine holds back the input of a hidden panel, so an agent or a mirrored action would do nothing in it.
+        .filter(|(id, p)| p.ready && (p.visible || p.parked || grid.contains(*id)) && !places.contains_key(*id))
         .map(|(id, p)| (id.clone(), p.parked))
         .collect();
     for (id, parked) in off {

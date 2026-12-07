@@ -114,6 +114,26 @@ test('a wheel that scrolls nothing is still sent as the page saw it, and a scrol
   assert.equal(dy(p), 120);
 });
 
+test('a page that keeps scrolling by itself after a wheel (a reply being written) does not keep the gesture alive', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const p = page();
+  p.fire('wheel', p.doc, { deltaY: 100, deltaX: 0, deltaMode: 0, clientX: 10, clientY: 10, composedPath: () => [] });
+  for (let y = 100; y <= 5000; y += 100) { p.advance(t, 100); p.scroller.scrollTop = y; p.fire('scroll', p.doc); } // 5 s of the page's own scrolling
+  const until = p.msgs.filter(m => m.kind === 'wheel').length;
+  assert.ok(dy(p) <= 900, `sent ${dy(p)}`);
+  p.advance(t, 1000);
+  assert.equal(p.msgs.filter(m => m.kind === 'wheel').length, until);
+});
+
+test('Space on a native button is sent once, as the click it makes, and elsewhere as the key', () => {
+  const p = page();
+  const space = { key: ' ', code: 'Space', keyCode: 32 };
+  p.fire('keydown', { matches: () => true }, space);
+  assert.deepEqual(p.sent, []);
+  p.fire('keydown', { matches: () => false }, space);
+  assert.deepEqual(p.sent, ['key']);
+});
+
 test('a second wheel gesture after a pause is sent again from zero', t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const p = page();

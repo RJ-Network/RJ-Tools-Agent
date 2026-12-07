@@ -106,7 +106,11 @@
   // The browser hands a page only some of the wheel events of a fast stream (touchpad, smooth wheel), but it reports every
   // scroll it makes. So the scroll the leader's page really made is counted as well, and per gesture the larger of the two
   // totals is what the follower is brought to (a wheel that scrolls nothing, such as a page's own zoom, still counts).
-  let wheelAt = null, seen = [0, 0], moved = [0, 0], sentSoFar = [0, 0], lastWheel = 0, wheelWait = 0;
+  // A page that scrolls by itself (a reply being written) must not pass for the gesture going on: scrolls count only for
+  // WHEEL_TAIL after the last real wheel. Shorter than the app's own echo window (`DRIVEN_ECHO`), so a follower's
+  // repeated wheel has ended before it could be taken for the user's.
+  const WHEEL_TAIL = 800;
+  let wheelAt = null, seen = [0, 0], moved = [0, 0], sentSoFar = [0, 0], lastWheel = 0, lastScroll = 0, wheelWait = 0;
   const offsets = new WeakMap();
   const where = n => { const s = n === document ? document.scrollingElement : n; return s ? [s.scrollLeft || 0, s.scrollTop || 0] : [0, 0]; };
   const flushWheel = () => {
@@ -119,7 +123,7 @@
     });
     if (wheelAt && (delta[0] || delta[1])) send({ kind: 'wheel', page: page(), ...wheelAt, dx: delta[0], dy: delta[1] });
     // A smooth scroll goes on for a while after the last wheel: the gesture lasts while scrolls keep coming.
-    if (performance.now() - lastWheel < 400) wheelWait = setTimeout(flushWheel, 40);
+    if (performance.now() - Math.max(lastWheel, lastScroll) < 400) wheelWait = setTimeout(flushWheel, 40);
     else { seen = [0, 0]; moved = [0, 0]; sentSoFar = [0, 0]; }
   };
   addEventListener('wheel', e => {
@@ -135,14 +139,17 @@
     if (n !== document && !(n instanceof Element)) return;
     const before = offsets.get(n), now = where(n);
     offsets.set(n, now);
-    if (!e.isTrusted || !before || performance.now() - lastWheel >= 400) return;
-    moved[0] += now[0] - before[0]; moved[1] += now[1] - before[1]; lastWheel = performance.now();
+    const t = performance.now();
+    if (!e.isTrusted || !before || t - Math.max(lastWheel, lastScroll) >= 400 || t - lastWheel >= WHEEL_TAIL) return;
+    moved[0] += now[0] - before[0]; moved[1] += now[1] - before[1]; lastScroll = t;
     if (!wheelWait) wheelWait = setTimeout(flushWheel, 40);
   }, true);
 
   // ---- keyboard
   const KEEP = /^[afgkbiue]$/i;
   const MOVE_KEYS = new Set(['Tab', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown']);
+  // On these the browser turns Space into a click, which is sent with its element: the key as well would press twice.
+  const SPACE_CLICKS = 'button, summary, input[type=checkbox], input[type=radio], input[type=button], input[type=submit], input[type=reset]';
   addEventListener('keydown', e => {
     if (!e.isTrusted || e.isComposing || e.keyCode === 229) return;
     const n = inner(e);
@@ -168,7 +175,7 @@
     // could act on another item or on the browser: never sent. Text and deletions travel as the value of a text box.
     // Sent: moving keys, Space, and a short list of harmless Ctrl/Meta keys (select all, find, formatting).
     // F-keys are browser accelerators (F5, F11, F12, F3...): never sent. Nor is Ctrl/Meta together with Shift.
-    if (combo ? e.shiftKey || !(text ? e.key.toLowerCase() === 'a' : KEEP.test(e.key) || MOVE_KEYS.has(e.key)) : !(MOVE_KEYS.has(e.key) || (e.key === ' ' && !text))) return;
+    if (combo ? e.shiftKey || !(text ? e.key.toLowerCase() === 'a' : KEEP.test(e.key) || MOVE_KEYS.has(e.key)) : !(MOVE_KEYS.has(e.key) || (e.key === ' ' && !text && !n.matches(SPACE_CLICKS)))) return;
     send({ kind: 'key', page: page(), key: e.key, code: e.code, vk: e.keyCode, mods: m, edit: !combo && e.key === ' ', leaderText: text });
   }, true);
 
