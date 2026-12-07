@@ -214,6 +214,7 @@ Kebiasaan di repositori ini:
 
 - **Commit** memakai [Conventional Commits](https://www.conventionalcommits.org), misalnya `feat(ui): ...`, `fix(sync): ...`, `perf(mcp): ...`.
 - **Teks antarmuka** berbahasa Indonesia. Pakai nama yang sudah ada (Akun, Platform, Skrip, Unduhan, Agent, Tambah ..., Ubah ..., Hapus ...) dan jangan membuat nama kedua untuk hal yang sama.
+- **Animasi** memakai GSAP lewat fungsi di [`app/web/src/demo/motion.ts`](app/web/src/demo/motion.ts). Setiap durasi lewat `motionDur()` agar pengaturan gerak dikurangi di Windows dihormati. Panel web adalah jendela asli dan tidak bisa dianimasikan; gerakkan gambar diamnya (`freeze()` di `controller.js`).
 - **Komentar kode** berbahasa Inggris dan menjelaskan alasan, bukan mengulang isi kode.
 - **Keputusan agent hanya di gerbang.** Aturan baru untuk agent masuk ke `core/src/gate.rs` beserta ujinya, bukan ke adapter atau antarmuka.
 - **Dependensi** baru perlu alasan di pull request. Beberapa versi sengaja dikunci (`=x.y.z` di `app/Cargo.toml`).
@@ -239,6 +240,8 @@ Arah berikutnya: RJ Tools menjadi aplikasi dengan banyak alat, dan panel akun me
 10. Obrolan agent di dalam aplikasi.
 
 Belum ada tanggal untuk satu pun.
+
+Versi Android (APK) sedang dikaji di jalur terpisah. Langkah pertamanya uji kelayakan: apakah WebView Android bisa memberi profil terpisah per akun.
 
 ## Lisensi
 

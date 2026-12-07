@@ -82,6 +82,10 @@ li[data-st="tidur"] .dot { background: var(--muted); border-color: transparent; 
 .pop--category .menu__item[aria-checked="true"] svg { opacity: 1; }
 .pop--card, .pop--context { min-width: 200px; }
 .pop--layouts { width: 300px; }
+.pop.pop--palette { position: fixed; left: 50%; top: 12vh; width: min(560px, calc(100vw - 32px)); margin-left: max(-280px, calc(16px - 50vw)); display: flex; flex-direction: column; gap: 8px; padding: 10px; overflow: hidden; }
+#palette-list { display: flex; flex-direction: column; min-height: 0; max-height: min(420px, 60vh); overflow-y: auto; }
+.pop--palette .menu__item[aria-selected="true"] { background: var(--card-2); box-shadow: inset 0 0 0 1px var(--line); }
+.pop--palette .muted { padding: 8px 10px; }
 .slot-row { display: flex; align-items: center; gap: 6px; padding: 5px 4px 5px 10px; border-radius: 9px; transition: background-color .15s var(--ease); }
 .slot-row:hover, .slot-row:focus-within { background: var(--card-2); }
 .slot-row > span { display: flex; flex: 1; flex-direction: column; line-height: 1.25; white-space: nowrap; font-size: var(--fs-sm); }
@@ -112,10 +116,10 @@ li[data-st="tidur"] .dot { background: var(--muted); border-color: transparent; 
 #agent-command { display: block; font-size: 11px; overflow-wrap: anywhere; user-select: all; }
 #agent-log { flex: 1 0 150px; height: 150px; overflow: auto; font-size: 11.5px; }
 #agent-log li { padding: 4px; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
-body.rail-mini .side { padding: 12px 8px; }
-body.rail-mini :is(#tab-sites, #counts, .search-wrap, .catbar, #accounts .section-label, .sitem .meta, .sitem .dot, #accounts .detail, #tab-downloads, #tab-agents) { display: none !important; }
-body.rail-mini .sitem { justify-content: center; padding: 5px 0; }
-body.rail-mini #tab-accounts { display: flex !important; }
+body.rail-mini:not([data-room]) .side { padding: 12px 8px; }
+body.rail-mini:not([data-room]) :is(#tab-sites, #counts, .search-wrap, .catbar, #accounts .section-label, .sitem .meta, .sitem .dot, #accounts .detail, #tab-downloads, #tab-agents) { display: none !important; }
+body.rail-mini:not([data-room]) .sitem { justify-content: center; padding: 5px 0; }
+body.rail-mini:not([data-room]) #tab-accounts { display: flex !important; }
 
 /* ---------- layout toolbar ---------- */
 main { grid-area: main; display: flex; flex-direction: column; gap: 8px; min-width: 0; min-height: 0; }
@@ -264,6 +268,8 @@ dialog.modal[open]::backdrop { animation: fade-in .3s ease both; }
   .side { padding: 10px; }
 }
 /* below this the word "kolom" and the brand name give their width to the tabs and the toolbar */
+/* brand, five tool tabs with counts and the toolbar overflow the top row below this width */
+@media (max-width: 1320px) { .shell > .top .brand__name { display: none; } }
 @media (max-width: 1240px) { .seg__word { display: none; } .shell .head__actions .seg button { min-width: 34px; } }
 @media (max-width: 1000px) {
   .shell > .top { gap: 8px; }
@@ -369,9 +375,9 @@ dialog.manager input[type="checkbox"]:checked::after { content: ""; position: ab
 dialog.manager input[type="checkbox"]:focus-visible, .mgr-scroll:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .mgr-table { display: flex; flex-direction: column; flex: 1; min-height: 240px; border: 1px solid var(--line, #0002); border-radius: 12px; overflow: hidden; }
 .mgr-scroll { flex: 1; overflow: auto; position: relative; }
-.mgr-row { display: grid; grid-template-columns: 36px minmax(120px, 1.4fr) minmax(120px, 1.2fr) minmax(220px, 1.4fr) minmax(100px, 1fr) minmax(90px, .8fr) 40px; align-items: center; gap: 8px; padding: 0 10px; box-sizing: border-box; }
+.mgr-row { display: grid; grid-template-columns: 36px minmax(120px, 1.4fr) minmax(120px, 1.2fr) minmax(220px, 1.4fr) minmax(96px, .8fr) minmax(100px, 1fr) minmax(90px, .8fr) 40px; align-items: center; gap: 8px; padding: 0 10px; box-sizing: border-box; }
 .mgr-scroll .mgr-row { position: absolute; left: 0; right: 0; border-bottom: 1px solid var(--line, #0001); }
-@media (max-width: 880px) { .mgr-row { grid-template-columns: 36px minmax(90px, 1.4fr) minmax(220px, 1.4fr) minmax(70px, 1fr) 40px; } .mgr-row > :nth-child(3), .mgr-row > :nth-child(6) { display: none; } }
+@media (max-width: 880px) { .mgr-row { grid-template-columns: 36px minmax(90px, 1.4fr) minmax(220px, 1.4fr) minmax(86px, .8fr) minmax(70px, 1fr) 40px; } .mgr-row > :nth-child(3), .mgr-row > :nth-child(7) { display: none; } }
 .mgr-row.is-selected { background: var(--accent-soft); }
 .mgr-head { font-weight: 600; min-height: 38px; border-bottom: 1px solid var(--line, #0002); }
 .mgr-cell { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -388,3 +394,16 @@ dialog.manager input[type="checkbox"]:focus-visible, .mgr-scroll:focus-visible {
 .field--check { flex-direction: row; align-items: center; gap: 8px; }
 .is-bad { color: var(--bad); }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+/* ---------- rooms: every tool but Akun fills the window above the status bar. The native panels are
+   hidden while a room is open (controller.js place), so nothing here has to dodge them. ---------- */
+body[data-room] .shell { grid-template: "top" auto "side" minmax(0, 1fr) "main" auto / minmax(0, 1fr); }
+body[data-room] .side { width: min(100%, 960px); justify-self: center; padding: 20px 24px; }
+body[data-room] :is(#grid, #pending, .shell > .top .head__actions, .dock #rail) { display: none !important; }
+.room__head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; flex: none; }
+.room__head h2 { margin: 0 0 4px; font-size: var(--fs-2xl); font-weight: 700; }
+#needs-user { display: flex; flex-direction: column; gap: 2px; flex: none; }
+#needs-user li { display: flex; align-items: center; gap: 10px; padding: 8px 4px; border-bottom: 1px solid var(--line); }
+#needs-user .meta { flex: 1; min-width: 0; }
+.needs-chip { border: 0; cursor: pointer; }
+@media (max-width: 880px) { body[data-room] .side { padding: 14px; } }

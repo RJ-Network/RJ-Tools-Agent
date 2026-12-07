@@ -3,7 +3,7 @@
 import * as G from '../../ui/grid.js';
 import { gsap } from 'gsap';
 import { Flip } from 'gsap/Flip';
-import { dealCards, shake } from './demo/motion';
+import { dealCards, motionDur, shake } from './demo/motion';
 
 // Theme values, copied as they are: the exit from components/kit.tsx (PageSwap), the toast exit from
 // components/Overlays.tsx, and the card board's FLIP and drag from pages/Prescriptions.tsx.
@@ -184,7 +184,8 @@ function place() {
     await settling;
     const places = {};
     const tooSmall = new Set();
-    if (!ui.frozen) {
+    // Every tool but Akun is a room that covers the grid: an empty list hides the native panels.
+    if (!ui.frozen && ui.tab === 'accounts') {
       const wanted = new Set(G.shownIds(ui.state.view));
       // The grid scrolls but a native panel does not clip itself: each one is cut to the grid's visible box.
       const grid = $('grid'), box = grid.getBoundingClientRect();
@@ -476,6 +477,12 @@ export async function dialogClosed() {
 }
 
 // ---------- account manager ----------
+const PILL = { aktif: ['Aktif', 'good'], tidur: ['Ditidurkan', 'plain'], memuat: ['Memuat', 'warn'], agent: ['Dipakai agent', 'info'], perlu: ['Perlu Anda', 'warn'], dihentikan: ['Dihentikan', 'bad'] };
+/** An account's state as [text, tone, key], the same words on its card and in Kelola akun. */
+export function pill(a) {
+  const key = a.agent.stopped ? 'dihentikan' : a.asleep ? 'tidur' : !a.live ? 'memuat' : a.agent.busy ? 'agent' : a.agent.needsUser ? 'perlu' : 'aktif';
+  return [...PILL[key], key];
+}
 const MGR_ROW = 40;
 export { MGR_ROW };
 export function categoryName(id) { return ui.state?.categories.find(c => c.id === id)?.name ?? ''; }
@@ -685,8 +692,8 @@ async function runScript(id) {
 }
 
 const selectedCategoryValue = () => (ui.category === 'all' || ui.category === 'uncategorized') ? '' : ui.category;
-function addDialog() {
-  if (!ui.state.sites.length) { update({ tab: 'sites' }); return problem('Belum ada platform. Tambah dulu di tab Platform, lalu tambah akun.'); }
+async function addDialog() {
+  if (!ui.state.sites.length) { await showTab('sites'); return problem('Belum ada platform. Tambah dulu di tab Platform, lalu tambah akun.'); }
   return ask({
     title: 'Tambah akun', ok: 'Tambah',
     text: 'Sesi tiap akun terpisah. Username dan password bersifat opsional; password disimpan terenkripsi di PC ini (Windows DPAPI) dan tidak dikirim lewat MCP/agent RJ Tools, log, atau panel lain, tetapi program atau agent lain yang berjalan sebagai pengguna Windows yang sama bisa membuka data terenkripsi itu. Tidak ada isi otomatis ke halaman: login tetap Anda ketik sendiri di panel. Kode (OTP) tidak disimpan.',
@@ -745,9 +752,19 @@ async function toggleRail() {
   await unfreeze();
 }
 
-function showTab(name) {
-  update({ tab: name });
+/** Switch tools. Into a room the panels are hidden before the room is drawn, or they would float over it
+ *  for a frame; back to Akun the grid is drawn first and the panels placed on it. */
+export async function showTab(name) {
+  if (name === ui.tab) return;
+  const room = name !== 'accounts';
   if (name === 'agents') loadLog().catch(problem);
+  if (room) { ui.tab = name; await place(); }
+  document.body.toggleAttribute('data-room', room);
+  update({ tab: name });
+  if (room) return gsap.fromTo('.side', { opacity: 0, y: 10 }, { opacity: 1, y: 0, duration: motionDur(0.35), ease: 'power3.out', clearProps: 'transform,opacity' });
+  gsap.fromTo('#grid', { opacity: 0 }, { opacity: 1, duration: motionDur(0.3), ease: 'power2.out', clearProps: 'opacity' });
+  renderGrid();
+  await place();
 }
 
 // ---------- multi-select & sync ----------
@@ -877,9 +894,15 @@ const actions = {
   'stop-all': async () => { await invoke('stop_agents', { account: null }); say('Semua agent dihentikan.'); await refresh(); },
   'resume-all': async () => { await invoke('resume_agents', { account: null }); say('Semua agent dilanjutkan.'); await refresh(); },
   'load-log': loadLog,
+  // From a room (Perlu Anda, palette): back to Akun with this account's panel in the grid.
+  goto: async a => {
+    await showTab('accounts');
+    if (!G.shownIds(ui.state.view).includes(a.id)) await actions.show(a);
+    document.querySelector(`#grid .card[data-account="${a.id}"] .title`)?.focus();
+  },
   rail: toggleRail,
   search: async () => {
-    if (ui.tab !== 'accounts') showTab('accounts');
+    await showTab('accounts');
     if (ui.mini) await toggleRail();
     $('search').focus();
   },
@@ -1035,15 +1058,10 @@ async function onClick(event) {
   const tab = event.target.closest('[data-tab]');
   // A menu item first closes its menu. So does a click outside it: wait until the panels are back, or a
   // dialog or glide started here would find them still held.
-  if (ui.menu && target?.closest('.pop')) await closeMenu({ focus: ui.menu.kind !== 'context' });
+  if (ui.menu && (target ?? tab)?.closest('.pop')) await closeMenu({ focus: !['context', 'palette'].includes(ui.menu.kind) });
   else if (menuClosing) await menuClosing;
   if (closing) await closing; // likewise for a click right after a dialog
-  if (tab) {
-    showTab(tab.dataset.tab);
-    // The tabs sit in the top bar, so they stay clickable while the list is collapsed: open it.
-    if (ui.mini) await toggleRail().catch(problem);
-    return;
-  }
+  if (tab) return showTab(tab.dataset.tab).catch(problem);
   try {
     if (preset) return await setView(G.withPreset(ui.state.view, preset.dataset.preset), { glide: true });
     if (target) {
@@ -1096,6 +1114,14 @@ async function onKeyDown(event) {
   if (!ui.menu && !$('dialog').open && ui.selected.size > 0 && event.key === 'Escape') {
     event.preventDefault();
     return update({ selected: new Set() });
+  }
+  // Ctrl+K opens the command palette (again: closes it).
+  if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'k') {
+    if ($('dialog').open) return;
+    event.preventDefault();
+    if (ui.menu?.kind === 'palette') return closeMenu();
+    if (!ui.menu) return openMenu({ kind: 'palette' }).catch(problem);
+    return;
   }
   // Ctrl+A selects every panel on screen. In a text field it stays "select all text".
   if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'a') {

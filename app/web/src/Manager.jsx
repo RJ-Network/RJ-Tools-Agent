@@ -3,7 +3,7 @@
 // Passwords are never in `ui.state`: a revealed one lives in `ui.mgr.shown` for 30 seconds, then is dropped.
 import { useState } from 'react';
 import { Icon } from './demo/Icons';
-import { MGR_ROW, cancelManager, categoryName, closeManager, invoke, managerClosed, mgrRows, refresh, ui, update } from './controller';
+import { MGR_ROW, cancelManager, pill, categoryName, closeManager, invoke, managerClosed, mgrRows, refresh, ui, update } from './controller';
 
 const MASK = '••••••••';
 const MAX_BULK = 200;
@@ -24,6 +24,7 @@ function Row({ a, index, selected }) {
           <button type="button" className="btn btn--sm btn--flat" data-do="mgr-pw-copy" data-id={a.id} aria-label={`Salin password ${a.label}`}>Salin</button>
         </> : '—'}
       </span>
+      <span role="cell" className="mgr-cell">{(([text, tone]) => <span className={`pill pill--${tone}`}>{text}</span>)(a.live || a.asleep || a.agent.stopped ? pill(a) : ['Tersimpan', 'plain'])}</span>
       <span role="cell" className="mgr-cell" title={a.siteName}>{a.siteName}</span>
       <span role="cell" className="mgr-cell">{categoryName(a.category) || '—'}</span>
       <span role="cell"><button type="button" className="ibtn ibtn--sm ibtn--flat" data-do="mgr-edit" data-id={a.id} aria-label={`Ubah data akun ${a.label}`} title="Ubah nama, username, password"><Icon name="edit" /></button></span>
@@ -40,7 +41,7 @@ function Table() {
     <div className="mgr-table" role="table" aria-label="Daftar akun" aria-rowcount={rows.length + 1}>
       <div className="mgr-row mgr-head" role="row" aria-rowindex={1}>
         <span role="columnheader"><input type="checkbox" checked={everyone} onChange={() => {}} data-do="mgr-all" aria-label="Pilih semua akun yang tampil" /></span>
-        <span role="columnheader">Nama</span><span role="columnheader">Username</span><span role="columnheader">Password</span><span role="columnheader">Platform</span><span role="columnheader">Kategori</span><span role="columnheader"><span className="sr-only">Ubah</span></span>
+        <span role="columnheader">Nama</span><span role="columnheader">Username</span><span role="columnheader">Password</span><span role="columnheader">Status</span><span role="columnheader">Platform</span><span role="columnheader">Kategori</span><span role="columnheader"><span className="sr-only">Ubah</span></span>
       </div>
       <div id="mgr-scroll" className="mgr-scroll" onScroll={event => setTop(event.currentTarget.scrollTop)} tabIndex={0} aria-label="Isi tabel akun">
         <div style={{ height: rows.length * MGR_ROW, position: 'relative' }}>

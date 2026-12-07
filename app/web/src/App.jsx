@@ -6,7 +6,7 @@ import { gsap } from 'gsap';
 import { Icon } from './demo/Icons';
 import { clipIndicator, flash, initMagnetic, motionDur, popIn, pressPop, revealList, shake } from './demo/motion';
 import { Manager } from './Manager';
-import { G, TOAST_OUT, ghostOut, cancelDialog, charCount, closeDialog, closeMenu, columnsOf, rowsOf, connect, connectDialog, connectMenu, dialogClosed, init, status, stillFor, submitDialog, toggleTheme, ui, update } from './controller';
+import { G, TOAST_OUT, ghostOut, cancelDialog, charCount, closeDialog, closeMenu, columnsOf, rowsOf, connect, connectDialog, pill, connectMenu, dialogClosed, init, status, stillFor, submitDialog, toggleTheme, ui, update } from './controller';
 
 /** What full access means. The user chose it; the app must not make it sound smaller. */
 const WARNING = 'Peringatan, akses penuh tanpa izin per akun: program apa pun di akun Windows Anda bisa tersambung tanpa didaftarkan, lalu membaca dan mengendalikan semua akun di semua situs. Termasuk mengirim, memposting, membayar, dan menghapus; mengisi password, kode, dan kartu; menambah, logout, dan menghapus akun; mengunggah file apa pun yang bisa Anda baca di PC ini, termasuk kunci dan data sesi; dan menyimpan unduhan, termasuk file program, ke folder mana pun kecuali folder Startup Windows. File program di tempat lain masih bisa dijalankan oleh Anda, Windows, atau aplikasi lain (misalnya lewat profil PowerShell atau folder XLSTART), jadi agent yang tertipu masih bisa mengambil alih PC ini. Halaman penipu bisa memancing agent melakukan semua itu, dan situs bisa membatasi akun Anda. Isi panel (teks dan gambar) dikirim ke aplikasi agent dan bisa diteruskan ke penyedia model AI-nya. Yang masih ada: tombol Stop, log, dan CAPTCHA tetap harus Anda selesaikan. RJ Tools tidak pernah membuka atau menjalankan file unduhan.';
@@ -15,7 +15,6 @@ const TABS = [['accounts', 'Akun'], ['sites', 'Platform'], ['scripts', 'Skrip'],
 const PRESETS = [['1', '1 kolom', '1'], ['2', '2 kolom', '2'], ['2x2', '2×2', '2×2'], ['3', '3 kolom', '3']];
 const DOWNLOAD_STATUS = { running: ['berjalan', 'info'], done: ['selesai', 'good'], failed: ['gagal', 'bad'] };
 const STATUS_KEY = { terlihat: 'terlihat', 'hidup, tersembunyi': 'hidup', tidur: 'tidur', tersimpan: 'tersimpan' };
-const PILL = { aktif: ['Aktif', 'good'], tidur: ['Ditidurkan', 'plain'], memuat: ['Memuat', 'warn'], agent: ['Dipakai agent', 'info'], perlu: ['Perlu Anda', 'warn'], dihentikan: ['Dihentikan', 'bad'] };
 
 const time = seconds => new Date(seconds * 1000).toLocaleString('id-ID');
 
@@ -58,7 +57,7 @@ function TopTabs({ tab, counts }) {
   }, []);
   const label = (id, text, original) => <>{text}{counts[id] !== undefined && <span className="tab__count" id={original && id !== 'sites' ? `${id === 'accounts' ? 'account' : 'download'}-count` : undefined}>{counts[id]}</span>}</>;
   return (
-    <nav className="tabs nav" aria-label="Isi sidebar">
+    <nav className="tabs nav" aria-label="Alat">
       <div className="tabs__track" ref={track}>
         {TABS.map(([id, text]) => <button type="button" className="tab" data-tab={id} aria-pressed={tab === id} key={id}>{label(id, text, true)}</button>)}
         <span className="tabs__pill thumb" ref={pill} aria-hidden="true">
@@ -240,6 +239,7 @@ function Sites({ state }) {
   const sites = state?.sites ?? [];
   return (
     <section id="tab-sites" className="sidetab" aria-label="Platform" hidden={!visible} ref={root}>
+      <RoomHead title="Platform" />
       <p className="muted">Platform menentukan alamat awal dan domain yang boleh dibuka akun. Isi sekali di sini; saat menambah akun Anda cukup memilih platform, tanpa mengisi URL atau domain.</p>
       <div className="actions"><button type="button" className="btn btn--sm btn--primary" data-do="site-add"><Icon name="plus" size="sm" />Tambah platform</button></div>
       <ul id="sites" aria-label="Daftar platform">
@@ -270,6 +270,7 @@ function Scripts({ state }) {
   const scripts = state?.scripts ?? [];
   return (
     <section id="tab-scripts" className="sidetab" aria-label="Skrip" hidden={!visible} ref={root}>
+      <RoomHead title="Skrip" />
       <p className="muted">Skrip Anda sendiri (seperti bookmarklet) dijalankan di satu panel lewat tombolnya di atas, hanya saat Anda menekannya. Pilih satu panel dulu (menu panel, Pilih panel), atau biarkan hanya satu panel yang tampil.</p>
       <p className="muted"><b>Hati-hati:</b> skrip berjalan sebagai halaman yang sedang login di akun itu, jadi bisa membaca dan mengubah apa pun yang bisa dilakukan akun tersebut. Skrip tempelan dari orang lain bisa mencuri sesi atau akun Anda. Tempel hanya skrip yang Anda tulis atau baca dan percaya. Skrip tersimpan di PC ini dan tidak dikirim ke mana pun, tidak bisa dilihat atau dijalankan agent, dan tidak ikut Kendali Bersama.</p>
       <div className="actions"><button type="button" className="btn btn--sm btn--primary" data-do="script-add"><Icon name="plus" size="sm" />Tambah skrip</button></div>
@@ -288,6 +289,11 @@ function Scripts({ state }) {
   );
 }
 
+/** The head of a room: the tool's name, as on its tab, and a line on what it holds. */
+function RoomHead({ title, children }) {
+  return <header className="room__head"><h2>{title}</h2>{children}</header>;
+}
+
 function useReveal(visible) {
   const root = useRef(null);
   useLayoutEffect(() => { if (visible) revealList([...root.current.children], { y: 12 }); }, [visible]);
@@ -299,6 +305,7 @@ function Downloads({ state }) {
   const root = useReveal(visible);
   return (
     <section id="tab-downloads" className="sidetab" aria-label="Unduhan" hidden={!visible} ref={root}>
+      <RoomHead title="Unduhan" />
       <p className="muted" id="download-dir">{state && `Disimpan di ${state.downloadDir}. File tidak dibuka otomatis.`}</p>      <ul id="downloads">
         {(state?.downloads ?? []).map(d => {
           const [text, tone] = DOWNLOAD_STATUS[d.status] ?? [d.status, 'plain'];
@@ -320,8 +327,19 @@ function Downloads({ state }) {
 function Agents({ state }) {
   const visible = ui.tab === 'agents';
   const root = useReveal(visible);
+  const waiting = state?.accounts.filter(a => a.agent.needsUser) ?? [];
   return (
     <section id="tab-agents" className="sidetab" aria-label="Akses agent AI" hidden={!visible} ref={root}>
+      <RoomHead title="Agent" />
+      <h3 className="section-label"><span>Perlu Anda</span><span>{waiting.length}</span></h3>
+      <ul id="needs-user" aria-label="Perlu Anda">
+        {waiting.length ? waiting.map(a => (
+          <li key={a.id}>
+            <span className="cell__text meta"><b>{a.label}</b><small>{`${a.siteName} · agent menunggu Anda (misalnya CAPTCHA atau kode)`}</small></span>
+            <button type="button" className="btn btn--sm btn--primary" data-do="goto" data-id={a.id}>Buka panel</button>
+          </li>
+        )) : <li className="muted">Tidak ada yang menunggu Anda.</li>}
+      </ul>
       <p className="muted" id="agent-note">{state && (state.agentAccess ? WARNING : 'Akses agent mati di sesi ini: pipa lokal tidak terbuka.')}</p>
       <p className="muted">Perintah MCP (stdio). NAMA hanya label untuk log:<code id="agent-command">{state && `"${state.agentCommand}" --agent NAMA`}</code></p>
       <div className="actions"><button type="button" className="btn btn--sm" data-do="resume-all">Lanjutkan semua</button><button type="button" className="btn btn--sm" data-do="load-log">Muat ulang log</button></div>
@@ -393,9 +411,53 @@ function PopMenu({ menu, label, children }) {
 
 const menuProps = { role: 'menuitem', tabIndex: -1 };
 
+/** Palet perintah (Ctrl+K): every tool, command and account in one filtered list. Its rows are the same
+ *  data-tab / data-do buttons as elsewhere, so the shell's click handler runs them. */
+const COMMANDS = [['add', 'Tambah akun'], ['search', 'Cari akun'], ['mgr-open', 'Kelola akun'], ['site-add', 'Tambah platform'], ['script-add', 'Tambah skrip'], ['stop-all', 'Stop semua agent'], ['resume-all', 'Lanjutkan semua agent'], ['settings', 'Pengaturan']];
+function Palette({ state }) {
+  const node = useRef(null), input = useRef(null);
+  const [query, setQuery] = useState('');
+  const [active, setActive] = useState(0);
+  const q = query.trim().toLowerCase();
+  const rows = [
+    ...TABS.map(([id, text]) => ({ key: `t${id}`, group: 'Alat', text, props: { 'data-tab': id } })),
+    ...COMMANDS.map(([act, text]) => ({ key: `c${act}`, group: 'Perintah', text, props: { 'data-do': act } })),
+    ...state.accounts.map(a => ({ key: `a${a.id}`, group: 'Akun', text: a.label, hint: a.siteName, props: { 'data-do': 'goto', 'data-id': a.id } })),
+  ].filter(r => !q || `${r.text} ${r.hint ?? ''} ${r.group}`.toLowerCase().includes(q)).slice(0, 40);
+  const pick = Math.min(active, rows.length - 1);
+  useLayoutEffect(() => {
+    popIn(node.current);
+    input.current.focus();
+    connectMenu(() => gsap.to(node.current, { scale: 0.97, opacity: 0, duration: motionDur(0.15), ease: 'power2.in' }));
+    const outside = event => { if (!node.current.contains(event.target)) closeMenu(); };
+    document.addEventListener('pointerdown', outside, true);
+    return () => document.removeEventListener('pointerdown', outside, true);
+  }, []);
+  useLayoutEffect(() => { node.current.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' }); }, [pick]);
+  const onKeyDown = event => {
+    const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
+    if (step) { event.preventDefault(); setActive(Math.max(0, Math.min(rows.length - 1, pick + step))); }
+    if (event.key === 'Enter' && rows[pick]) { event.preventDefault(); node.current.querySelector('[aria-selected="true"]').click(); }
+  };
+  return (
+    <div className="pop pop--palette" ref={node} role="dialog" aria-label="Palet perintah" onKeyDown={onKeyDown}>
+      <label className="inwrap"><Icon name="search" /><input ref={input} className="input" type="search" placeholder="Cari alat, perintah, atau akun" aria-label="Cari alat, perintah, atau akun" aria-controls="palette-list" value={query} onChange={e => { setQuery(e.target.value); setActive(0); }} /></label>
+      <div id="palette-list" role="listbox" aria-label="Hasil">
+        {rows.map((r, i) => (
+          <button type="button" className="menu__item" role="option" tabIndex={-1} aria-selected={i === pick} key={r.key} onPointerMove={() => i !== pick && setActive(i)} {...r.props}>
+            <span>{r.text}</span><small>{r.hint ? `${r.group} · ${r.hint}` : r.group}</small>
+          </button>
+        ))}
+        {!rows.length && <p className="muted">Tidak ada yang cocok.</p>}
+      </div>
+    </div>
+  );
+}
+
 function Menus({ state }) {
   const menu = ui.menu;
   if (!menu || !state) return null;
+  if (menu.kind === 'palette') return <Palette state={state} key={menu.key} />;
   if (menu.kind === 'category') {
     return (
       <PopMenu menu={menu} label="Filter kategori" key={menu.key}>
@@ -434,14 +496,13 @@ function Menus({ state }) {
 function Card({ a, state }) {
   const view = ui.grid.view;
   // Agent status changes with every command; React patches the existing nodes, so Stop never moves from under the pointer.
-  const key = a.agent.stopped ? 'dihentikan' : a.asleep ? 'tidur' : !a.live ? 'memuat' : a.agent.busy ? 'agent' : a.agent.needsUser ? 'perlu' : 'aktif';
-  const [text, tone] = PILL[key];
+  const [text, tone, key] = pill(a);
   const pillText = key === 'agent' ? `Dipakai: ${a.agent.busy}` : text;
   const [stopIcon, stopLabel, stopAct] = a.agent.stopped ? ['play', 'Lanjutkan agent', 'agent-resume'] : ['pause', 'Stop agent', 'agent-stop'];
   const delay = ui.grid.enter[a.id];
   // While panels move the body stays empty: a loading note must never flash through a transition.
   const note = ui.tooSmall.has(a.id) ? 'Jendela terlalu kecil' : ui.moving ? '' : ui.frozen ? 'Panel disembunyikan sementara.' : ui.placed.has(a.id) && a.live ? '' : 'Memuat panel…';
-  const pill = useFlash(key);
+  const pillNode = useFlash(key);
   const check = useRef(null), wasPicked = useRef(ui.selected.has(a.id));
   useLayoutEffect(() => {
     const now = ui.selected.has(a.id);
@@ -460,7 +521,7 @@ function Card({ a, state }) {
           <div className="title" tabIndex={0} title={`${a.label} · ${a.origin}\nSeret kepala panel untuk mengurutkan. Ctrl+klik: pilih. Ctrl+A: pilih semua. Alt+panah: pindah. Ctrl+panah: lebar kolom.`}>
             <b>{a.label}</b><span className="origin"><bdi dir="ltr">{a.origin}</bdi></span>
           </div>
-          <span ref={pill} className={`pill pill--${tone}`} data-st={key} title={pillText} role="img" aria-label={`Status: ${pillText}`}><span className="pill-text">{pillText}</span></span>
+          <span ref={pillNode} className={`pill pill--${tone}`} data-st={key} title={pillText} role="img" aria-label={`Status: ${pillText}`}><span className="pill-text">{pillText}</span></span>
         </div>
         <div className="tools">
           {/* "Stop all" is lifted only by "resume all", not card by card. */}
@@ -564,10 +625,13 @@ function MessageBar({ state }) {
   const tools = ui.selected.size > 0 || Boolean(state?.sync?.enabled);
   useLayoutEffect(() => { if (notice) shake(alert.current); }, [notice]);
   const agentNode = useFlash(agent);
+  const waiting = state?.accounts.filter(a => a.agent.needsUser).length ?? 0;
+  const waitingNode = useFlash(waiting);
   return (
     <div className={`msgbar${tools ? ' has-tools' : ''}`}>
       <span ref={agentNode} id="agent-state" role="status">{agent}</span>
       <button type="button" className="btn btn--sm btn--danger" data-do="stop-all" id="stop-all" hidden={!state?.agentAccess || state.agentsStopped}>Stop semua agent</button>
+      {waiting > 0 && <button type="button" ref={waitingNode} className="pill pill--warn needs-chip" data-tab="agents" title="Buka daftar Perlu Anda di Agent">{`Perlu Anda · ${waiting}`}</button>}
       <Tray state={state} />
       <span id="status" className="toast" role="status" aria-live="polite" ref={node}>{ui.status.text}</span>
       <span ref={alert} id="notice" role="alert" title={notice}>{notice}</span>
@@ -675,7 +739,7 @@ function DialogFields({ fields, categories }) {
 function Dialog() {
   const node = useRef(null), d = ui.dialog;
   useLayoutEffect(() => {
-    connectDialog(() => gsap.to(node.current, { scale: 0.94, opacity: 0, duration: 0.2, ease: 'power2.in' }).then(() => gsap.set(node.current, { clearProps: 'transform,opacity' })));
+    connectDialog(() => gsap.to(node.current, { scale: 0.94, opacity: 0, duration: motionDur(0.2), ease: 'power2.in' }).then(() => gsap.set(node.current, { clearProps: 'transform,opacity' })));
   }, []);
   useLayoutEffect(() => {
     if (!d || motionDur(1) === 0) return;
