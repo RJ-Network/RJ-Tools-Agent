@@ -314,6 +314,7 @@ function Tasks({ state }) {
   const visible = ui.tab === 'tasks';
   const root = useReveal(visible);
   const tasks = state?.tasks ?? [];
+  const schedules = state?.schedules ?? [];
   const label = id => state?.accounts.find(a => a.id === id)?.label ?? id;
   return (
     <section id="tab-tasks" className="sidetab" aria-label="Tugas" hidden={!visible} ref={root}>
@@ -340,6 +341,25 @@ function Tasks({ state }) {
           );
         })}
         {!tasks.length && <li className="muted">Belum ada tugas.</li>}
+      </ul>
+      <h3 className="section-label"><span>Jadwal</span><span>{schedules.length}</span></h3>
+      <p className="muted">Setiap hari pada jam PC ini: masukkan tugas ke antrean, atau putar skrip rekaman di akun yang dipilih. Jadwal hanya berjalan saat aplikasi terbuka; yang terlambat lebih dari 15 menit dilewati sampai besok. Skrip tempel tidak bisa dijadwalkan.</p>
+      <div className="actions">
+        <button type="button" className="btn btn--sm" data-do="schedule-task"><Icon name="plus" size="sm" />Jadwalkan tugas</button>
+        <button type="button" className="btn btn--sm" data-do="schedule-recording" disabled={!state?.recordings?.length} title={state?.recordings?.length ? undefined : 'Belum ada skrip rekaman'}><Icon name="plus" size="sm" />Jadwalkan rekaman</button>
+      </div>
+      <ul id="schedules" aria-label="Daftar jadwal">
+        {schedules.map(j => (
+          <li data-schedule={j.id} key={j.id}>
+            <span className="pill pill--info">{j.time}</span>
+            <span className="cell__text meta">
+              <b>{j.kind === 'tugas' ? j.target : `Putar "${state.recordings.find(r => r.id === j.target)?.name ?? j.target}"`}</b>
+              <small>{j.kind === 'tugas' ? 'Tugas baru ke antrean' : j.accounts.map(label).join(', ')}{j.lastRun ? ` · terakhir ${j.lastRun}` : ''}</small>
+            </span>
+            <button type="button" className="ibtn ibtn--sm ibtn--flat" data-do="schedule-delete" data-id={j.id} aria-label={`Hapus jadwal ${j.time}`} title="Hapus jadwal"><Icon name="trash" /></button>
+          </li>
+        ))}
+        {!schedules.length && <li className="muted">Belum ada jadwal.</li>}
       </ul>
     </section>
   );

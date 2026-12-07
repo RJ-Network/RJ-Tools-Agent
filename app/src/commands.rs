@@ -54,6 +54,7 @@ pub async fn get_state(app: AppHandle, shared: State<'_, Shared>) -> R<Value> {
         // Names and sizes only: the shell re-reads the state often, and a script can be half a million characters.
         "scripts": data.scripts.iter().map(|s| json!({ "id": s.id, "name": s.name, "length": s.code.chars().count() })).collect::<Vec<_>>(),
         "tasks": data.tasks,
+        "schedules": data.schedules,
         // The content stays in the store: the shell asks for one text when the user copies it.
         "materials": data.materials.iter().map(|m| json!({ "id": m.id, "name": m.name, "kind": m.kind,
             "detail": if m.kind == "file" { m.value.clone() } else { format!("{} karakter", m.value.chars().count()) } })).collect::<Vec<_>>(),
@@ -482,6 +483,44 @@ pub async fn record_stop(app: AppHandle, shared: State<'_, Shared>, name: Option
     let Some(name) = name else { return Ok(()) };
     let sealed = secret::protect(&serde_json::to_string(&steps).map_err(|e| e.to_string())?)?;
     lock(&shared.store).change(|s| s.add_recording(&name, steps.len(), sealed)).map(|_| ())
+}
+
+#[tauri::command]
+pub async fn add_schedule(shared: State<'_, Shared>, kind: String, target: String, accounts: Vec<String>, time: String) -> R<()> {
+    lock(&shared.store).change(|s| s.add_schedule(&kind, &target, &accounts, &time)).map(|_| ())
+}
+
+#[tauri::command]
+pub async fn delete_schedule(shared: State<'_, Shared>, id: String) -> R<()> {
+    lock(&shared.store).change(|s| s.delete_schedule(&id))
+}
+
+/// Jadwal: every 20 seconds, run what is due by this PC's clock. Its own thread, for the life of the app.
+pub fn run_schedules(app: AppHandle) {
+    loop {
+        std::thread::sleep(std::time::Duration::from_secs(20));
+        let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+        let today = format!("{:04}-{:02}-{:02}", t.wYear, t.wMonth, t.wDay);
+        let shared = tauri::Manager::state::<Shared>(&app);
+        let due = lock(&shared.store).change(|s| Ok::<_, String>(s.take_due(&today, u32::from(t.wHour) * 60 + u32::from(t.wMinute))));
+        for schedule in due.unwrap_or_default() {
+            if let Err(err) = run_schedule(&app, &shared, &schedule) {
+                panels::notice(&app, format!("Jadwal {} tidak berjalan: {err}", schedule.time));
+            }
+        }
+    }
+}
+
+fn run_schedule(app: &AppHandle, shared: &Shared, schedule: &store::Schedule) -> R<()> {
+    if schedule.kind == "tugas" {
+        lock(&shared.store).change(|s| s.add_task(&schedule.target, None, agent::now()))?;
+        panels::notice(app, format!("Jadwal {}: tugas \"{}\" masuk antrean.", schedule.time, schedule.target));
+        return Ok(());
+    }
+    let recording = lock(&shared.store).state.recordings.iter().find(|r| r.id == schedule.target).cloned().ok_or_else(store::missing_recording)?;
+    let steps: Vec<serde_json::Value> = serde_json::from_str(&secret::unprotect(&recording.steps)?).map_err(|e| e.to_string())?;
+    crate::sync::play(app, &recording.name, steps, schedule.accounts.clone());
+    Ok(())
 }
 
 #[tauri::command]

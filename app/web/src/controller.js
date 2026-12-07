@@ -1012,6 +1012,31 @@ const actions = {
     text: 'Bahan hilang dari daftar. File di disk tidak ikut terhapus.',
     submit: async () => { await invoke('delete_material', { id }); say('Bahan dihapus.'); await refresh(); },
   }),
+  'schedule-task': () => ask({
+    title: 'Jadwalkan tugas', ok: 'Simpan',
+    text: 'Setiap hari pada jam ini, tugas masuk antrean untuk diambil agent.',
+    fields: [{ name: 'time', label: 'Jam (JJ:MM)', max: 5, placeholder: '08:30' }, { name: 'target', label: 'Tugas', max: 1000 }],
+    submit: async v => { await invoke('add_schedule', { kind: 'tugas', target: v.target, accounts: [], time: v.time }); say('Jadwal disimpan.'); await refresh(); },
+  }),
+  'schedule-recording': () => ask({
+    title: 'Jadwalkan rekaman', ok: 'Simpan',
+    text: 'Setiap hari pada jam ini, rekaman diputar di akun yang dicentang. Panelnya harus terbuka dan aktif saat itu.',
+    fields: [
+      { name: 'time', label: 'Jam (JJ:MM)', max: 5, placeholder: '08:30' },
+      { name: 'target', label: 'Skrip rekaman', options: ui.state.recordings.map(r => ({ value: r.id, label: r.name })), value: ui.state.recordings[0]?.id },
+      ...ui.state.accounts.map(a => ({ name: `acc:${a.id}`, label: a.label, type: 'check' })),
+    ],
+    submit: async v => {
+      const accounts = Object.keys(v).filter(k => k.startsWith('acc:')).map(k => k.slice(4));
+      await invoke('add_schedule', { kind: 'rekaman', target: v.target, accounts, time: v.time });
+      say('Jadwal disimpan.');
+      await refresh();
+    },
+  }),
+  'schedule-delete': (_, id) => ask({
+    title: 'Hapus jadwal ini?', ok: 'Hapus', danger: true,
+    submit: async () => { await invoke('delete_schedule', { id }); say('Jadwal dihapus.'); await refresh(); },
+  }),
   'task-retry': async (_, id) => { await invoke('retry_task', { id }); say('Tugas masuk antrean lagi.'); await refresh(); },
   'task-delete': (_, id) => ask({
     title: 'Hapus tugas ini?', ok: 'Hapus', danger: true,

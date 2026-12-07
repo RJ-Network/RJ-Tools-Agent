@@ -1,5 +1,5 @@
 // Tugas (Antrean) and Bahan in the real app: the user queues tasks, two MCP agents take them in order and report back;
-// the user keeps texts and files ready, an agent reads them.
+// the user keeps texts and files ready, an agent reads them; a schedule queues a task by the clock.
 // Temporary data dir (its own pipe name, so a running app is not touched).
 // usage: node tests/e2e/tasks.mjs <rj-tools.exe built with --features e2e> <rj-mcp.exe>
 import { spawn } from 'node:child_process';
@@ -97,6 +97,18 @@ try {
     assert.ok((await one.call('get_material', { material: logo.id })).text.includes('logo.png'));
     await invoke('delete_material', { id: text.id });
     assert.equal((await state()).materials.length, 1);
+  });
+
+  await check('Jadwal: a task scheduled for this minute is queued once by the app clock', async () => {
+    const now = new Date(), time = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+    await assert.rejects(invoke('add_schedule', { kind: 'tugas', target: 'x', accounts: [], time: 'pagi' }));
+    await invoke('add_schedule', { kind: 'tugas', target: 'Laporan harian', accounts: [], time });
+    await until(async () => (await state()).tasks.some(t => t.title === 'Laporan harian'), 'scheduled task queued', 45000);
+    const s = await state();
+    assert.ok(s.schedules[0].lastRun, 'marked as run today');
+    await sleep(25000); // one more tick of the clock thread
+    assert.equal((await state()).tasks.filter(t => t.title === 'Laporan harian').length, 1, 'once a day');
+    await invoke('delete_schedule', { id: s.schedules[0].id });
   });
 } finally {
   console.log(`passed=${passed} failed=${failed}`);

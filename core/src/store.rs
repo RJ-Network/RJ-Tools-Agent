@@ -20,6 +20,10 @@ pub const MAX_SCRIPTS: usize = 30;
 pub const MAX_TASKS: usize = 200;
 /// Bahan kept, texts and files together.
 pub const MAX_MATERIALS: usize = 100;
+/// Jadwal entries.
+pub const MAX_SCHEDULES: usize = 30;
+/// A schedule still runs this many minutes after its time, for a PC that woke up or an app opened a little late.
+pub const SCHEDULE_GRACE: u32 = 15;
 /// Accounts one bulk action may touch (create, import).
 pub const MAX_BULK: usize = 200;
 pub const SLOTS: usize = 3;
@@ -86,6 +90,27 @@ pub struct Material {
     pub name: String,
     pub kind: String,
     pub value: String,
+}
+
+/// Jadwal: every day at `time` ("HH:MM", this PC's clock) add a task (`kind` "tugas", `target` its text)
+/// or play a recording (`kind` "rekaman", `target` its id) in `accounts`. Runs only while the app is open.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Schedule {
+    pub id: String,
+    pub kind: String,
+    pub target: String,
+    pub accounts: Vec<String>,
+    pub time: String,
+    /// The day ("YYYY-MM-DD") it last ran, so it runs once a day.
+    pub last_run: Option<String>,
+}
+
+/// "8:05" or "08:05" as minutes since midnight.
+pub fn day_minute(time: &str) -> Option<u32> {
+    let (h, m) = time.trim().split_once(':')?;
+    let (h, m): (u32, u32) = (h.parse().ok()?, m.parse().ok()?);
+    (h < 24 && m < 60).then_some(h * 60 + m)
 }
 
 /// One task in Tugas (Antrean): the user writes it, an agent takes it, works on it and reports back.
@@ -160,6 +185,8 @@ pub struct State {
     pub tasks: Vec<Task>,
     /// Bahan, in the order the user added them.
     pub materials: Vec<Material>,
+    /// Jadwal, in the order the user added them.
+    pub schedules: Vec<Schedule>,
     pub view: View,
     pub slots: [Option<View>; SLOTS],
     pub downloads: Vec<Download>,
@@ -536,7 +563,54 @@ impl State {
     pub fn delete_recording(&mut self, id: &str) -> Result<(), String> {
         let at = self.recordings.iter().position(|r| r.id == id).ok_or_else(missing_recording)?;
         self.recordings.remove(at);
+        self.schedules.retain(|s| !(s.kind == "rekaman" && s.target == id));
         Ok(())
+    }
+
+    pub fn add_schedule(&mut self, kind: &str, target: &str, accounts: &[String], time: &str) -> Result<String, String> {
+        let minute = day_minute(time).ok_or("Jam ditulis JJ:MM, misalnya 08:30.")?;
+        match kind {
+            "tugas" if target.trim().is_empty() || target.trim().chars().count() > 1000 => return Err("Isi tugas wajib diisi, paling panjang 1000 karakter.".into()),
+            "tugas" => {}
+            "rekaman" => {
+                self.recordings.iter().find(|r| r.id == target).ok_or_else(missing_recording)?;
+                if accounts.is_empty() {
+                    return Err("Pilih akun tempat rekaman diputar.".into());
+                }
+                for id in accounts {
+                    self.account(id)?;
+                }
+            }
+            _ => return Err("Jenis jadwal tidak dikenal.".into()),
+        }
+        if self.schedules.len() >= MAX_SCHEDULES {
+            return Err(format!("Paling banyak {MAX_SCHEDULES} jadwal."));
+        }
+        let id = format!("j-{}", &new_id()?[..8]);
+        let target = if kind == "tugas" { target.trim() } else { target };
+        let accounts = if kind == "rekaman" { accounts.to_vec() } else { Vec::new() };
+        self.schedules.push(Schedule { id: id.clone(), kind: kind.into(), target: target.into(), accounts, time: format!("{:02}:{:02}", minute / 60, minute % 60), last_run: None });
+        Ok(id)
+    }
+
+    pub fn delete_schedule(&mut self, id: &str) -> Result<(), String> {
+        let at = self.schedules.iter().position(|s| s.id == id).ok_or("Jadwal tidak ada.")?;
+        self.schedules.remove(at);
+        Ok(())
+    }
+
+    /// The schedules to run now, each marked as run today. One that is more than SCHEDULE_GRACE minutes late
+    /// waits for tomorrow: a PC that was off in the morning does not replay it in the evening.
+    pub fn take_due(&mut self, today: &str, minute: u32) -> Vec<Schedule> {
+        let mut due = Vec::new();
+        for s in &mut self.schedules {
+            let Some(at) = day_minute(&s.time) else { continue };
+            if s.last_run.as_deref() != Some(today) && (at..at + SCHEDULE_GRACE).contains(&minute) {
+                s.last_run = Some(today.into());
+                due.push(s.clone());
+            }
+        }
+        due
     }
 
     /// A file's path is checked by the caller, which can see the disk.
@@ -1092,6 +1166,23 @@ b", "a.example.org", ""),
         std::fs::write(&path, r#"{"version":1,"accounts":[{"id":"a","profile":"00000000000000000000000000000000","label":"Lama","site":"generic","startUrl":"https://a.com/","domains":["a.com"]}],"categories":[],"view":{"preset":"2","panels":["a"],"widths":[1,1],"maximized":null}}"#).unwrap();
         let (store, warning) = Store::open(&path).unwrap();
         assert_eq!((warning, store.state.modules.len(), store.state.accounts.len()), (None, 0, 1));
+    }
+
+    #[test]
+    fn schedules_run_once_a_day_and_only_near_their_time() {
+        let mut s = State::default();
+        assert_eq!((day_minute("08:30"), day_minute("8:05"), day_minute("24:00"), day_minute("08:7x"), day_minute("08:300")), (Some(510), Some(485), None, None, None));
+        let task = s.add_schedule("tugas", " Cek pesan ", &[], "8:30").unwrap();
+        assert_eq!((s.schedules[0].time.as_str(), s.schedules[0].target.as_str()), ("08:30", "Cek pesan"));
+        assert!(s.add_schedule("tugas", "x", &[], "pagi").is_err());
+        assert!(s.add_schedule("rekaman", "r-tidak", &[], "09:00").is_err(), "unknown recording");
+        assert!(s.take_due("2026-12-08", 509).is_empty(), "too early");
+        assert_eq!(s.take_due("2026-12-08", 512).len(), 1);
+        assert!(s.take_due("2026-12-08", 513).is_empty(), "once a day");
+        assert!(s.take_due("2026-12-09", 510 + SCHEDULE_GRACE).is_empty(), "too late today, waits for tomorrow");
+        assert_eq!(s.take_due("2026-12-10", 510).len(), 1);
+        s.delete_schedule(&task).unwrap();
+        assert!(s.schedules.is_empty());
     }
 
     #[test]

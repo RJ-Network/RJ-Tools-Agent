@@ -23,6 +23,8 @@
     "allow-add-material",
     "allow-get-material",
     "allow-delete-material",
+    "allow-add-schedule",
+    "allow-delete-schedule",
     "allow-play-recording",
     "allow-stop-playback",
     "allow-set-download-dir",

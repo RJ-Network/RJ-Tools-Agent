@@ -37,7 +37,7 @@ button.tab { border: 0; }
 #accounts, #downloads, #sites { display: flex; flex: 1; flex-direction: column; gap: 2px; min-height: 0; overflow: auto; }
 #accounts .group { flex: none; }
 #accounts ul { display: flex; flex-direction: column; gap: 2px; }
-#accounts .section-label { display: flex; justify-content: space-between; gap: 8px; margin: 8px 8px 4px; overflow-wrap: anywhere; }
+:is(#accounts, .sidetab) .section-label { display: flex; justify-content: space-between; gap: 8px; margin: 8px 8px 4px; overflow-wrap: anywhere; }
 #accounts .group:first-child .section-label { margin-top: 2px; }
 #accounts li { flex: none; border-radius: 16px; transition: background-color .2s var(--ease), box-shadow .2s var(--ease); }
 #accounts li.open { background: var(--card-2); box-shadow: inset 0 0 0 1px var(--line); }
@@ -411,9 +411,9 @@ body[data-room] :is(#grid, #pending, .shell > .top .head__actions, .dock #rail) 
 @media (max-width: 880px) { body[data-room] .side { padding: 14px; } }
 
 /* Skrip rekaman: list and the recording indicator in the status bar */
-#scripts, #recordings, #tasks, #materials { display: flex; flex-direction: column; flex: none; }
-:is(#scripts, #recordings, #tasks, #materials) li { flex: none; display: flex; align-items: center; gap: 6px; padding: 8px 4px; border-bottom: 1px solid var(--line); font-size: var(--fs-xs); }
-:is(#scripts, #recordings, #tasks, #materials) .meta { flex: 1; min-width: 0; }
+#scripts, #recordings, #tasks, #materials, #schedules { display: flex; flex-direction: column; flex: none; }
+:is(#scripts, #recordings, #tasks, #materials, #schedules) li { flex: none; display: flex; align-items: center; gap: 6px; padding: 8px 4px; border-bottom: 1px solid var(--line); font-size: var(--fs-xs); }
+:is(#scripts, #recordings, #tasks, #materials, #schedules) .meta { flex: 1; min-width: 0; }
 .task__result { white-space: pre-wrap; color: var(--ink); }
 .rec-chip { display: inline-flex; align-items: center; gap: 8px; font-weight: 600; }
 .rec-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--bad); animation: rec-blink 1.2s steps(2, jump-none) infinite; }

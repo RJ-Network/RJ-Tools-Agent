@@ -4,7 +4,7 @@ const COMMANDS: &[&str] = &[
     "place_panels", "sleep_panel", "wake_panel", "close_panel", "panel_action", "snapshot_panels", "reveal_download", "dismiss_notice",
     "stop_agents", "resume_agents", "get_agent_log", "add_category", "rename_category", "delete_category", "set_account_category", "save_categories",
     "import_cookie_text", "save_site", "delete_site",
-    "set_sync_control","save_script", "get_script", "delete_script", "run_script", "record_start", "record_stop", "delete_recording", "add_task", "retry_task", "delete_task", "add_material", "get_material", "delete_material", "play_recording", "stop_playback",
+    "set_sync_control","save_script", "get_script", "delete_script", "run_script", "record_start", "record_stop", "delete_recording", "add_task", "retry_task", "delete_task", "add_material", "get_material", "delete_material", "add_schedule", "delete_schedule", "play_recording", "stop_playback",
     "set_download_dir", "set_data_dir",
     "save_credentials", "reveal_password", "create_accounts", "rename_accounts", "move_accounts_platform", "set_accounts_category", "delete_accounts", "export_accounts", "preview_import", "apply_import",
 ];
