@@ -200,7 +200,7 @@ Uji ujung-ke-ujung menjalankan aplikasi sungguhan dengan folder data sementara, 
 ```powershell
 cargo build -p rj-tools -p rj-mcp --features rj-tools/e2e --locked
 node tests/e2e/concurrent.mjs target\debug\rj-tools.exe target\debug\rj-mcp.exe
-node tests/e2e/recording.mjs target\debugj-tools.exe target\debugj-mcp.exe
+node tests/e2e/recording.mjs target\debug\rj-tools.exe target\debug\rj-mcp.exe
 j-tools.exe targetdebug
 j-mcp.exe
 ```
