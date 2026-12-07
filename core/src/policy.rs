@@ -49,7 +49,9 @@ pub fn parse_start_url(input: &str) -> Result<Url, String> {
     if text.is_empty() || text.len() > 2000 {
         return Err("Alamat situs wajib diisi.".into());
     }
-    let with_scheme = if text.contains("://") { text.to_string() } else { format!("https://{text}") };
+    // A "://" further on, in the path or query, is not a scheme.
+    let has_scheme = text.find("://").is_some_and(|at| !text[..at].contains(['/', '?', '#']));
+    let with_scheme = if has_scheme { text.to_string() } else { format!("https://{text}") };
     let mut url = Url::parse(&with_scheme).map_err(|_| "Alamat situs tidak valid.".to_string())?;
     if url.host_str().is_none() || !panel_may_navigate(&url) || !matches!(url.scheme(), "http" | "https") {
         return Err("Alamat situs tidak diizinkan.".into());
@@ -334,6 +336,7 @@ mod tests {
     fn start_url_is_https_without_secrets() {
         assert_eq!(parse_start_url("example.com/a?token=SECRET#frag").unwrap().as_str(), "https://example.com/a");
         assert!(parse_start_url("http://127.0.0.1:8791/panel.html").is_ok());
+        assert_eq!(parse_start_url("example.com/login?next=https://example.com/home").unwrap().as_str(), "https://example.com/login");
         for bad in ["", "http://example.com", "https://user:pw@example.com", "file:///c:/x", "http://tauri.localhost", "https://x.localhost", "ftp://a.com"] {
             assert!(parse_start_url(bad).is_err(), "{bad}");
         }

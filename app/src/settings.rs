@@ -49,7 +49,9 @@ pub fn folder(text: &str) -> Result<PathBuf, String> {
 }
 
 fn inside(path: &Path, folder: &Path) -> bool {
-    let (path, folder) = (path.to_string_lossy().to_lowercase(), folder.to_string_lossy().to_lowercase());
+    // Windows takes "/" as a separator too.
+    let text = |p: &Path| p.to_string_lossy().to_lowercase().replace('/', "\\");
+    let (path, folder) = (text(path), text(folder));
     let folder = folder.trim_end_matches('\\');
     path == folder || path.starts_with(&format!("{folder}\\"))
 }
@@ -122,6 +124,7 @@ mod tests {
         std::fs::create_dir_all(&cur).unwrap();
         std::fs::create_dir_all(&other).unwrap();
         assert!(check_new_data_dir(&cur, &cur.join("sub")).is_err());
+        assert!(check_new_data_dir(&cur, &PathBuf::from(format!("{}/sub", cur.display()).replace('\\', "/"))).is_err());
         assert!(check_new_data_dir(&cur, &root).is_err());
         assert!(check_new_data_dir(&cur, &other).is_ok());
         std::fs::write(other.join("x"), "1").unwrap();

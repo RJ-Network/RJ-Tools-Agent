@@ -52,12 +52,18 @@ fn boot_dir() -> PathBuf {
 /// any file is opened; the old folder stays. A failed copy is dropped, not retried at every start.
 fn data_dir(boot: &std::path::Path) -> (PathBuf, Option<String>) {
     if cfg!(feature = "e2e") {
+        require_single_instance(boot);
         return (boot.to_path_buf(), None);
     }
     let settings = settings::load(boot);
     let current = settings.data_dir.clone().unwrap_or_else(|| boot.to_path_buf());
+    // Before the move: a copy taken while another instance still writes would be stale, or fail and drop the move.
+    require_single_instance(&current);
     if let Some(to) = settings.move_data_to.clone() {
         let copied = settings::migrate(&current, &to);
+        if copied.is_ok() {
+            require_single_instance(&to);
+        }
         let _ = settings::update(boot, |s| {
             s.move_data_to = None;
             if copied.is_ok() {
@@ -107,7 +113,6 @@ fn main() {
     let boot = boot_dir();
     let (data, moved) = data_dir(&boot);
     let settings = settings::load(&boot);
-    require_single_instance(&data);
     let sites = rj_core::sites::load(registry::SITES).unwrap_or_else(|e| fail(&e));
     let (mut store, warning) = Store::open(&data.join("state.json")).unwrap_or_else(|e| fail(&e));
     if !store.state.platforms_seeded {

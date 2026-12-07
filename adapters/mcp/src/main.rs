@@ -354,6 +354,10 @@ impl Order {
             Some(panels) => {
                 for panel in panels {
                     let calls = self.panels.entry(panel).or_default();
+                    // A panel named twice: a call must never wait for itself.
+                    if calls.last().is_some_and(|call| Arc::ptr_eq(call, &me)) {
+                        continue;
+                    }
                     before.append(calls);
                     calls.push(me.clone());
                 }
@@ -518,6 +522,15 @@ mod tests {
         assert!(before.len() == 1 && Arc::ptr_eq(&before[0], &all));
         assert_eq!(call("batch", json!({ "all": true })), None);
         assert_eq!(call("batch", json!({ "panels": ["a", "b"] })), Some(vec!["a".into(), "b".into()]));
+    }
+
+    #[test]
+    fn a_batch_that_names_a_panel_twice_does_not_wait_for_itself() {
+        let mut order = Order::default();
+        let (before, me) = order.enter(Some(vec!["a".into(), "b".into(), "a".into()]));
+        assert!(before.is_empty());
+        let (before, _) = order.enter(Some(vec!["a".into()]));
+        assert!(before.len() == 1 && Arc::ptr_eq(&before[0], &me));
     }
 
     #[test]

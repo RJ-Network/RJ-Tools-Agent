@@ -377,6 +377,8 @@ pub async fn apply_import(shared: State<'_, Shared>, text: String, passphrase: O
         let mut out = vec![];
         for (row, plan) in parsed.rows.iter().zip(plans) {
             let report = |status: &str, reason: Option<String>| json!({ "label": row.label, "status": status, "reason": reason });
+            // A row that fails halfway leaves nothing behind (no account without its login, no empty category).
+            let before = s.clone();
             let outcome = (|| -> R<Value> {
                 if let accounts_io::Plan::Invalid(why) = &plan {
                     return Ok(report("failed", Some(why.clone())));
@@ -410,7 +412,10 @@ pub async fn apply_import(shared: State<'_, Shared>, text: String, passphrase: O
                 s.set_credentials(&id, row.username.as_deref(), secret.map(Some))?;
                 Ok(report(if matches!(plan, accounts_io::Plan::Duplicate(_)) { "updated" } else { "created" }, None))
             })();
-            out.push(outcome.unwrap_or_else(|e| report("failed", Some(e))));
+            out.push(outcome.unwrap_or_else(|e| {
+                *s = before;
+                report("failed", Some(e))
+            }));
         }
         Ok(out)
     })?;

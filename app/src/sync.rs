@@ -192,6 +192,9 @@ fn agent_busy(app: &AppHandle, account: &str) -> bool {
 
 /// Capture is on exactly in the selected panels that are open and awake.
 fn reconcile(app: &AppHandle) {
+    // One at a time: two checks that overlap would both hook a panel, and every action of it would be mirrored twice.
+    static ONE: Mutex<()> = Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let (wanted, stale): (Vec<String>, Vec<String>) = with(app, |s| {
         let hooked = |id: &String| s.hooks.get(id).is_some_and(|h| h.on);
         let selected = if s.enabled { s.accounts.clone() } else { vec![] };

@@ -41,15 +41,37 @@
     send(m);
     moveWait = setTimeout(flushMove, 60);
   }, true);
+  // A press beside an open dialog that closes it (at once, or a moment later after its animation) is sent as Escape:
+  // in a follower the same spot may lie inside its dialog, or on something else.
+  let watched = null, watchRound = 0;
+  const DIALOGS = 'dialog,[role="dialog"],[role="menu"],[role="listbox"],[popover]';
+  const closedOne = () => {
+    if (!watched || watched.every(d => d.checkVisibility())) return false;
+    watched = null;
+    send({ kind: 'escape', page: page() });
+    return true;
+  };
+  const watch = (round, left) => setTimeout(() => {
+    if (round !== watchRound || closedOne()) return;
+    if (left > 1) watch(round, left - 1);
+    else watched = null;
+  }, 50);
   addEventListener('mousedown', e => {
     if (!clean(e)) return;
     if (e.button === 0) {
       const n = inner(e);
       down = n && safe(n) ? { x: e.clientX, y: e.clientY, path: [{ fx: e.clientX / innerWidth, fy: e.clientY / innerHeight }], dragging: false } : null;
-      if (!e.shiftKey) send({ kind: 'down' });
+      if (!e.shiftKey) {
+        send({ kind: 'down' });
+        const open = [...document.querySelectorAll(DIALOGS)].filter(d => d.getAttribute('aria-hidden') !== 'true' && d.checkVisibility() && !d.contains(e.target));
+        watched = open.length ? open : null;
+        watchRound++;
+        if (watched) watch(watchRound, 8);
+      }
     }
   }, true);
   addEventListener('mouseup', e => {
+    if (e.isTrusted && e.button === 0) closedOne();
     const d = down;
     down = null;
     if (!d || !d.dragging || e.button !== 0 || !e.isTrusted) return;

@@ -27,6 +27,8 @@ pub struct Entry {
 pub struct Log {
     path: PathBuf,
     lines: usize,
+    /// The file ends in a cut-off line: the next entry must start on a line of its own.
+    torn: bool,
 }
 
 fn read(path: &Path) -> std::io::Result<Vec<Entry>> {
@@ -41,8 +43,9 @@ fn read(path: &Path) -> std::io::Result<Vec<Entry>> {
 impl Log {
     /// Opens the log and drops entries older than `KEEP_DAYS`.
     pub fn open(path: &Path, now: u64) -> std::io::Result<Log> {
-        let mut log = Log { path: path.to_path_buf(), lines: 0 };
+        let mut log = Log { path: path.to_path_buf(), lines: 0, torn: false };
         log.trim(now)?;
+        log.torn = std::fs::read(path).is_ok_and(|bytes| bytes.last().is_some_and(|b| *b != b'\n'));
         Ok(log)
     }
 
@@ -62,6 +65,7 @@ impl Log {
             }
             std::fs::write(&tmp, text)?;
             std::fs::rename(&tmp, &self.path)?;
+            self.torn = false;
         }
         Ok(())
     }
@@ -73,9 +77,13 @@ impl Log {
         if let Some(dir) = self.path.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        let mut line = serde_json::to_vec(entry)?;
+        let mut line = if self.torn { vec![b'\n'] } else { vec![] };
+        serde_json::to_writer(&mut line, entry)?;
         line.push(b'\n');
+        // A write that fails halfway may leave a cut-off line behind.
+        self.torn = true;
         std::fs::OpenOptions::new().create(true).append(true).open(&self.path)?.write_all(&line)?;
+        self.torn = false;
         self.lines += 1;
         Ok(())
     }
@@ -114,11 +122,24 @@ mod tests {
     }
 
     #[test]
+    fn an_entry_added_after_a_cut_off_line_is_still_read() {
+        let dir = std::env::temp_dir().join(format!("rj-core-tornlog-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("agent-log.jsonl");
+        std::fs::write(&path, "{\"time\":1,\"ag").unwrap();
+        let mut log = Log::open(&path, 5).unwrap();
+        log.add(&entry(5)).unwrap();
+        assert_eq!(log.recent(10).unwrap(), [entry(5)]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn an_unwritable_log_is_an_error() {
         let dir = std::env::temp_dir().join(format!("rj-core-nolog-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("file"), "x").unwrap();
-        let mut log = Log { path: dir.join("file").join("agent-log.jsonl"), lines: 0 };
+        let mut log = Log { path: dir.join("file").join("agent-log.jsonl"), lines: 0, torn: false };
         assert!(log.add(&entry(1)).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
     }

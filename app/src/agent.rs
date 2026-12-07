@@ -132,7 +132,14 @@ fn manage(app: &AppHandle, shared: &Shared, id: &str, command: &Manage) -> Resul
         // The gate holds the panel for this command, so no other one starts while it falls asleep.
         Manage::Sleep => panels::sleep(app, id).map(|_| done)?,
         Manage::Wake => panels::wake(app, id).map(|_| done)?,
-        Manage::Close => panels::close(app, id).map(|_| done)?,
+        Manage::Close => {
+            // Off the saved grid first, as the shell's own button does: its next read must not place the panel again.
+            lock(&shared.store).change(|s| {
+                s.remove_from_view(id);
+                Ok(())
+            })?;
+            panels::close(app, id).map(|_| done)?
+        }
         Manage::PanelAction { action } => panels::action(app, id, action).map(|_| done)?,
         Manage::AddCategory { name } => json!({ "category": lock(&shared.store).change(|s| s.add_category(name))? }),
         Manage::RenameCategory { category, name } => lock(&shared.store).change(|s| s.rename_category(category, name)).map(|_| done)?,

@@ -574,11 +574,12 @@ const mgrActions = {
   'mgr-open-panels': async () => {
     const ids = [...ui.mgr.sel];
     if (!ids.length) return;
-    const room = ui.state.maxInGrid;
+    // What is already in the grid counts: without it, one account too many fails the whole lot.
+    const room = Math.max(0, ui.state.maxInGrid - ui.state.view.panels.length);
     closeManager();
     await new Promise(done => setTimeout(done, 400));
     await setView(ids.slice(0, room).reduce(restored, ui.state.view), { glide: true });
-    say(ids.length > room ? `${room} panel dibuka (batas grid ${room} panel); ${ids.length - room} akun lain tidak dibuka.` : `${ids.length} panel dibuka.`);
+    say(ids.length > room ? `${room} panel dibuka (batas grid ${ui.state.maxInGrid} panel);${ids.length - room} akun lain tidak dibuka.` : `${ids.length} panel dibuka.`);
   },
   'mgr-rename': () => {
     const picked = selection();

@@ -372,15 +372,17 @@ pub fn park(app: &AppHandle, account: &str) -> Result<(), String> {
 /// Destroy the account's webview. Its profile stays on disk.
 pub fn close(app: &AppHandle, account: &str) -> Result<(), String> {
     app.state::<Shared>().gate.forget_page(account);
-    sync::panel_closed(app, account);
+    // The sync hook is dropped only after the panel left the live list: a check in between would hook the dying webview again.
     let Some(view) = webview(app, account) else {
         lock(&app.state::<Shared>().live).panels.remove(account);
+        sync::panel_closed(app, account);
         return Ok(());
     };
     let label = view.label().to_string();
     webview2::stop_downloads(&view).map_err(|e| format!("Unduhan panel tidak bisa dihentikan: {e}"))?;
     view.close().map_err(|e| e.to_string())?;
     lock(&app.state::<Shared>().live).panels.remove(account);
+    sync::panel_closed(app, account);
     for _ in 0..40 {
         if app.get_webview(&label).is_none() {
             return Ok(());

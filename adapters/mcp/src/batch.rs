@@ -233,10 +233,12 @@ fn one(ask: &Ask<'_>, agent: &str, tool: &str, panel: &str, args: &Map<String, V
                 std::thread::sleep(Duration::from_millis(300)); // let the page react before it is read
             }
             // The action is done whatever happens next, so a refused snapshot is a note, not a failure.
-            note = match refused("snapshot", request("snapshot", json!({}))) {
+            let after = match refused("snapshot", request("snapshot", json!({}))) {
                 Ok(snapshot) => short(snapshot, find),
                 Err(why) => format!("snapshot sesudahnya tidak didapat: {}", why.note),
             };
+            // A download's own result (the saved file) stays in front of the page.
+            note = if note.is_empty() { after } else { format!("{note}\n{after}") };
         }
         Ok(outcome("ok", note))
     };
