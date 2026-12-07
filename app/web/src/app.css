@@ -411,9 +411,10 @@ body[data-room] :is(#grid, #pending, .shell > .top .head__actions, .dock #rail) 
 @media (max-width: 880px) { body[data-room] .side { padding: 14px; } }
 
 /* Skrip rekaman: list and the recording indicator in the status bar */
-#scripts, #recordings { display: flex; flex-direction: column; flex: none; }
-:is(#scripts, #recordings) li { flex: none; display: flex; align-items: center; gap: 6px; padding: 8px 4px; border-bottom: 1px solid var(--line); font-size: var(--fs-xs); }
-:is(#scripts, #recordings) .meta { flex: 1; min-width: 0; }
+#scripts, #recordings, #tasks { display: flex; flex-direction: column; flex: none; }
+:is(#scripts, #recordings, #tasks) li { flex: none; display: flex; align-items: center; gap: 6px; padding: 8px 4px; border-bottom: 1px solid var(--line); font-size: var(--fs-xs); }
+:is(#scripts, #recordings, #tasks) .meta { flex: 1; min-width: 0; }
+.task__result { white-space: pre-wrap; color: var(--ink); }
 .rec-chip { display: inline-flex; align-items: center; gap: 8px; font-weight: 600; }
 .rec-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--bad); animation: rec-blink 1.2s steps(2, jump-none) infinite; }
 @keyframes rec-blink { 50% { opacity: .25; } }

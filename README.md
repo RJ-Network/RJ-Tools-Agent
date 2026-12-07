@@ -121,6 +121,7 @@ Halaman ini cocok untuk mencoba agent tanpa menyentuh situs sungguhan.
 | Panel | `set_view`, `sleep_panel`, `wake_panel`, `close_panel`, `panel_action` |
 | Akun | `add_account`, `delete_account`, `logout_account` |
 | Kategori | `add_category`, `rename_category`, `delete_category`, `set_category` |
+| Tugas | `take_task` (ambil tugas tertua di antrean), `finish_task` (lapor selesai atau gagal). Hanya agent yang mengambil tugas yang bisa melaporkannya. |
 | Banyak panel | `batch`: satu aksi di banyak panel. Tiap panel tetap lewat aturan yang sama dengan perintah tunggal. |
 
 Daftar ini dipegang `TOOLS` di [`core/src/gate.rs`](core/src/gate.rs). Tidak ada perintah untuk cookie, storage, atau menjalankan skrip bebas. `press` hanya menerima tombol tanpa modifier (lihat `KEYS` di file yang sama).
@@ -201,8 +202,7 @@ Uji ujung-ke-ujung menjalankan aplikasi sungguhan dengan folder data sementara, 
 cargo build -p rj-tools -p rj-mcp --features rj-tools/e2e --locked
 node tests/e2e/concurrent.mjs target\debug\rj-tools.exe target\debug\rj-mcp.exe
 node tests/e2e/recording.mjs target\debug\rj-tools.exe target\debug\rj-mcp.exe
-j-tools.exe targetdebug
-j-mcp.exe
+node tests/e2e/tasks.mjs target\debug\rj-tools.exe target\debug\rj-mcp.exe
 ```
 
 Cara pakai tiap skrip ada di baris komentar paling atas filenya di [`tests/e2e/`](tests/e2e).

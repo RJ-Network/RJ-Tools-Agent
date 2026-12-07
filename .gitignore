@@ -81,6 +81,7 @@
 !/tests/e2e/concurrent.mjs
 !/tests/e2e/snapshot-pointer.mjs
 !/tests/e2e/recording.mjs
+!/tests/e2e/tasks.mjs
 
 # Never, even if a line above is added by mistake. Later lines win.
 /spike/

@@ -16,6 +16,8 @@ pub const MAX_COLUMNS: usize = 9;
 /// User-made site modules; far more than anyone needs, and it keeps state.json small.
 pub const MAX_MODULES: usize = 50;
 pub const MAX_SCRIPTS: usize = 30;
+/// Tasks kept in the queue, finished ones included, until the user deletes them.
+pub const MAX_TASKS: usize = 200;
 /// Accounts one bulk action may touch (create, import).
 pub const MAX_BULK: usize = 200;
 pub const SLOTS: usize = 3;
@@ -74,6 +76,21 @@ pub struct Recording {
     pub steps: String,
 }
 
+/// One task in Tugas (Antrean): the user writes it, an agent takes it, works on it and reports back.
+/// `status`: "antre", "dikerjakan", "selesai" or "gagal".
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Task {
+    pub id: String,
+    pub title: String,
+    /// The account the task is about, if the user named one.
+    pub account: Option<String>,
+    pub status: String,
+    pub agent: Option<String>,
+    pub result: Option<String>,
+    pub created: u64,
+    pub updated: u64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Category {
     pub id: String,
@@ -127,6 +144,8 @@ pub struct State {
     pub scripts: Vec<Script>,
     /// Skrip rekaman. Never offered to agents.
     pub recordings: Vec<Recording>,
+    /// Tugas: the user's queue for agents, oldest first.
+    pub tasks: Vec<Task>,
     pub view: View,
     pub slots: [Option<View>; SLOTS],
     pub downloads: Vec<Download>,
@@ -203,6 +222,10 @@ pub fn script_source(code: &str) -> String {
         }
     }
     format!("{{\n{}\n}}", String::from_utf8(out).unwrap_or_else(|_| rest.to_string()))
+}
+
+pub fn missing_task() -> String {
+    "Tugas tidak ada.".to_string()
 }
 
 pub fn missing_recording() -> String {
@@ -499,6 +522,56 @@ impl State {
     pub fn delete_recording(&mut self, id: &str) -> Result<(), String> {
         let at = self.recordings.iter().position(|r| r.id == id).ok_or_else(missing_recording)?;
         self.recordings.remove(at);
+        Ok(())
+    }
+
+    pub fn add_task(&mut self, title: &str, account: Option<&str>, now: u64) -> Result<String, String> {
+        let title = title.trim();
+        if title.is_empty() || title.chars().count() > 1000 {
+            return Err("Isi tugas wajib diisi, paling panjang 1000 karakter.".into());
+        }
+        if let Some(id) = account {
+            self.account(id)?;
+        }
+        if self.tasks.len() >= MAX_TASKS {
+            return Err(format!("Paling banyak {MAX_TASKS} tugas. Hapus tugas yang sudah selesai dulu."));
+        }
+        let id = format!("t-{}", &new_id()?[..8]);
+        self.tasks.push(Task { id: id.clone(), title: title.into(), account: account.map(str::to_string), status: "antre".into(), agent: None, result: None, created: now, updated: now });
+        Ok(id)
+    }
+
+    /// The oldest waiting task goes to this agent. `None`: the queue is empty.
+    pub fn take_task(&mut self, agent: &str, now: u64) -> Option<Task> {
+        let task = self.tasks.iter_mut().find(|t| t.status == "antre")?;
+        task.status = "dikerjakan".into();
+        task.agent = Some(agent.into());
+        task.updated = now;
+        Some(task.clone())
+    }
+
+    /// Only the agent that took the task reports on it, once.
+    pub fn finish_task(&mut self, id: &str, agent: &str, ok: bool, result: &str, now: u64) -> Result<(), String> {
+        let task = self.tasks.iter_mut().find(|t| t.id == id).ok_or_else(missing_task)?;
+        if task.status != "dikerjakan" || task.agent.as_deref() != Some(agent) {
+            return Err("Tugas ini tidak sedang dikerjakan oleh agent ini.".into());
+        }
+        task.status = if ok { "selesai" } else { "gagal" }.into();
+        task.result = Some(result.chars().take(4000).collect()).filter(|r: &String| !r.trim().is_empty());
+        task.updated = now;
+        Ok(())
+    }
+
+    /// Back into the queue, as new.
+    pub fn retry_task(&mut self, id: &str, now: u64) -> Result<(), String> {
+        let task = self.tasks.iter_mut().find(|t| t.id == id).ok_or_else(missing_task)?;
+        (task.status, task.agent, task.result, task.updated) = ("antre".into(), None, None, now);
+        Ok(())
+    }
+
+    pub fn delete_task(&mut self, id: &str) -> Result<(), String> {
+        let at = self.tasks.iter().position(|t| t.id == id).ok_or_else(missing_task)?;
+        self.tasks.remove(at);
         Ok(())
     }
 
@@ -972,6 +1045,29 @@ b", "a.example.org", ""),
         std::fs::write(&path, r#"{"version":1,"accounts":[{"id":"a","profile":"00000000000000000000000000000000","label":"Lama","site":"generic","startUrl":"https://a.com/","domains":["a.com"]}],"categories":[],"view":{"preset":"2","panels":["a"],"widths":[1,1],"maximized":null}}"#).unwrap();
         let (store, warning) = Store::open(&path).unwrap();
         assert_eq!((warning, store.state.modules.len(), store.state.accounts.len()), (None, 0, 1));
+    }
+
+    #[test]
+    fn tasks_are_taken_in_order_and_finished_only_by_their_agent() {
+        let mut s = State::default();
+        let first = s.add_task(" Cek pesan baru ", None, 1).unwrap();
+        let second = s.add_task("Balas komentar", None, 2).unwrap();
+        assert!(s.add_task("  ", None, 3).is_err());
+        assert!(s.add_task("x", Some("tidak-ada"), 3).is_err());
+        let taken = s.take_task("satu", 4).unwrap();
+        assert_eq!((taken.id.as_str(), taken.title.as_str(), taken.status.as_str()), (first.as_str(), "Cek pesan baru", "dikerjakan"));
+        assert_eq!(s.take_task("dua", 5).unwrap().id, second);
+        assert!(s.take_task("tiga", 6).is_none(), "nothing left in the queue");
+        assert!(s.finish_task(&first, "dua", true, "", 7).is_err(), "another agent's task");
+        s.finish_task(&first, "satu", true, "3 pesan dibalas", 7).unwrap();
+        assert!(s.finish_task(&first, "satu", false, "", 8).is_err(), "only once");
+        s.finish_task(&second, "dua", false, "  ", 8).unwrap();
+        assert_eq!((s.tasks[0].status.as_str(), s.tasks[0].result.as_deref()), ("selesai", Some("3 pesan dibalas")));
+        assert_eq!((s.tasks[1].status.as_str(), s.tasks[1].result.as_deref()), ("gagal", None));
+        s.retry_task(&second, 9).unwrap();
+        assert_eq!((s.tasks[1].status.as_str(), &s.tasks[1].agent), ("antre", &None));
+        s.delete_task(&first).unwrap();
+        assert!(s.delete_task(&first).is_err());
     }
 
     #[test]

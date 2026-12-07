@@ -11,8 +11,9 @@ import { G, TOAST_OUT, ghostOut, cancelDialog, charCount, closeDialog, closeMenu
 /** What full access means. The user chose it; the app must not make it sound smaller. */
 const WARNING = 'Peringatan, akses penuh tanpa izin per akun: program apa pun di akun Windows Anda bisa tersambung tanpa didaftarkan, lalu membaca dan mengendalikan semua akun di semua situs. Termasuk mengirim, memposting, membayar, dan menghapus; mengisi password, kode, dan kartu; menambah, logout, dan menghapus akun; mengunggah file apa pun yang bisa Anda baca di PC ini, termasuk kunci dan data sesi; dan menyimpan unduhan, termasuk file program, ke folder mana pun kecuali folder Startup Windows. File program di tempat lain masih bisa dijalankan oleh Anda, Windows, atau aplikasi lain (misalnya lewat profil PowerShell atau folder XLSTART), jadi agent yang tertipu masih bisa mengambil alih PC ini. Halaman penipu bisa memancing agent melakukan semua itu, dan situs bisa membatasi akun Anda. Isi panel (teks dan gambar) dikirim ke aplikasi agent dan bisa diteruskan ke penyedia model AI-nya. Yang masih ada: tombol Stop, log, dan CAPTCHA tetap harus Anda selesaikan. RJ Tools tidak pernah membuka atau menjalankan file unduhan.';
 
-const TABS = [['accounts', 'Akun'], ['sites', 'Platform'], ['scripts', 'Skrip'], ['downloads', 'Unduhan'], ['agents', 'Agent']];
+const TABS = [['accounts', 'Akun'], ['sites', 'Platform'], ['scripts', 'Skrip'], ['tasks', 'Tugas'], ['downloads', 'Unduhan'], ['agents', 'Agent']];
 const PRESETS = [['1', '1 kolom', '1'], ['2', '2 kolom', '2'], ['2x2', '2×2', '2×2'], ['3', '3 kolom', '3']];
+const TASK_STATUS = { antre: ['antre', 'plain'], dikerjakan: ['dikerjakan', 'info'], selesai: ['selesai', 'good'], gagal: ['gagal', 'bad'] };
 const DOWNLOAD_STATUS = { running: ['berjalan', 'info'], done: ['selesai', 'good'], failed: ['gagal', 'bad'] };
 const STATUS_KEY = { terlihat: 'terlihat', 'hidup, tersembunyi': 'hidup', tidur: 'tidur', tersimpan: 'tersimpan' };
 
@@ -47,7 +48,7 @@ function TopTabs({ tab, counts }) {
     // Only when the tab or a count changes: calling it on every render would restart the slide.
     clipIndicator(pill.current, track.current.querySelector(selector), { animate: !first.current, radius: 999 });
     first.current = false;
-  }, [tab, counts.accounts, counts.sites, counts.scripts, counts.downloads]);
+  }, [tab, counts.accounts, counts.sites, counts.scripts, counts.tasks, counts.downloads]);
   useEffect(() => {
     const redraw = () => clipIndicator(pill.current, track.current.querySelector(`[aria-pressed="true"]`), { animate: false, radius: 999 });
     const observer = new ResizeObserver(redraw);
@@ -55,7 +56,7 @@ function TopTabs({ tab, counts }) {
     document.fonts?.ready.then(redraw);
     return () => observer.disconnect();
   }, []);
-  const label = (id, text, original) => <>{text}{counts[id] !== undefined && <span className="tab__count" id={original && id !== 'sites' ? `${id === 'accounts' ? 'account' : 'download'}-count` : undefined}>{counts[id]}</span>}</>;
+  const label = (id, text, original) => <>{text}{counts[id] !== undefined && <span className="tab__count" id={original && (id === 'accounts' || id === 'downloads') ? `${id === 'accounts' ? 'account' : 'download'}-count` : undefined}>{counts[id]}</span>}</>;
   return (
     <nav className="tabs nav" aria-label="Alat">
       <div className="tabs__track" ref={track}>
@@ -309,6 +310,41 @@ function Scripts({ state }) {
   );
 }
 
+function Tasks({ state }) {
+  const visible = ui.tab === 'tasks';
+  const root = useReveal(visible);
+  const tasks = state?.tasks ?? [];
+  const label = id => state?.accounts.find(a => a.id === id)?.label ?? id;
+  return (
+    <section id="tab-tasks" className="sidetab" aria-label="Tugas" hidden={!visible} ref={root}>
+      <RoomHead title="Tugas" />
+      <p className="muted">Antrean pekerjaan untuk agent. Tulis tugasnya, agent yang tersambung mengambil yang paling lama menunggu (take_task) lalu melaporkan hasilnya (finish_task). Tugas yang gagal muncul di Perlu Anda.</p>
+      <div className="actions"><button type="button" className="btn btn--sm btn--primary" data-do="task-add"><Icon name="plus" size="sm" />Tambah tugas</button></div>
+      <h3 className="section-label"><span>Antrean</span><span>{tasks.length}</span></h3>
+      <ul id="tasks" aria-label="Daftar tugas">
+        {tasks.map(t => {
+          const [text, tone] = TASK_STATUS[t.status] ?? [t.status, 'plain'];
+          return (
+            <li data-task={t.id} key={t.id}>
+              <span className="cell__text meta">
+                <b>{t.title}</b>
+                <small>{[t.account && label(t.account), t.agent && `agent ${t.agent}`, time(t.updated)].filter(Boolean).join(' · ')}</small>
+                {t.result && <small className="task__result">{t.result}</small>}
+              </span>
+              <span className={`pill pill--${tone}`}>{text}</span>
+              <span className="site__tools">
+                {t.status !== 'antre' && <button type="button" className="btn btn--sm" data-do="task-retry" data-id={t.id} title="Masukkan lagi ke antrean">Ulangi</button>}
+                <button type="button" className="ibtn ibtn--sm ibtn--flat" data-do="task-delete" data-id={t.id} aria-label={`Hapus tugas: ${t.title}`} title="Hapus tugas"><Icon name="trash" /></button>
+              </span>
+            </li>
+          );
+        })}
+        {!tasks.length && <li className="muted">Belum ada tugas.</li>}
+      </ul>
+    </section>
+  );
+}
+
 /** The head of a room: the tool's name, as on its tab, and a line on what it holds. */
 function RoomHead({ title, children }) {
   return <header className="room__head"><h2>{title}</h2>{children}</header>;
@@ -349,13 +385,14 @@ function Agents({ state }) {
   const root = useReveal(visible);
   const waiting = state?.accounts.filter(a => a.agent.needsUser) ?? [];
   const failed = state?.downloads.filter(d => d.status === 'failed') ?? [];
+  const failedTasks = state?.tasks?.filter(t => t.status === 'gagal') ?? [];
   const [find, setFind] = useState('');
   const q = find.trim().toLowerCase();
   const log = (ui.log ?? []).filter(e => !q || `${e.agent} ${e.account} ${e.tool} ${e.domain ?? ''} ${e.result}`.toLowerCase().includes(q));
   return (
     <section id="tab-agents" className="sidetab" aria-label="Akses agent AI" hidden={!visible} ref={root}>
       <RoomHead title="Agent" />
-      <h3 className="section-label"><span>Perlu Anda</span><span>{waiting.length + failed.length}</span></h3>
+      <h3 className="section-label"><span>Perlu Anda</span><span>{waiting.length + failed.length + failedTasks.length}</span></h3>
       <ul id="needs-user" aria-label="Perlu Anda">
         {waiting.map(a => (
           <li key={a.id}>
@@ -369,7 +406,13 @@ function Agents({ state }) {
             <button type="button" className="btn btn--sm" data-tab="downloads">Lihat Unduhan</button>
           </li>
         ))}
-        {!waiting.length && !failed.length && <li className="muted">Tidak ada yang menunggu Anda.</li>}
+        {failedTasks.map(t => (
+          <li key={t.id}>
+            <span className="cell__text meta"><b>{t.title}</b><small>{`Tugas gagal${t.agent ? ` · agent ${t.agent}` : ''}${t.result ? ` · ${t.result}` : ''}`}</small></span>
+            <button type="button" className="btn btn--sm" data-tab="tasks">Lihat Tugas</button>
+          </li>
+        ))}
+        {!waiting.length && !failed.length && !failedTasks.length && <li className="muted">Tidak ada yang menunggu Anda.</li>}
       </ul>
       <p className="muted" id="agent-note">{state && (state.agentAccess ? WARNING : 'Akses agent mati di sesi ini: pipa lokal tidak terbuka.')}</p>
       <p className="muted">Perintah MCP (stdio). NAMA hanya label untuk log:<code id="agent-command">{state && `"${state.agentCommand}" --agent NAMA`}</code></p>
@@ -663,7 +706,7 @@ function MessageBar({ state }) {
   const tools = ui.selected.size > 0 || Boolean(state?.sync?.enabled);
   useLayoutEffect(() => { if (notice) shake(alert.current); }, [notice]);
   const agentNode = useFlash(agent);
-  const waiting = (state?.accounts.filter(a => a.agent.needsUser).length ?? 0) + (state?.downloads.filter(d => d.status === 'failed').length ?? 0);
+  const waiting = (state?.accounts.filter(a => a.agent.needsUser).length ?? 0) + (state?.downloads.filter(d => d.status === 'failed').length ?? 0) + (state?.tasks?.filter(t => t.status === 'gagal').length ?? 0);
   const waitingNode = useFlash(waiting);
   return (
     <div className={`msgbar${tools ? ' has-tools' : ''}`}>
@@ -872,7 +915,7 @@ export function App() {
     <div className="shell" ref={root}>
       <header className="top">
         <span className="brand"><span className="brand__mark"><Icon name="logo" /></span><span className="brand__name">RJ Tools</span></span>
-        <TopTabs tab={ui.tab} counts={{ accounts: state?.accounts.length ?? 0, sites: state?.sites.length ?? 0, scripts: state?.scripts?.length ?? 0, downloads: state?.downloads.length ?? 0 }} />
+        <TopTabs tab={ui.tab} counts={{ accounts: state?.accounts.length ?? 0, sites: state?.sites.length ?? 0, scripts: state?.scripts?.length ?? 0, tasks: state?.tasks?.filter(t => t.status === 'antre').length ?? 0, downloads: state?.downloads.length ?? 0 }} />
         <Toolbar state={state} />
       </header>
       <Dock />
@@ -880,6 +923,7 @@ export function App() {
         <Accounts state={state} />
         <Sites state={state} />
         <Scripts state={state} />
+        <Tasks state={state} />
         <Downloads state={state} />
         <Agents state={state} />
       </aside>

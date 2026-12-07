@@ -25,10 +25,10 @@ pub const MAX_PARALLEL: usize = 8;
 pub const QUEUE_LIMIT: Duration = Duration::from_secs(45);
 
 /// Every tool that exists. There is none for cookies, storage, raw engine commands or free script.
-pub const TOOLS: [&str; 23] = [
+pub const TOOLS: [&str; 25] = [
     "list_panels", "snapshot", "screenshot", "wait_for", "media_info", "click", "type", "press", "navigate", "upload_file", "download",
     "add_account", "delete_account", "logout_account", "set_view", "sleep_panel", "wake_panel", "close_panel", "panel_action",
-    "add_category", "rename_category", "delete_category", "set_category",
+    "add_category", "rename_category", "delete_category", "set_category", "take_task", "finish_task",
 ];
 
 /// Keys without modifiers only: no clipboard, save, print or window shortcuts.
@@ -149,14 +149,33 @@ pub enum Manage {
     DeleteCategory { category: String },
     /// `None`: take the account out of its category.
     SetCategory { category: Option<String> },
+    /// Tugas: the oldest waiting task goes to `agent` (the caller's name, filled in by the gate).
+    TakeTask { agent: String },
+    /// Tugas: the caller reports on a task it took.
+    FinishTask { task: String, ok: bool, result: String, agent: String },
 }
 
 impl Manage {
     fn needs_panel(&self) -> bool {
         !matches!(
             self,
-            Manage::AddAccount { .. } | Manage::SetView { .. } | Manage::AddCategory { .. } | Manage::RenameCategory { .. } | Manage::DeleteCategory { .. }
+            Manage::AddAccount { .. }
+                | Manage::SetView { .. }
+                | Manage::AddCategory { .. }
+                | Manage::RenameCategory { .. }
+                | Manage::DeleteCategory { .. }
+                | Manage::TakeTask { .. }
+                | Manage::FinishTask { .. }
         )
+    }
+
+    /// Task commands act for the caller: its name comes from the gate, never from the arguments.
+    fn for_agent(self, name: &str) -> Manage {
+        match self {
+            Manage::TakeTask { .. } => Manage::TakeTask { agent: name.into() },
+            Manage::FinishTask { task, ok, result, .. } => Manage::FinishTask { task, ok, result, agent: name.into() },
+            other => other,
+        }
     }
 }
 
@@ -329,6 +348,13 @@ fn parse_manage(tool: &str, args: &Value) -> Result<Option<Manage>, Reason> {
         "rename_category" => Manage::RenameCategory { category: string(args, "category", 64)?.to_string(), name: string(args, "name", 40)?.to_string() },
         "delete_category" => Manage::DeleteCategory { category: string(args, "category", 64)?.to_string() },
         "set_category" => Manage::SetCategory { category: Some(optional(args, "category", 64)?).filter(|id| !id.is_empty()) },
+        "take_task" => Manage::TakeTask { agent: String::new() },
+        "finish_task" => Manage::FinishTask {
+            task: string(args, "task", 64)?.to_string(),
+            ok: args["ok"].as_bool().ok_or(Reason::BadArgs)?,
+            result: optional(args, "result", 4000)?,
+            agent: String::new(),
+        },
         "delete_account" => Manage::DeleteAccount,
         "logout_account" => Manage::LogoutAccount,
         "set_view" => {
@@ -606,7 +632,7 @@ impl Gate {
         if tool == "list_panels" {
             return Ok(self.list(host, data));
         }
-        if let Some(command) = parse_manage(tool, args)? {
+        if let Some(command) = parse_manage(tool, args)?.map(|c| c.for_agent(agent)) {
             let id = match command.needs_panel() {
                 true => Some(account.ok_or(Reason::UnknownPanel)?.id.as_str()),
                 false => None,

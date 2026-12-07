@@ -145,6 +145,8 @@ fn manage(app: &AppHandle, shared: &Shared, id: &str, command: &Manage) -> Resul
         Manage::RenameCategory { category, name } => lock(&shared.store).change(|s| s.rename_category(category, name)).map(|_| done)?,
         Manage::DeleteCategory { category } => lock(&shared.store).change(|s| s.delete_category(category)).map(|_| done)?,
         Manage::SetCategory { category } => lock(&shared.store).change(|s| s.set_account_category(id, category.as_deref())).map(|_| done)?,
+        Manage::TakeTask { agent } => json!({ "task": lock(&shared.store).change(|s| Ok::<_, String>(s.take_task(agent, now())))? }),
+        Manage::FinishTask { task, ok, result, agent } => lock(&shared.store).change(|s| s.finish_task(task, agent, *ok, result, now())).map(|_| done)?,
     })
 }
 

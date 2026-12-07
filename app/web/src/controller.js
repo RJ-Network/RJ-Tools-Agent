@@ -987,6 +987,21 @@ const actions = {
     text: 'Rekaman ini hilang dari PC ini dan tidak bisa dikembalikan.',
     submit: async () => { await invoke('delete_recording', { id }); say('Rekaman dihapus.'); },
   }),
+  'task-add': () => ask({
+    title: 'Tambah tugas', ok: 'Tambah',
+    text: 'Agent membaca tugas ini sebagai permintaan Anda. Jangan tulis kata sandi atau kode di sini.',
+    fields: [
+      { name: 'title', label: 'Tugas', max: 1000, placeholder: 'Misalnya: cek pesan baru dan rangkum' },
+      { name: 'account', label: 'Akun (opsional)', options: [{ value: '', label: 'Tanpa akun' }, ...ui.state.accounts.map(a => ({ value: a.id, label: a.label }))], value: '' },
+    ],
+    submit: async v => { await invoke('add_task', { title: v.title, account: v.account || null }); say('Tugas masuk antrean.'); await refresh(); },
+  }),
+  'task-retry': async (_, id) => { await invoke('retry_task', { id }); say('Tugas masuk antrean lagi.'); await refresh(); },
+  'task-delete': (_, id) => ask({
+    title: 'Hapus tugas ini?', ok: 'Hapus', danger: true,
+    text: ui.state.tasks.find(t => t.id === id)?.title ?? '',
+    submit: async () => { await invoke('delete_task', { id }); say('Tugas dihapus.'); await refresh(); },
+  }),
   'playback-stop': async () => { await invoke('stop_playback'); say('Pemutaran rekaman dihentikan sebelum langkah berikutnya.'); },
   categories: () => categoriesDialog(),
   filter: (_, id) => update({ category: id }),

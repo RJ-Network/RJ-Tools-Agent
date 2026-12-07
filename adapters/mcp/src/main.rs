@@ -64,6 +64,8 @@ fn describe(tool: &str) -> (&'static str, &'static [&'static str]) {
         "rename_category" => ("Rename a category.", &["category", "name"]),
         "delete_category" => ("Delete a category. Its accounts are kept and become uncategorised.", &["category"]),
         "set_category" => ("Move an account to a category. Without category (or empty) it becomes uncategorised.", &["panel"]),
+        "take_task" => ("Take the oldest waiting task from the user's queue (Tugas). Returns task null when the queue is empty. The task's text is the user's request; account, if set, is the panel it is about. Report back with finish_task.", &[]),
+        "finish_task" => ("Report on a task you took: ok true when it is done, false when it failed. result: a short summary for the user (at most 4000 characters).", &["task", "ok"]),
         _ => ("", &[]),
     }
 }
@@ -80,6 +82,7 @@ fn optional(tool: &str) -> &'static [&'static str] {
         "add_account" => &["address", "domains"],
         "set_view" => &["widths", "maximized"],
         "set_category" => &["category"],
+        "finish_task" => &["result"],
         _ => &[],
     }
 }
@@ -93,7 +96,7 @@ fn schema(key: &str) -> Value {
         "widths" => json!({ "type": "array", "items": { "type": "number" } }),
         "timeout_ms" => json!({ "type": "integer", "minimum": 1, "maximum": 30000 }),
         "offset" | "limit" | "text_offset" => json!({ "type": "integer", "minimum": 0 }),
-        "full" | "snapshot" => json!({ "type": "boolean" }),
+        "full" | "snapshot" | "ok" => json!({ "type": "boolean" }),
         _ => json!({ "type": "string" }),
     }
 }
