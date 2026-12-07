@@ -25,6 +25,7 @@
     "allow-delete-material",
     "allow-add-schedule",
     "allow-delete-schedule",
+    "allow-export-tables",
     "allow-play-recording",
     "allow-stop-playback",
     "allow-set-download-dir",

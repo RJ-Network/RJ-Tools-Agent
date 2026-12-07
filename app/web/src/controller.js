@@ -1037,6 +1037,12 @@ const actions = {
     title: 'Hapus jadwal ini?', ok: 'Hapus', danger: true,
     submit: async () => { await invoke('delete_schedule', { id }); say('Jadwal dihapus.'); await refresh(); },
   }),
+  'tables-export': async () => {
+    const { targets } = targetPanels();
+    if (!targets.length) throw new Error('Tampilkan atau pilih panel yang berisi tabel dulu.');
+    say(await invoke('export_tables', { accounts: targets }));
+    await refresh();
+  },
   'task-retry': async (_, id) => { await invoke('retry_task', { id }); say('Tugas masuk antrean lagi.'); await refresh(); },
   'task-delete': (_, id) => ask({
     title: 'Hapus tugas ini?', ok: 'Hapus', danger: true,

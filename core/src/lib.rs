@@ -2,6 +2,7 @@
 //! No Tauri, no web engine and no knowledge of any particular site lives here.
 
 pub mod agentlog;
+pub mod csv;
 pub mod downloads;
 pub mod gate;
 pub mod policy;

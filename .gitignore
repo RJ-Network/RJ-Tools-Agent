@@ -13,6 +13,7 @@
 
 !/core/Cargo.toml
 !/core/src/agentlog.rs
+!/core/src/csv.rs
 !/core/src/downloads.rs
 !/core/src/gate.rs
 !/core/src/gate_tests.rs
@@ -82,6 +83,7 @@
 !/tests/e2e/snapshot-pointer.mjs
 !/tests/e2e/recording.mjs
 !/tests/e2e/tasks.mjs
+!/tests/e2e/data.mjs
 
 # Never, even if a line above is added by mistake. Later lines win.
 /spike/

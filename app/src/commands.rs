@@ -485,6 +485,44 @@ pub async fn record_stop(app: AppHandle, shared: State<'_, Shared>, name: Option
     lock(&shared.store).change(|s| s.add_recording(&name, steps.len(), sealed)).map(|_| ())
 }
 
+/// Data: every table on the picked panels into one CSV in the download folder, listed in Unduhan.
+/// Columns: Akun, Tabel (its number on that page), then the cells. Returns a line for the user.
+#[tauri::command]
+pub async fn export_tables(app: AppHandle, shared: State<'_, Shared>, accounts: Vec<String>) -> R<String> {
+    let mut csv = String::from("\u{feff}"); // so Excel reads the file as UTF-8
+    let (mut tables, mut rows, mut failed) = (0, 0, Vec::new());
+    for id in &accounts {
+        let label = lock(&shared.store).state.account(id)?.label.clone();
+        match agent::read_tables(&app, id) {
+            Ok(found) => {
+                for (n, table) in found.iter().enumerate() {
+                    tables += 1;
+                    for cells in table {
+                        rows += 1;
+                        csv += &rj_core::csv::line(&[vec![label.clone(), (n + 1).to_string()], cells.clone()].concat());
+                    }
+                }
+            }
+            Err(err) => failed.push(format!("{label} ({err})")),
+        }
+    }
+    if tables == 0 {
+        return Err(if failed.is_empty() { "Tidak ada tabel di panel yang dipilih.".into() } else { format!("Tabel tidak terbaca: {}", failed.join("; ")) });
+    }
+    let dir = shared.download_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let file = dir.join(format!("data-{}.csv", agent::now()));
+    std::fs::write(&file, csv).map_err(|e| format!("CSV tidak bisa disimpan: {e}"))?;
+    let path = file.to_string_lossy().into_owned();
+    lock(&shared.store).change(|s| {
+        let id = s.start_download("Data", "tabel", &path, agent::now());
+        s.finish_download(id, true);
+        Ok::<_, String>(())
+    })?;
+    let skipped = if failed.is_empty() { String::new() } else { format!(" Dilewati: {}.", failed.join("; ")) };
+    Ok(format!("{tables} tabel, {rows} baris disimpan ke {path}.{skipped}"))
+}
+
 #[tauri::command]
 pub async fn add_schedule(shared: State<'_, Shared>, kind: String, target: String, accounts: Vec<String>, time: String) -> R<()> {
     lock(&shared.store).change(|s| s.add_schedule(&kind, &target, &accounts, &time)).map(|_| ())

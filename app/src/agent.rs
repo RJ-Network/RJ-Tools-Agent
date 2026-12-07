@@ -197,6 +197,16 @@ impl<'a> World<'a> {
     }
 }
 
+/// Data: the text of every table on a panel's page, read in our own world. Capped so a huge page cannot stall the app.
+pub fn read_tables(app: &AppHandle, account: &str) -> Result<Vec<Vec<Vec<String>>>, String> {
+    const TABLES: &str = r#"[...document.querySelectorAll('table')].slice(0, 20)
+  .map(t => [...t.rows].slice(0, 5000).map(r => [...r.cells].slice(0, 100).map(c => c.innerText.replace(/\s+/g, ' ').trim().slice(0, 2000))))
+  .filter(rows => rows.some(cells => cells.length))"#;
+    let view = view(app, account).map_err(|d| d.message)?;
+    let world = World::open(&view).map_err(|d| d.message)?;
+    serde_json::from_value(world.eval(TABLES).map_err(|d| d.message)?).map_err(|e| e.to_string())
+}
+
 /// Elements are searched through open shadow roots too. A closed shadow root or a cross-site frame
 /// cannot be seen from here.
 const HELPERS: &str = r#"

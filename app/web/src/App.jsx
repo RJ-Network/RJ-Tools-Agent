@@ -11,7 +11,7 @@ import { G, TOAST_OUT, ghostOut, cancelDialog, charCount, closeDialog, closeMenu
 /** What full access means. The user chose it; the app must not make it sound smaller. */
 const WARNING = 'Peringatan, akses penuh tanpa izin per akun: program apa pun di akun Windows Anda bisa tersambung tanpa didaftarkan, lalu membaca dan mengendalikan semua akun di semua situs. Termasuk mengirim, memposting, membayar, dan menghapus; mengisi password, kode, dan kartu; menambah, logout, dan menghapus akun; mengunggah file apa pun yang bisa Anda baca di PC ini, termasuk kunci dan data sesi; dan menyimpan unduhan, termasuk file program, ke folder mana pun kecuali folder Startup Windows. File program di tempat lain masih bisa dijalankan oleh Anda, Windows, atau aplikasi lain (misalnya lewat profil PowerShell atau folder XLSTART), jadi agent yang tertipu masih bisa mengambil alih PC ini. Halaman penipu bisa memancing agent melakukan semua itu, dan situs bisa membatasi akun Anda. Isi panel (teks dan gambar) dikirim ke aplikasi agent dan bisa diteruskan ke penyedia model AI-nya. Yang masih ada: tombol Stop, log, dan CAPTCHA tetap harus Anda selesaikan. RJ Tools tidak pernah membuka atau menjalankan file unduhan.';
 
-const TABS = [['accounts', 'Akun'], ['sites', 'Platform'], ['scripts', 'Skrip'], ['tasks', 'Tugas'], ['materials', 'Bahan'], ['downloads', 'Unduhan'], ['agents', 'Agent']];
+const TABS = [['accounts', 'Akun'], ['sites', 'Platform'], ['scripts', 'Skrip'], ['tasks', 'Tugas'], ['materials', 'Bahan'], ['data', 'Data'], ['downloads', 'Unduhan'], ['agents', 'Agent']];
 const PRESETS = [['1', '1 kolom', '1'], ['2', '2 kolom', '2'], ['2x2', '2×2', '2×2'], ['3', '3 kolom', '3']];
 const TASK_STATUS = { antre: ['antre', 'plain'], dikerjakan: ['dikerjakan', 'info'], selesai: ['selesai', 'good'], gagal: ['gagal', 'bad'] };
 const DOWNLOAD_STATUS = { running: ['berjalan', 'info'], done: ['selesai', 'good'], failed: ['gagal', 'bad'] };
@@ -390,6 +390,29 @@ function Materials({ state }) {
           </li>
         ))}
         {!materials.length && <li className="muted">Belum ada bahan.</li>}
+      </ul>
+    </section>
+  );
+}
+
+function Data({ state }) {
+  const visible = ui.tab === 'data';
+  const root = useReveal(visible);
+  const files = (state?.downloads ?? []).filter(d => d.account === 'Data' && d.origin === 'tabel');
+  return (
+    <section id="tab-data" className="sidetab" aria-label="Data" hidden={!visible} ref={root}>
+      <RoomHead title="Data" />
+      <p className="muted">Ambil semua tabel di halaman panel yang dipilih (atau semua panel yang tampil) menjadi satu file CSV di folder unduhan. Kolom pertama nama akun, kolom kedua nomor tabel di halaman itu. Hanya teks yang terlihat di tabel yang diambil, paling banyak 20 tabel per halaman.</p>
+      <div className="actions"><button type="button" className="btn btn--sm btn--primary" data-do="tables-export"><Icon name="download" size="sm" />Ambil tabel ke CSV</button></div>
+      <h3 className="section-label"><span>File CSV</span><span>{files.length}</span></h3>
+      <ul id="data-files" aria-label="File CSV">
+        {files.map(d => (
+          <li key={d.id}>
+            <span className="cell__text meta"><b>{d.file.split('\\').pop()}</b><small>{time(d.started)}</small></span>
+            <button type="button" className="btn btn--sm" data-do="reveal" data-id={d.id}>Tampilkan di folder</button>
+          </li>
+        ))}
+        {!files.length && <li className="muted">Belum ada file.</li>}
       </ul>
     </section>
   );
@@ -975,6 +998,7 @@ export function App() {
         <Scripts state={state} />
         <Tasks state={state} />
         <Materials state={state} />
+        <Data state={state} />
         <Downloads state={state} />
         <Agents state={state} />
       </aside>
