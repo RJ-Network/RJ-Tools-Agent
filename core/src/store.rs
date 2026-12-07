@@ -64,6 +64,16 @@ pub struct Script {
     pub code: String,
 }
 
+/// A recorded script (Skrip rekaman): what the user did in one panel, replayed in the panels they pick.
+/// `steps` may hold typed text, so the app keeps it sealed for this Windows user (DPAPI); this file never reads it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Recording {
+    pub id: String,
+    pub name: String,
+    pub count: usize,
+    pub steps: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Category {
     pub id: String,
@@ -115,6 +125,8 @@ pub struct State {
     pub platforms_seeded: bool,
     /// The user's scripts. Never offered to agents.
     pub scripts: Vec<Script>,
+    /// Skrip rekaman. Never offered to agents.
+    pub recordings: Vec<Recording>,
     pub view: View,
     pub slots: [Option<View>; SLOTS],
     pub downloads: Vec<Download>,
@@ -191,6 +203,10 @@ pub fn script_source(code: &str) -> String {
         }
     }
     format!("{{\n{}\n}}", String::from_utf8(out).unwrap_or_else(|_| rest.to_string()))
+}
+
+pub fn missing_recording() -> String {
+    "Rekaman tidak ada.".to_string()
 }
 
 pub fn missing_script() -> String {
@@ -462,6 +478,28 @@ impl State {
                 Ok(id)
             }
         }
+    }
+
+    pub fn add_recording(&mut self, name: &str, count: usize, steps: String) -> Result<String, String> {
+        let name = name.trim();
+        if name.is_empty() || name.chars().count() > 40 || name.chars().any(char::is_control) {
+            return Err("Nama rekaman wajib diisi, paling panjang 40 karakter.".into());
+        }
+        if count == 0 {
+            return Err("Rekaman masih kosong: belum ada langkah yang terekam.".into());
+        }
+        if self.recordings.len() >= MAX_SCRIPTS {
+            return Err(format!("Paling banyak {MAX_SCRIPTS} rekaman."));
+        }
+        let id = format!("r-{}", &new_id()?[..8]);
+        self.recordings.push(Recording { id: id.clone(), name: name.into(), count, steps });
+        Ok(id)
+    }
+
+    pub fn delete_recording(&mut self, id: &str) -> Result<(), String> {
+        let at = self.recordings.iter().position(|r| r.id == id).ok_or_else(missing_recording)?;
+        self.recordings.remove(at);
+        Ok(())
     }
 
     pub fn delete_script(&mut self, id: &str) -> Result<(), String> {
@@ -934,6 +972,21 @@ b", "a.example.org", ""),
         std::fs::write(&path, r#"{"version":1,"accounts":[{"id":"a","profile":"00000000000000000000000000000000","label":"Lama","site":"generic","startUrl":"https://a.com/","domains":["a.com"]}],"categories":[],"view":{"preset":"2","panels":["a"],"widths":[1,1],"maximized":null}}"#).unwrap();
         let (store, warning) = Store::open(&path).unwrap();
         assert_eq!((warning, store.state.modules.len(), store.state.accounts.len()), (None, 0, 1));
+    }
+
+    #[test]
+    fn recordings_are_added_deleted_and_checked() {
+        let mut s = State::default();
+        let id = s.add_recording(" Isi form ", 3, "sealed".into()).unwrap();
+        assert_eq!((s.recordings[0].name.as_str(), s.recordings[0].count), ("Isi form", 3));
+        assert!(s.add_recording("", 1, String::new()).is_err());
+        assert!(s.add_recording("Kosong", 0, String::new()).is_err());
+        s.delete_recording(&id).unwrap();
+        assert!(s.recordings.is_empty() && s.delete_recording(&id).is_err());
+        for i in 0..MAX_SCRIPTS {
+            s.add_recording(&format!("r{i}"), 1, String::new()).unwrap();
+        }
+        assert!(s.add_recording("lagi", 1, String::new()).is_err());
     }
 
     #[test]

@@ -675,14 +675,48 @@ async function scriptDialog(script) {
 }
 
 /** One panel only: the one selected (exactly one), else the only one shown. The backend checks it again. */
-async function runScript(id) {
-  const open = G.shownIds(ui.state.view).filter(x => account(x)?.live);
+/** Open panels in the grid: the ones the user picked, else all of them. `picked` says which it was. */
+function targetPanels() {
+  const open = G.shownIds(ui.state.view).filter(x => account(x)?.live && !account(x).asleep);
   const picked = open.filter(x => ui.selected.has(x));
-  const targets = picked.length ? picked : open;
+  return { picked: picked.length > 0, targets: picked.length ? picked : open };
+}
+
+// ---------- Skrip rekaman ----------
+async function recordStart() {
+  await showTab('accounts');
+  const { targets } = targetPanels();
+  if (targets.length !== 1) throw new Error('Pilih satu panel dulu (menu panel, Pilih panel), lalu tekan Rekam. Rekaman diambil dari satu panel.');
+  const target = account(targets[0]);
+  await invoke('record_start', { account: target.id });
+  say(`Merekam di "${target.label}". Lakukan langkahnya di panel itu, lalu tekan Selesai di bawah.`);
+  await refresh();
+}
+function recordSave() {
+  return ask({
+    title: 'Simpan rekaman', ok: 'Simpan',
+    text: 'Rekaman bisa berisi teks yang Anda ketik di panel. Disimpan terenkripsi untuk akun Windows ini, tidak dikirim ke mana pun, dan tidak bisa dilihat atau dijalankan agent. Kolom password tidak ikut terekam.',
+    fields: [{ name: 'name', label: 'Nama rekaman', max: 40, placeholder: 'mis. Isi form harian' }],
+    submit: async v => { await invoke('record_stop', { name: v.name }); say(`Rekaman "${v.name.trim()}" disimpan.`); },
+  });
+}
+async function recordPlay(id) {
+  await showTab('accounts');
+  const r = ui.state.recordings.find(x => x.id === id);
+  const { picked, targets } = targetPanels();
+  if (!targets.length) throw new Error('Tidak ada panel terbuka untuk memutar rekaman.');
+  const names = targets.map(x => `"${account(x).label}"`).join(', ');
+  const run = async () => { await invoke('play_recording', { id, accounts: targets }); say(`Rekaman "${r.name}" diputar di ${targets.length} panel. Hasilnya muncul sebagai pesan.`); };
+  if (picked) return run();
+  return ask({ title: `Putar "${r.name}" di ${targets.length} panel?`, ok: 'Putar', text: `Tidak ada panel yang dipilih, jadi rekaman diputar di semua panel yang tampil: ${names}. Setiap langkah dijalankan sebagai Anda di akun itu.`, submit: run });
+}
+
+async function runScript(id) {
+  const { picked, targets } = targetPanels();
   if (targets.length !== 1) throw new Error('Pilih satu panel dulu (menu panel, Pilih panel), lalu tekan tombol skrip. Skrip hanya jalan di satu panel.');
   const script = ui.state.scripts.find(x => x.id === id), target = account(targets[0]);
   const run = async () => { await invoke('run_script', { id, account: target.id }); say(`Skrip "${script.name}" dijalankan di "${target.label}".`); };
-  if (picked.length) return run(); // the user picked this panel themselves
+  if (picked) return run(); // the user picked this panel themselves
   // Nothing picked: the only panel shown is the target. Name it first, so a click never runs on a panel by surprise.
   return ask({
     title: `Jalankan "${script.name}" di "${target.label}"?`, ok: 'Jalankan',
@@ -944,6 +978,16 @@ const actions = {
     });
   },
   'script-run': (_, id) => runScript(id),
+  'record-start': recordStart,
+  'record-save': recordSave,
+  'record-cancel': async () => { await invoke('record_stop', { name: null }); say('Rekaman dibatalkan.'); await refresh(); },
+  'record-play': (_, id) => recordPlay(id),
+  'record-delete': (_, id) => ask({
+    title: `Hapus rekaman "${ui.state.recordings.find(x => x.id === id)?.name}"?`, ok: 'Hapus', danger: true,
+    text: 'Rekaman ini hilang dari PC ini dan tidak bisa dikembalikan.',
+    submit: async () => { await invoke('delete_recording', { id }); say('Rekaman dihapus.'); },
+  }),
+  'playback-stop': async () => { await invoke('stop_playback'); say('Pemutaran rekaman dihentikan sebelum langkah berikutnya.'); },
   categories: () => categoriesDialog(),
   filter: (_, id) => update({ category: id }),
   move: a => ask({

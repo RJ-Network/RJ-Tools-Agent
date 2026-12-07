@@ -66,6 +66,10 @@ struct State {
     chosen: Option<(Vec<String>, Instant)>,
     /// The one file box is open now.
     choosing: bool,
+    /// Skrip rekaman being recorded: the panel and its steps so far. Memory only until the user saves it.
+    recording: Option<(String, Vec<Value>)>,
+    /// Bumped by "Hentikan pemutaran": every playback of an older value stops before its next step.
+    playback: u64,
 }
 
 pub struct Sync {
@@ -85,7 +89,10 @@ fn with<T>(app: &AppHandle, f: impl FnOnce(&mut State) -> T) -> T {
 }
 
 pub fn view(app: &AppHandle) -> Value {
-    with(app, |s| json!({ "enabled": s.enabled, "paused": s.paused, "accounts": s.accounts, "leader": s.leader }))
+    with(app, |s| {
+        let recording = s.recording.as_ref().map(|(account, steps)| json!({ "account": account, "steps": steps.len() }));
+        json!({ "enabled": s.enabled, "paused": s.paused, "accounts": s.accounts, "leader": s.leader, "recording": recording })
+    })
 }
 
 pub fn set(app: &AppHandle, accounts: Vec<String>, enabled: bool, paused: bool) -> Result<(), String> {
@@ -103,6 +110,9 @@ pub fn set(app: &AppHandle, accounts: Vec<String>, enabled: bool, paused: bool) 
                 wanted.push(id);
             }
         }
+    }
+    if with(app, |s| s.recording.is_some()) {
+        return Err("Selesaikan atau batalkan rekaman dulu, lalu nyalakan Kendali Bersama.".into());
     }
     if wanted.len() < 2 {
         off(app);
@@ -149,6 +159,9 @@ pub fn off(app: &AppHandle) {
 
 /// The account is being logged out or deleted.
 pub fn account_removed(app: &AppHandle, account: &str) {
+    if with(app, |s| s.recording.as_ref().is_some_and(|(a, _)| a == account)) {
+        record_stop(app);
+    }
     if with(app, |s| s.accounts.iter().any(|a| a == account)) {
         off(app);
     }
@@ -197,7 +210,8 @@ fn reconcile(app: &AppHandle) {
     let _one = ONE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let (wanted, stale): (Vec<String>, Vec<String>) = with(app, |s| {
         let hooked = |id: &String| s.hooks.get(id).is_some_and(|h| h.on);
-        let selected = if s.enabled { s.accounts.clone() } else { vec![] };
+        let mut selected = if s.enabled { s.accounts.clone() } else { vec![] };
+        selected.extend(s.recording.as_ref().map(|(account, _)| account.clone()));
         (selected.iter().filter(|id| !hooked(id)).cloned().collect(), s.hooks.keys().filter(|id| hooked(id) && !selected.contains(id)).cloned().collect())
     });
     for id in stale {
@@ -339,11 +353,16 @@ fn captured(app: &AppHandle, account: &str, event: &Value) {
     let Some(message) = event["payload"].as_str().filter(|p| p.len() <= 32_768).and_then(|p| serde_json::from_str::<Value>(p).ok()) else { return };
     enum Verdict {
         Ignore,
+        Recorded,
         User(u64),
     }
     let agent = agent_busy(app, account);
     let verdict = with(app, |s| {
         let ours = event["executionContextId"].as_i64().is_some_and(|c| s.hooks.get(account).is_some_and(|h| h.worlds.contains(&c)));
+        if let Some((_, steps)) = s.recording.as_mut().filter(|(a, _)| ours && a == account && !agent && !s.applying.contains_key(account)) {
+            record(steps, message.clone());
+            return Verdict::Recorded;
+        }
         if !ours || !s.enabled || !s.accounts.iter().any(|a| a == account) {
             return Verdict::Ignore;
         }
@@ -358,10 +377,122 @@ fn captured(app: &AppHandle, account: &str, event: &Value) {
     });
     match verdict {
         Verdict::Ignore => {}
+        Verdict::Recorded => panels::changed(app), // the step count on screen
         Verdict::User(round) => {
             let _ = app.state::<Sync>().queue.send((round, account.to_string(), message));
         }
     }
+}
+
+/// Steps one recording may hold.
+const MAX_STEPS: usize = 500;
+/// How long playback waits for a step's element: a click before it may have started loading a page.
+const STEP_WAIT: Duration = Duration::from_secs(10);
+/// What may still change by itself while a page loads: worth another look. Anything else ends the playback.
+const TRANSIENT: [&str; 6] = ["elemen tidak ditemukan", "halaman tidak bisa diperiksa", "elemen tidak terlihat", "situs berbeda", "elemen tertutup", "elemen nonaktif"];
+
+/// One captured action joins the recording. Hover is not kept; a run of typing in one field or of wheel turns is one step.
+fn record(steps: &mut Vec<Value>, message: Value) {
+    let kind = message["kind"].as_str().unwrap_or("");
+    if kind == "move" || kind.is_empty() {
+        return;
+    }
+    if let Some(last) = steps.last_mut() {
+        if kind == "fill" && last["kind"] == "fill" && last["target"] == message["target"] {
+            *last = message;
+            return;
+        }
+        if kind == "wheel" && last["kind"] == "wheel" {
+            for axis in ["dx", "dy"] {
+                last[axis] = json!(last[axis].as_f64().unwrap_or(0.0) + message[axis].as_f64().unwrap_or(0.0));
+            }
+            return;
+        }
+    }
+    if steps.len() < MAX_STEPS {
+        steps.push(message);
+    }
+}
+
+/// Start recording in one open, awake panel. Not while shared control runs: both would read the same capture.
+pub fn record_start(app: &AppHandle, account: &str) -> Result<(), String> {
+    if !matches!(panel_state(app, account), Panel::Awake) {
+        return Err("Panel itu belum terbuka atau sedang ditidurkan.".into());
+    }
+    if agent_busy(app, account) {
+        return Err("Panel sedang dipakai agent; coba lagi.".into());
+    }
+    with(app, |s| {
+        if s.enabled {
+            return Err("Matikan Kendali Bersama dulu, lalu mulai merekam.".to_string());
+        }
+        if s.recording.is_some() {
+            return Err("Masih ada rekaman yang berjalan. Selesaikan atau batalkan dulu.".to_string());
+        }
+        s.recording = Some((account.to_string(), vec![]));
+        Ok(())
+    })?;
+    reconcile(app);
+    panels::changed(app);
+    Ok(())
+}
+
+/// End the recording and hand back its steps (None when nothing was recording). The capture leaves the panel.
+pub fn record_stop(app: &AppHandle) -> Option<Vec<Value>> {
+    let steps = with(app, |s| s.recording.take()).map(|(_, steps)| steps);
+    let app = app.clone();
+    std::thread::spawn(move || {
+        reconcile(&app);
+        panels::changed(&app);
+    });
+    steps
+}
+
+/// Play a recording in each panel, each on its own thread. Returns at once; every panel reports in a notice.
+pub fn play(app: &AppHandle, name: &str, steps: Vec<Value>, accounts: Vec<String>) {
+    let generation = with(app, |s| s.playback);
+    for account in accounts {
+        let (app, name, steps) = (app.clone(), name.to_string(), steps.clone());
+        std::thread::spawn(move || {
+            let label = lock(&app.state::<Shared>().store).state.account(&account).map(|a| a.label.clone()).unwrap_or_default();
+            let outcome = play_in(&app, &account, &steps, generation);
+            panels::notice(&app, match outcome {
+                Ok(()) => format!("Rekaman \"{name}\" selesai di \"{label}\": {} langkah.", steps.len()),
+                Err((at, why)) => format!("Rekaman \"{name}\" berhenti di \"{label}\" pada langkah {at} dari {}: {why}.", steps.len()),
+            });
+        });
+    }
+}
+
+pub fn play_stop(app: &AppHandle) {
+    with(app, |s| s.playback += 1);
+}
+
+fn play_in(app: &AppHandle, account: &str, steps: &[Value], generation: u64) -> Result<(), (usize, &'static str)> {
+    if !matches!(panel_state(app, account), Panel::Awake) {
+        return Err((1, "panel belum terbuka atau ditidurkan"));
+    }
+    // Held for the whole run: no agent command starts in this panel while it plays.
+    let shared = app.state::<Shared>();
+    let (Some(_hold), Some(view)) = (shared.gate.reserve(account), panels::webview(app, account)) else { return Err((1, "panel sedang dipakai agent")) };
+    for (i, step) in steps.iter().enumerate() {
+        let deadline = Instant::now() + STEP_WAIT;
+        loop {
+            if with(app, |s| s.playback != generation) {
+                return Err((i + 1, "dihentikan"));
+            }
+            with(app, |s| s.applying.insert(account.to_string(), step.clone()));
+            let done = apply(app, account, &view, step);
+            with(app, |s| s.applying.remove(account));
+            match done {
+                Ok(()) => break,
+                Err(why) if TRANSIENT.contains(&why) && Instant::now() < deadline => std::thread::sleep(Duration::from_millis(300)),
+                Err(why) => return Err((i + 1, why)),
+            }
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    Ok(())
 }
 
 /// Selected followers that may receive an action from `leader` now. Empty while off, paused or maximized.
@@ -736,6 +867,18 @@ mod tests {
 
     fn item(from: &str, value: Value) -> Queued {
         (1, from.into(), value)
+    }
+
+    #[test]
+    fn a_recording_keeps_the_last_text_of_a_field_and_drops_hover() {
+        let mut steps = vec![];
+        let fill = |v: &str| json!({ "kind": "fill", "target": { "name": "q" }, "value": v });
+        for m in [json!({ "kind": "move" }), fill("a"), fill("ab"), json!({ "kind": "wheel", "dx": 0.0, "dy": 3.0 }), json!({ "kind": "wheel", "dx": 0.0, "dy": 4.0 }), json!({ "kind": "click" }), fill("c")] {
+            record(&mut steps, m);
+        }
+        let kinds: Vec<&str> = steps.iter().map(|s| s["kind"].as_str().unwrap()).collect();
+        assert_eq!(kinds, ["fill", "wheel", "click", "fill"]);
+        assert_eq!((steps[0]["value"].as_str(), steps[1]["dy"].as_f64()), (Some("ab"), Some(7.0)));
     }
 
     #[test]

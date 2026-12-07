@@ -268,12 +268,15 @@ function Scripts({ state }) {
   const visible = ui.tab === 'scripts';
   const root = useReveal(visible);
   const scripts = state?.scripts ?? [];
+  const recordings = state?.recordings ?? [];
+  const recording = state?.sync?.recording;
   return (
     <section id="tab-scripts" className="sidetab" aria-label="Skrip" hidden={!visible} ref={root}>
       <RoomHead title="Skrip" />
       <p className="muted">Skrip Anda sendiri (seperti bookmarklet) dijalankan di satu panel lewat tombolnya di atas, hanya saat Anda menekannya. Pilih satu panel dulu (menu panel, Pilih panel), atau biarkan hanya satu panel yang tampil.</p>
       <p className="muted"><b>Hati-hati:</b> skrip berjalan sebagai halaman yang sedang login di akun itu, jadi bisa membaca dan mengubah apa pun yang bisa dilakukan akun tersebut. Skrip tempelan dari orang lain bisa mencuri sesi atau akun Anda. Tempel hanya skrip yang Anda tulis atau baca dan percaya. Skrip tersimpan di PC ini dan tidak dikirim ke mana pun, tidak bisa dilihat atau dijalankan agent, dan tidak ikut Kendali Bersama.</p>
       <div className="actions"><button type="button" className="btn btn--sm btn--primary" data-do="script-add"><Icon name="plus" size="sm" />Tambah skrip</button></div>
+      <h3 className="section-label"><span>Skrip tempel</span><span>{scripts.length}</span></h3>
       <ul id="scripts" aria-label="Daftar skrip">
         {scripts.map(x => (
           <li className="site script" data-script={x.id} key={x.id}>
@@ -281,6 +284,23 @@ function Scripts({ state }) {
             <span className="site__tools">
               <button type="button" className="ibtn ibtn--sm ibtn--flat" data-do="script-edit" data-id={x.id} aria-label={`Ubah skrip: ${x.name}`} title="Ubah skrip"><Icon name="edit" /></button>
               <button type="button" className="ibtn ibtn--sm ibtn--flat" data-do="script-delete" data-id={x.id} aria-label={`Hapus skrip: ${x.name}`} title="Hapus skrip"><Icon name="trash" /></button>
+            </span>
+          </li>
+        ))}
+      </ul>
+      <h3 className="section-label"><span>Skrip rekaman</span><span>{recordings.length}</span></h3>
+      <p className="muted">Rekam langkah Anda sekali di satu panel (klik, ketikan, pilihan, gulir), lalu putar ulang di panel yang Anda pilih. Langkah yang elemennya belum muncul ditunggu sampai 10 detik.</p>
+      <div className="actions">
+        <button type="button" className="btn btn--sm btn--primary" data-do="record-start" disabled={Boolean(recording)}><Icon name="record" size="sm" />Rekam di panel terpilih</button>
+        <button type="button" className="btn btn--sm" data-do="playback-stop">Hentikan pemutaran</button>
+      </div>
+      <ul id="recordings" aria-label="Daftar skrip rekaman">
+        {recordings.map(r => (
+          <li className="site script" data-recording={r.id} key={r.id}>
+            <span className="cell__text meta"><b>{r.name}</b><small>{`${r.steps} langkah`}</small></span>
+            <span className="site__tools">
+              <button type="button" className="btn btn--sm" data-do="record-play" data-id={r.id} title="Putar di panel yang dipilih">Putar</button>
+              <button type="button" className="ibtn ibtn--sm ibtn--flat" data-do="record-delete" data-id={r.id} aria-label={`Hapus rekaman: ${r.name}`} title="Hapus rekaman"><Icon name="trash" /></button>
             </span>
           </li>
         ))}
@@ -650,6 +670,14 @@ function MessageBar({ state }) {
       <span ref={agentNode} id="agent-state" role="status">{agent}</span>
       <button type="button" className="btn btn--sm btn--danger" data-do="stop-all" id="stop-all" hidden={!state?.agentAccess || state.agentsStopped}>Stop semua agent</button>
       {waiting > 0 && <button type="button" ref={waitingNode} className="pill pill--warn needs-chip" data-tab="agents" title="Buka daftar Perlu Anda di Agent">{`Perlu Anda · ${waiting}`}</button>}
+      {state?.sync?.recording && (
+        <span className="rec-chip" role="status">
+          <span className="rec-dot" aria-hidden="true" />
+          {`Merekam di ${state.accounts.find(a => a.id === state.sync.recording.account)?.label ?? 'panel'} · ${state.sync.recording.steps} langkah`}
+          <button type="button" className="btn btn--sm btn--primary" data-do="record-save" disabled={!state.sync.recording.steps}>Selesai</button>
+          <button type="button" className="btn btn--sm" data-do="record-cancel">Batal</button>
+        </span>
+      )}
       <Tray state={state} />
       <span id="status" className="toast" role="status" aria-live="polite" ref={node}>{ui.status.text}</span>
       <span ref={alert} id="notice" role="alert" title={notice}>{notice}</span>

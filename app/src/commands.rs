@@ -53,6 +53,7 @@ pub async fn get_state(app: AppHandle, shared: State<'_, Shared>) -> R<Value> {
         "downloads": data.downloads.iter().rev().collect::<Vec<_>>(), "notices": live.notices, "maxInGrid": MAX_IN_GRID,
         // Names and sizes only: the shell re-reads the state often, and a script can be half a million characters.
         "scripts": data.scripts.iter().map(|s| json!({ "id": s.id, "name": s.name, "length": s.code.chars().count() })).collect::<Vec<_>>(),
+        "recordings": data.recordings.iter().map(|r| json!({ "id": r.id, "name": r.name, "steps": r.count })).collect::<Vec<_>>(),
         "sites": data.modules.iter().map(|m| json!({ "id": m.id, "name": m.name, "startUrl": m.start_url, "domains": m.domains })).collect::<Vec<_>>(),
         "downloadDir": shared.download_dir().to_string_lossy(), "pendingDeletion": data.trash.len(),
         "dataDir": shared.data_dir.to_string_lossy(), "pendingDataDir": settings::load(&shared.boot_dir).move_data_to.map(|p| p.to_string_lossy().into_owned()),
@@ -462,6 +463,44 @@ pub async fn get_script(shared: State<'_, Shared>, id: String) -> R<String> {
 #[tauri::command]
 pub async fn delete_script(shared: State<'_, Shared>, id: String) -> R<()> {
     lock(&shared.store).change(|s| s.delete_script(&id))
+}
+
+/// Skrip rekaman: start recording what the user does in one panel.
+#[tauri::command]
+pub async fn record_start(app: AppHandle, account: String) -> R<()> {
+    crate::sync::record_start(&app, &account)
+}
+
+/// End the recording. With a name it is saved, sealed for this Windows user (it may hold typed text); without, dropped.
+#[tauri::command]
+pub async fn record_stop(app: AppHandle, shared: State<'_, Shared>, name: Option<String>) -> R<()> {
+    let steps = crate::sync::record_stop(&app).ok_or("Tidak ada rekaman yang berjalan.")?;
+    let Some(name) = name else { return Ok(()) };
+    let sealed = secret::protect(&serde_json::to_string(&steps).map_err(|e| e.to_string())?)?;
+    lock(&shared.store).change(|s| s.add_recording(&name, steps.len(), sealed)).map(|_| ())
+}
+
+#[tauri::command]
+pub async fn delete_recording(shared: State<'_, Shared>, id: String) -> R<()> {
+    lock(&shared.store).change(|s| s.delete_recording(&id))
+}
+
+/// Replay a recording in the panels the user picked. Each panel reports its own result in a notice.
+#[tauri::command]
+pub async fn play_recording(app: AppHandle, shared: State<'_, Shared>, id: String, accounts: Vec<String>) -> R<()> {
+    let recording = lock(&shared.store).state.recordings.iter().find(|r| r.id == id).cloned().ok_or_else(store::missing_recording)?;
+    if accounts.is_empty() {
+        return Err("Pilih panel tempat rekaman diputar.".into());
+    }
+    let steps: Vec<serde_json::Value> = serde_json::from_str(&secret::unprotect(&recording.steps)?).map_err(|e| e.to_string())?;
+    crate::sync::play(&app, &recording.name, steps, accounts);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn stop_playback(app: AppHandle) -> R<()> {
+    crate::sync::play_stop(&app);
+    Ok(())
 }
 
 /// Runs one script, on the user's click, in the page of one open panel (the page's own world, so it can draw
