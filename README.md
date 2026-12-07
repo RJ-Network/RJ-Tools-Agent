@@ -121,6 +121,7 @@ Halaman ini cocok untuk mencoba agent tanpa menyentuh situs sungguhan.
 | Panel | `set_view`, `sleep_panel`, `wake_panel`, `close_panel`, `panel_action` |
 | Akun | `add_account`, `delete_account`, `logout_account` |
 | Kategori | `add_category`, `rename_category`, `delete_category`, `set_category` |
+| Bahan | `list_materials` (nama dan jenis), `get_material` (isi teks, atau path file untuk `upload_file`) |
 | Tugas | `take_task` (ambil tugas tertua di antrean), `finish_task` (lapor selesai atau gagal). Hanya agent yang mengambil tugas yang bisa melaporkannya. |
 | Banyak panel | `batch`: satu aksi di banyak panel. Tiap panel tetap lewat aturan yang sama dengan perintah tunggal. |
 

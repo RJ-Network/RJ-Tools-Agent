@@ -18,6 +18,8 @@ pub const MAX_MODULES: usize = 50;
 pub const MAX_SCRIPTS: usize = 30;
 /// Tasks kept in the queue, finished ones included, until the user deletes them.
 pub const MAX_TASKS: usize = 200;
+/// Bahan kept, texts and files together.
+pub const MAX_MATERIALS: usize = 100;
 /// Accounts one bulk action may touch (create, import).
 pub const MAX_BULK: usize = 200;
 pub const SLOTS: usize = 3;
@@ -74,6 +76,16 @@ pub struct Recording {
     pub name: String,
     pub count: usize,
     pub steps: String,
+}
+
+/// Bahan: a text or a file on this PC the user keeps ready for agents (and to copy by hand).
+/// `kind` "teks": `value` is the text. `kind` "file": `value` is the file's full path.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Material {
+    pub id: String,
+    pub name: String,
+    pub kind: String,
+    pub value: String,
 }
 
 /// One task in Tugas (Antrean): the user writes it, an agent takes it, works on it and reports back.
@@ -146,6 +158,8 @@ pub struct State {
     pub recordings: Vec<Recording>,
     /// Tugas: the user's queue for agents, oldest first.
     pub tasks: Vec<Task>,
+    /// Bahan, in the order the user added them.
+    pub materials: Vec<Material>,
     pub view: View,
     pub slots: [Option<View>; SLOTS],
     pub downloads: Vec<Download>,
@@ -522,6 +536,39 @@ impl State {
     pub fn delete_recording(&mut self, id: &str) -> Result<(), String> {
         let at = self.recordings.iter().position(|r| r.id == id).ok_or_else(missing_recording)?;
         self.recordings.remove(at);
+        Ok(())
+    }
+
+    /// A file's path is checked by the caller, which can see the disk.
+    pub fn add_material(&mut self, name: &str, kind: &str, value: &str) -> Result<String, String> {
+        let name = name.trim();
+        if name.is_empty() || name.chars().count() > 60 || name.chars().any(char::is_control) {
+            return Err("Nama bahan wajib diisi, paling panjang 60 karakter.".into());
+        }
+        let limit = match kind {
+            "teks" => 20_000,
+            "file" => 1000,
+            _ => return Err("Jenis bahan tidak dikenal.".into()),
+        };
+        if value.trim().is_empty() || value.chars().count() > limit {
+            return Err(format!("Isi bahan wajib diisi, paling panjang {limit} karakter."));
+        }
+        if self.materials.len() >= MAX_MATERIALS {
+            return Err(format!("Paling banyak {MAX_MATERIALS} bahan."));
+        }
+        let id = format!("b-{}", &new_id()?[..8]);
+        let value = if kind == "file" { value.trim() } else { value };
+        self.materials.push(Material { id: id.clone(), name: name.into(), kind: kind.into(), value: value.into() });
+        Ok(id)
+    }
+
+    pub fn material(&self, id: &str) -> Result<&Material, String> {
+        self.materials.iter().find(|m| m.id == id).ok_or_else(|| "Bahan tidak ada.".to_string())
+    }
+
+    pub fn delete_material(&mut self, id: &str) -> Result<(), String> {
+        self.material(id)?;
+        self.materials.retain(|m| m.id != id);
         Ok(())
     }
 
@@ -1045,6 +1092,22 @@ b", "a.example.org", ""),
         std::fs::write(&path, r#"{"version":1,"accounts":[{"id":"a","profile":"00000000000000000000000000000000","label":"Lama","site":"generic","startUrl":"https://a.com/","domains":["a.com"]}],"categories":[],"view":{"preset":"2","panels":["a"],"widths":[1,1],"maximized":null}}"#).unwrap();
         let (store, warning) = Store::open(&path).unwrap();
         assert_eq!((warning, store.state.modules.len(), store.state.accounts.len()), (None, 0, 1));
+    }
+
+    #[test]
+    fn materials_are_checked_found_and_deleted() {
+        let mut s = State::default();
+        let text = s.add_material(" Salam ", "teks", "Halo, terima kasih sudah menghubungi kami.").unwrap();
+        let file = s.add_material("Logo", "file", "  C:\\gambar\\logo.png ").unwrap();
+        assert!(s.add_material("x", "gambar", "y").is_err(), "unknown kind");
+        assert!(s.add_material("", "teks", "y").is_err());
+        assert!(s.add_material("x", "teks", " ").is_err());
+        assert!(s.add_material("x", "teks", &"a".repeat(20_001)).is_err());
+        assert_eq!(s.material(&text).unwrap().name, "Salam");
+        assert_eq!(s.material(&file).unwrap().value, "C:\\gambar\\logo.png");
+        s.delete_material(&text).unwrap();
+        assert!(s.material(&text).is_err());
+        assert!(s.delete_material(&text).is_err());
     }
 
     #[test]

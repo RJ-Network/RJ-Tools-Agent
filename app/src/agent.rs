@@ -146,6 +146,13 @@ fn manage(app: &AppHandle, shared: &Shared, id: &str, command: &Manage) -> Resul
         Manage::DeleteCategory { category } => lock(&shared.store).change(|s| s.delete_category(category)).map(|_| done)?,
         Manage::SetCategory { category } => lock(&shared.store).change(|s| s.set_account_category(id, category.as_deref())).map(|_| done)?,
         Manage::TakeTask { agent } => json!({ "task": lock(&shared.store).change(|s| Ok::<_, String>(s.take_task(agent, now())))? }),
+        Manage::ListMaterials => json!({ "materials": lock(&shared.store).state.materials.iter()
+            .map(|m| json!({ "material": m.id, "name": m.name, "kind": m.kind })).collect::<Vec<_>>() }),
+        Manage::GetMaterial { material } => {
+            let store = lock(&shared.store);
+            let m = store.state.material(material)?;
+            json!({ "name": m.name, "kind": m.kind, (if m.kind == "file" { "path" } else { "text" }): m.value })
+        }
         Manage::FinishTask { task, ok, result, agent } => lock(&shared.store).change(|s| s.finish_task(task, agent, *ok, result, now())).map(|_| done)?,
     })
 }

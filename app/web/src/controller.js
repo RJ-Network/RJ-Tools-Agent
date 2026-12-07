@@ -996,6 +996,22 @@ const actions = {
     ],
     submit: async v => { await invoke('add_task', { title: v.title, account: v.account || null }); say('Tugas masuk antrean.'); await refresh(); },
   }),
+  'material-text': () => ask({
+    title: 'Tambah teks', ok: 'Simpan',
+    fields: [{ name: 'name', label: 'Nama', max: 60 }, { name: 'value', label: 'Teks', type: 'code', value: '', placeholder: 'Misalnya balasan yang sering dipakai' }],
+    submit: async v => { await invoke('add_material', { name: v.name, kind: 'teks', value: v.value }); say('Teks disimpan di Bahan.'); await refresh(); },
+  }),
+  'material-file': () => ask({
+    title: 'Tambah file', ok: 'Simpan', text: 'File tidak disalin: Bahan hanya menyimpan path-nya, jadi file harus tetap di tempatnya.',
+    fields: [{ name: 'name', label: 'Nama', max: 60 }, { name: 'value', label: 'Path lengkap file', max: 1000, placeholder: 'C:\Users\Anda\Pictures\logo.png' }],
+    submit: async v => { await invoke('add_material', { name: v.name, kind: 'file', value: v.value }); say('File dicatat di Bahan.'); await refresh(); },
+  }),
+  'material-copy': async (_, id) => { await navigator.clipboard.writeText(await invoke('get_material', { id })); say('Bahan disalin.'); },
+  'material-delete': (_, id) => ask({
+    title: `Hapus bahan "${ui.state.materials.find(m => m.id === id)?.name}"?`, ok: 'Hapus', danger: true,
+    text: 'Bahan hilang dari daftar. File di disk tidak ikut terhapus.',
+    submit: async () => { await invoke('delete_material', { id }); say('Bahan dihapus.'); await refresh(); },
+  }),
   'task-retry': async (_, id) => { await invoke('retry_task', { id }); say('Tugas masuk antrean lagi.'); await refresh(); },
   'task-delete': (_, id) => ask({
     title: 'Hapus tugas ini?', ok: 'Hapus', danger: true,

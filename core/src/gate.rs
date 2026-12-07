@@ -25,10 +25,10 @@ pub const MAX_PARALLEL: usize = 8;
 pub const QUEUE_LIMIT: Duration = Duration::from_secs(45);
 
 /// Every tool that exists. There is none for cookies, storage, raw engine commands or free script.
-pub const TOOLS: [&str; 25] = [
+pub const TOOLS: [&str; 27] = [
     "list_panels", "snapshot", "screenshot", "wait_for", "media_info", "click", "type", "press", "navigate", "upload_file", "download",
     "add_account", "delete_account", "logout_account", "set_view", "sleep_panel", "wake_panel", "close_panel", "panel_action",
-    "add_category", "rename_category", "delete_category", "set_category", "take_task", "finish_task",
+    "add_category", "rename_category", "delete_category", "set_category", "take_task", "finish_task", "list_materials", "get_material",
 ];
 
 /// Keys without modifiers only: no clipboard, save, print or window shortcuts.
@@ -153,6 +153,10 @@ pub enum Manage {
     TakeTask { agent: String },
     /// Tugas: the caller reports on a task it took.
     FinishTask { task: String, ok: bool, result: String, agent: String },
+    /// Bahan: names and kinds, not the content.
+    ListMaterials,
+    /// Bahan: one text, or one file's path (for upload_file).
+    GetMaterial { material: String },
 }
 
 impl Manage {
@@ -166,6 +170,8 @@ impl Manage {
                 | Manage::DeleteCategory { .. }
                 | Manage::TakeTask { .. }
                 | Manage::FinishTask { .. }
+                | Manage::ListMaterials
+                | Manage::GetMaterial { .. }
         )
     }
 
@@ -349,6 +355,8 @@ fn parse_manage(tool: &str, args: &Value) -> Result<Option<Manage>, Reason> {
         "delete_category" => Manage::DeleteCategory { category: string(args, "category", 64)?.to_string() },
         "set_category" => Manage::SetCategory { category: Some(optional(args, "category", 64)?).filter(|id| !id.is_empty()) },
         "take_task" => Manage::TakeTask { agent: String::new() },
+        "list_materials" => Manage::ListMaterials,
+        "get_material" => Manage::GetMaterial { material: string(args, "material", 64)?.to_string() },
         "finish_task" => Manage::FinishTask {
             task: string(args, "task", 64)?.to_string(),
             ok: args["ok"].as_bool().ok_or(Reason::BadArgs)?,

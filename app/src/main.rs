@@ -125,7 +125,7 @@ fn main() {
 
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
-            commands::get_state, commands::add_account, commands::import_cookie_text, commands::save_site, commands::delete_site, commands::save_script, commands::get_script, commands::delete_script, commands::run_script, commands::record_start, commands::record_stop, commands::delete_recording, commands::add_task, commands::retry_task, commands::delete_task, commands::play_recording, commands::stop_playback,
+            commands::get_state, commands::add_account, commands::import_cookie_text, commands::save_site, commands::delete_site, commands::save_script, commands::get_script, commands::delete_script, commands::run_script, commands::record_start, commands::record_stop, commands::delete_recording, commands::add_task, commands::retry_task, commands::delete_task, commands::add_material, commands::get_material, commands::delete_material, commands::play_recording, commands::stop_playback,
             commands::save_credentials, commands::reveal_password, commands::create_accounts, commands::rename_accounts, commands::move_accounts_platform,
             commands::set_accounts_category, commands::delete_accounts, commands::export_accounts, commands::preview_import, commands::apply_import,
             commands::set_sync_control,

@@ -1,4 +1,5 @@
-// Tugas (Antrean) in the real app: the user queues tasks, two MCP agents take them in order and report back.
+// Tugas (Antrean) and Bahan in the real app: the user queues tasks, two MCP agents take them in order and report back;
+// the user keeps texts and files ready, an agent reads them.
 // Temporary data dir (its own pipe name, so a running app is not touched).
 // usage: node tests/e2e/tasks.mjs <rj-tools.exe built with --features e2e> <rj-mcp.exe>
 import { spawn } from 'node:child_process';
@@ -80,6 +81,22 @@ try {
     await invoke('delete_task', { id: first });
     const tasks = (await state()).tasks;
     assert.deepEqual(tasks.map(t => [t.id, t.status, t.agent]), [[second, 'antre', null]]);
+  });
+
+  await check('Bahan: a text and a file are kept; an agent lists them and reads one', async () => {
+    const file = path.join(dir, 'logo.png'); fs.writeFileSync(file, 'x');
+    await invoke('add_material', { name: 'Salam', kind: 'teks', value: 'Halo, terima kasih.' });
+    await invoke('add_material', { name: 'Logo', kind: 'file', value: file });
+    await assert.rejects(invoke('add_material', { name: 'Hilang', kind: 'file', value: path.join(dir, 'tidak-ada.png') }));
+    const [text, logo] = (await state()).materials;
+    assert.equal(text.detail, '19 karakter', 'the state carries the size, not the text');
+    assert.equal(logo.detail, file);
+    const list = await one.call('list_materials');
+    assert.ok(list.text.includes('Salam') && !list.text.includes('terima kasih'), 'the list has names only');
+    assert.ok((await one.call('get_material', { material: text.id })).text.includes('Halo, terima kasih.'));
+    assert.ok((await one.call('get_material', { material: logo.id })).text.includes('logo.png'));
+    await invoke('delete_material', { id: text.id });
+    assert.equal((await state()).materials.length, 1);
   });
 } finally {
   console.log(`passed=${passed} failed=${failed}`);

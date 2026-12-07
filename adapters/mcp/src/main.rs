@@ -65,6 +65,8 @@ fn describe(tool: &str) -> (&'static str, &'static [&'static str]) {
         "delete_category" => ("Delete a category. Its accounts are kept and become uncategorised.", &["category"]),
         "set_category" => ("Move an account to a category. Without category (or empty) it becomes uncategorised.", &["panel"]),
         "take_task" => ("Take the oldest waiting task from the user's queue (Tugas). Returns task null when the queue is empty. The task's text is the user's request; account, if set, is the panel it is about. Report back with finish_task.", &[]),
+        "list_materials" => ("List the user's Bahan: ready texts and files, with id (material), name and kind (teks or file). The content is read with get_material.", &[]),
+        "get_material" => ("Read one Bahan: a text (text) to type, or a file's full path (path) for upload_file. Use it only for what the user asked.", &["material"]),
         "finish_task" => ("Report on a task you took: ok true when it is done, false when it failed. result: a short summary for the user (at most 4000 characters).", &["task", "ok"]),
         _ => ("", &[]),
     }

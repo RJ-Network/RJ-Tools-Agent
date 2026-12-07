@@ -126,9 +126,9 @@ fn code(result: Result<Value, Denial>) -> &'static str {
 }
 
 const PAGE_TOOLS: [&str; 10] = ["snapshot", "screenshot", "wait_for", "media_info", "click", "type", "press", "navigate", "upload_file", "download"];
-const APP_TOOLS: [&str; 14] = [
+const APP_TOOLS: [&str; 16] = [
     "add_account", "delete_account", "logout_account", "set_view", "sleep_panel", "wake_panel", "close_panel", "panel_action",
-    "add_category", "rename_category", "delete_category", "set_category", "take_task", "finish_task",
+    "add_category", "rename_category", "delete_category", "set_category", "take_task", "finish_task", "list_materials", "get_material",
 ];
 
 #[test]
@@ -198,6 +198,7 @@ fn args_for(fake: &Fake, tool: &str) -> Value {
         "delete_category" => json!({ "category": "c1" }),
         "panel_action" => json!({ "action": "reload" }),
         "finish_task" => json!({ "task": "t1", "ok": true }),
+        "get_material" => json!({ "material": "b1" }),
         _ => json!({}),
     }
 }

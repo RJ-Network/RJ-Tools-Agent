@@ -54,6 +54,9 @@ pub async fn get_state(app: AppHandle, shared: State<'_, Shared>) -> R<Value> {
         // Names and sizes only: the shell re-reads the state often, and a script can be half a million characters.
         "scripts": data.scripts.iter().map(|s| json!({ "id": s.id, "name": s.name, "length": s.code.chars().count() })).collect::<Vec<_>>(),
         "tasks": data.tasks,
+        // The content stays in the store: the shell asks for one text when the user copies it.
+        "materials": data.materials.iter().map(|m| json!({ "id": m.id, "name": m.name, "kind": m.kind,
+            "detail": if m.kind == "file" { m.value.clone() } else { format!("{} karakter", m.value.chars().count()) } })).collect::<Vec<_>>(),
         "recordings": data.recordings.iter().map(|r| json!({ "id": r.id, "name": r.name, "steps": r.count })).collect::<Vec<_>>(),
         "sites": data.modules.iter().map(|m| json!({ "id": m.id, "name": m.name, "startUrl": m.start_url, "domains": m.domains })).collect::<Vec<_>>(),
         "downloadDir": shared.download_dir().to_string_lossy(), "pendingDeletion": data.trash.len(),
@@ -479,6 +482,25 @@ pub async fn record_stop(app: AppHandle, shared: State<'_, Shared>, name: Option
     let Some(name) = name else { return Ok(()) };
     let sealed = secret::protect(&serde_json::to_string(&steps).map_err(|e| e.to_string())?)?;
     lock(&shared.store).change(|s| s.add_recording(&name, steps.len(), sealed)).map(|_| ())
+}
+
+#[tauri::command]
+pub async fn add_material(shared: State<'_, Shared>, name: String, kind: String, value: String) -> R<()> {
+    let path = std::path::Path::new(value.trim());
+    if kind == "file" && !(path.is_absolute() && path.is_file()) {
+        return Err("File tidak ditemukan. Tulis path lengkapnya, misalnya C:\\Users\\Anda\\Pictures\\logo.png.".into());
+    }
+    lock(&shared.store).change(|s| s.add_material(&name, &kind, &value)).map(|_| ())
+}
+
+#[tauri::command]
+pub async fn get_material(shared: State<'_, Shared>, id: String) -> R<String> {
+    lock(&shared.store).state.material(&id).map(|m| m.value.clone())
+}
+
+#[tauri::command]
+pub async fn delete_material(shared: State<'_, Shared>, id: String) -> R<()> {
+    lock(&shared.store).change(|s| s.delete_material(&id))
 }
 
 #[tauri::command]
