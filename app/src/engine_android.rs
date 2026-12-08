@@ -139,3 +139,9 @@ pub fn capture_png(_w: &View) -> R<Vec<u8>> {
 pub fn reveal_file(app: &AppHandle, _file: &str) -> R<()> {
     plugin(app).open_downloads()
 }
+
+/// Impor: the files the user picks, copied into `dir` (the app's own storage). Empty: cancelled.
+pub fn pick_files(app: &AppHandle, dir: &Path) -> R<Vec<PathBuf>> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("Folder Bahan tidak bisa dibuat: {e}"))?;
+    plugin(app).pick_files(dir)
+}

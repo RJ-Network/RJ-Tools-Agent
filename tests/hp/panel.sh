@@ -62,6 +62,10 @@ table=$(app "for (const t of (await invoke('get_state')).tables.filter(t => t.na
   const got = JSON.stringify([rows, await invoke('get_table', { id: t.id })]); await invoke('delete_table', { id: t.id }); return got" 2>&1)
 [ "$table" = '"[2,[[\"Produk\",\"Harga\"],[\"Kopi, susu\",\"=1+1\"]]]"' ] && ok data || bad data "table=$table"
 
+# bahan: a file path the app does not own is refused with a pointer to Impor.
+material=$(app "try { await invoke('add_material', { name: 'uji', kind: 'file', value: '/sdcard/Download/a.png' }); return 'diterima' } catch (e) { return String(e) }")
+[[ "$material" == *"Pakai Impor"* ]] && ok bahan || bad bahan "$material"
+
 # latar: after the home screen and back, the panel is still live.
 adb shell input keyevent KEYCODE_HOME; sleep 2
 adb shell am start -n local.rjtools.app/.MainActivity > /dev/null; sleep 2

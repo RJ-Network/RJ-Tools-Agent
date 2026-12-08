@@ -767,9 +767,17 @@ pub async fn bind_step(shared: State<'_, Shared>, id: String, index: usize, mate
 
 #[tauri::command]
 pub async fn add_material(shared: State<'_, Shared>, name: String, kind: String, value: String) -> R<()> {
-    let path = std::path::Path::new(value.trim());
-    if kind == "file" && !(path.is_absolute() && path.is_file()) {
-        return Err("File tidak ditemukan. Tulis path lengkapnya, misalnya C:\\Users\\Anda\\Pictures\\logo.png.".into());
+    // On the phone a file must be an Impor copy: other apps' files cannot be read by path there.
+    #[cfg(target_os = "android")]
+    if kind == "file" && policy::local_path_in(value.trim(), &shared.data_dir.join("bahan")).is_err() {
+        return Err("File tidak ditemukan. Pakai Impor untuk memilih berkas dari HP.".into());
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let path = std::path::Path::new(value.trim());
+        if kind == "file" && !(path.is_absolute() && path.is_file()) {
+            return Err("File tidak ditemukan. Tulis path lengkapnya, misalnya C:\\Users\\Anda\\Pictures\\logo.png.".into());
+        }
     }
     lock(&shared.store).change(|s| s.add_material(&name, &kind, &value, agent::now())).map(|_| ())
 }
@@ -796,8 +804,11 @@ async fn pick_files(app: &AppHandle) -> R<Option<Vec<std::path::PathBuf>>> {
 }
 
 #[cfg(not(windows))]
-async fn pick_files(_app: &AppHandle) -> R<Option<Vec<std::path::PathBuf>>> {
-    Err("Belum tersedia di Android.".into())
+async fn pick_files(app: &AppHandle) -> R<Option<Vec<std::path::PathBuf>>> {
+    let (app, dir) = (app.clone(), tauri::Manager::state::<Shared>(app).data_dir.join("bahan"));
+    // The picker waits for the user: off the async workers.
+    let files = tauri::async_runtime::spawn_blocking(move || engine::pick_files(&app, &dir)).await.map_err(|e| e.to_string())??;
+    Ok((!files.is_empty()).then_some(files))
 }
 
 #[tauri::command]

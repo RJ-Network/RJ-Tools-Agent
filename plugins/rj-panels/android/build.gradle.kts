@@ -21,5 +21,6 @@ kotlin {
 
 dependencies {
     implementation("androidx.webkit:webkit:1.14.0")
+    implementation("androidx.activity:activity:1.10.1") // the system file picker's result, at any time
     implementation(project(":tauri-android"))
 }

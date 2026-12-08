@@ -12,11 +12,13 @@ import android.os.Build
 import android.os.Environment
 import android.graphics.Bitmap
 import android.os.Message
+import android.provider.OpenableColumns
 import android.util.Log
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.URLUtil
+import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -24,6 +26,10 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
+import androidx.activity.ComponentActivity
+import androidx.activity.result.ActivityResult
+import androidx.activity.result.ActivityResultLauncher
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.webkit.ProfileStore
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
@@ -35,6 +41,7 @@ import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
 import java.io.ByteArrayInputStream
 import java.io.File
+import org.json.JSONArray
 import kotlin.math.roundToInt
 
 @InvokeArg class OpenArgs { lateinit var label: String; lateinit var profile: String; lateinit var url: String }
@@ -44,6 +51,7 @@ import kotlin.math.roundToInt
 @InvokeArg class UrlArgs { lateinit var label: String; lateinit var url: String }
 @InvokeArg class EvalArgs { lateinit var label: String; lateinit var js: String }
 @InvokeArg class ProfileArgs { lateinit var profile: String }
+@InvokeArg class PickArgs { lateinit var dir: String }
 
 /** One WebView per account over the app's own view. Rust decides; this only does what it is told. */
 @TauriPlugin
@@ -194,6 +202,17 @@ class PanelsPlugin(private val activity: Activity) : Plugin(activity) {
      * reports the first address to Rust and answers every request itself: nothing reaches the network.
      */
     private inner class Popups(private val label: String, private val profile: String) : WebChromeClient() {
+        /** An upload field in the page: the same system picker; the page gets the picked files directly, no copy. */
+        override fun onShowFileChooser(view: WebView, callback: ValueCallback<Array<Uri>>, params: FileChooserParams): Boolean {
+            try {
+                launch(params.createIntent()) { r -> callback.onReceiveValue(FileChooserParams.parseResult(r.resultCode, r.data)) }
+            } catch (e: Exception) {
+                Log.w("rj-panels", e)
+                callback.onReceiveValue(null) // or the page waits forever and never opens a picker again
+            }
+            return true
+        }
+
         override fun onCreateWindow(view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message): Boolean {
             val probe = WebView(activity)
             if (multi()) WebViewCompat.setProfile(probe, profile)
@@ -318,9 +337,55 @@ class PanelsPlugin(private val activity: Activity) : Plugin(activity) {
         onUi(invoke) { JSObject().apply { put("value", multi()) } }
     }
 
+    private var launches = 0
+
+    /** Opens a system screen and hands its result to `done` once; unlike registerForActivityResult, works at any time. */
+    private fun launch(intent: Intent, done: (ActivityResult) -> Unit) {
+        var launcher: ActivityResultLauncher<Intent>? = null
+        launcher = (activity as ComponentActivity).activityResultRegistry
+            .register("rj-panels-${launches++}", ActivityResultContracts.StartActivityForResult()) { r -> launcher?.unregister(); done(r) }
+        launcher.launch(intent)
+    }
+
+    /** A copy of `uri` in `dir`, under its shown name made safe and free. Other apps' files are only lent to us. */
+    private fun copy(uri: Uri, dir: File): File {
+        val shown = activity.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+            ?.use { if (it.moveToFirst()) it.getString(0) else null } ?: "berkas"
+        val clean = shown.replace(Regex("[\\\\/:*?\"<>|\\p{Cntrl}]"), "_").trimStart('.').take(120).ifEmpty { "berkas" }
+        val stem = clean.substringBeforeLast('.', clean)
+        val ext = clean.substringAfterLast('.', "").let { if (it.isEmpty()) "" else ".$it" }
+        var target = File(dir, clean)
+        var n = 2
+        while (target.exists()) target = File(dir, "$stem (${n++})$ext")
+        activity.contentResolver.openInputStream(uri)!!.use { input -> target.outputStream().use { input.copyTo(it) } }
+        return target
+    }
+
+    /** Impor in Bahan: the system picker, then copies in `dir`. Cancelled: an empty list. */
     @Command
     fun pickFiles(invoke: Invoke) {
-        invoke.reject("Belum tersedia di Android.")
+        val a = invoke.parseArgs(PickArgs::class.java)
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
+            .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+        activity.runOnUiThread {
+            try {
+                launch(intent) { r ->
+                    val data = r.data
+                    val clips = data?.clipData
+                    val uris = if (clips != null) (0 until clips.itemCount).map { clips.getItemAt(it).uri } else listOfNotNull(data?.data)
+                    Thread { // a big file takes a while to copy
+                        try {
+                            invoke.resolve(JSObject().apply { put("value", JSONArray(uris.map { copy(it, File(a.dir)).absolutePath })) })
+                        } catch (e: Exception) {
+                            Log.w("rj-panels", e)
+                            invoke.reject("Berkas tidak bisa disalin: ${e.message}")
+                        }
+                    }.start()
+                }
+            } catch (e: Exception) {
+                invoke.reject(e.message ?: e.toString())
+            }
+        }
     }
 
     override fun onPause() {

@@ -81,8 +81,8 @@ impl<R: Runtime> Panels<R> {
     pub fn multi_profile(&self) -> bool {
         self.call::<Reply<bool>>("multiProfile", json!({})).is_ok_and(|r| r.value)
     }
-    /// Files the user picks, copied into the app's own storage. Empty: cancelled.
-    pub fn pick_files(&self) -> Result<Vec<PathBuf>, String> {
-        self.call::<Reply<Vec<PathBuf>>>("pickFiles", json!({})).map(|r| r.value)
+    /// Files the user picks in the system picker, copied into `dir`. Empty: cancelled. Waits for the user.
+    pub fn pick_files(&self, dir: &std::path::Path) -> Result<Vec<PathBuf>, String> {
+        self.call::<Reply<Vec<PathBuf>>>("pickFiles", json!({ "dir": dir })).map(|r| r.value)
     }
 }
