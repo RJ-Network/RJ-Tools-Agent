@@ -38,6 +38,7 @@
     "allow-stop-playback",
     "allow-set-download-dir",
     "allow-set-data-dir",
+    "allow-set-agent-settings",
     "allow-save-credentials",
     "allow-reveal-password",
     "allow-create-accounts",

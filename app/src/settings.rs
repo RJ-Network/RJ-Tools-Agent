@@ -15,6 +15,64 @@ pub struct Settings {
     pub data_dir: Option<PathBuf>,
     /// Chosen in the shell. The copy runs at the next start, before any file there is opened.
     pub move_data_to: Option<PathBuf>,
+    /// The built-in agent. Missing in files written before it existed.
+    #[serde(default)]
+    pub agent: AgentSettings,
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(default)]
+pub struct AgentSettings {
+    /// `anthropic` or `openai` (any OpenAI-compatible provider).
+    pub provider: String,
+    /// Empty: the provider's own address.
+    pub base_url: String,
+    pub model: String,
+    pub max_steps: u32,
+    /// The API key as `secret::protect` gives it, never in plain text.
+    pub key: Option<String>,
+}
+
+impl Default for AgentSettings {
+    fn default() -> Self {
+        let (model, max_steps) = (rj_core::agent_llm::DEFAULT_MODEL.into(), rj_core::agent_llm::DEFAULT_STEPS);
+        AgentSettings { provider: "anthropic".into(), base_url: String::new(), model, max_steps, key: None }
+    }
+}
+
+pub fn store_key(agent: &mut AgentSettings, plain: &str) -> Result<(), String> {
+    agent.key = Some(crate::secret::protect(plain)?);
+    Ok(())
+}
+
+/// The address of an OpenAI-compatible provider: https, or plain http to this PC only.
+pub fn check_base_url(text: &str) -> Result<String, String> {
+    let url = text.trim().trim_end_matches('/');
+    let host_of = |rest: &str| rest.split(['/', '?', '#']).next().unwrap_or("").to_string();
+    let ok = match (url.strip_prefix("https://"), url.strip_prefix("http://")) {
+        _ if url.is_empty() => true,
+        (Some(rest), _) => !host_of(rest).is_empty(),
+        (_, Some(rest)) => {
+            let host = host_of(rest);
+            let name = host.rsplit_once(':').map_or(host.as_str(), |(name, port)| if port.chars().all(|c| c.is_ascii_digit()) { name } else { "" });
+            name == "127.0.0.1" || name.eq_ignore_ascii_case("localhost")
+        }
+        _ => false,
+    };
+    if ok { Ok(url.to_string()) } else { Err("Alamat harus https:// (http hanya untuk 127.0.0.1 atau localhost).".into()) }
+}
+
+/// What a run of the built-in agent needs, the key opened.
+pub fn agent_config(boot: &Path) -> Result<rj_core::agent_llm::Config, String> {
+    use rj_core::agent_llm::{Config, Kind};
+    let agent = load(boot).agent;
+    let Some(sealed) = agent.key.as_deref() else { return Err("Atur penyedia dan API key di Pengaturan agent.".into()) };
+    let kind = if agent.provider == "openai" { Kind::OpenAi } else { Kind::Anthropic };
+    if kind == Kind::OpenAi && agent.base_url.is_empty() {
+        return Err("Isi alamat penyedia (base URL) di Pengaturan agent.".into());
+    }
+    let key = crate::secret::unprotect(sealed).map_err(|_| "API key tidak bisa dibuka. Masukkan ulang di Pengaturan agent.".to_string())?;
+    Ok(Config { kind, base_url: agent.base_url, model: agent.model, key, max_steps: agent.max_steps })
 }
 
 pub fn load(boot: &Path) -> Settings {
@@ -154,6 +212,36 @@ mod tests {
         let after = update(&boot, |s| s.move_data_to = Some("D:\\b".into())).unwrap();
         assert_eq!(after.download_dir, Some(PathBuf::from("D:\\a")));
         assert_eq!(load(&boot).move_data_to, Some(PathBuf::from("D:\\b")));
+        let _ = std::fs::remove_dir_all(&boot);
+    }
+
+    #[test]
+    fn base_url_rules() {
+        assert_eq!(check_base_url("https://api.x.com/v1/").unwrap(), "https://api.x.com/v1");
+        assert_eq!(check_base_url(" http://127.0.0.1:8787/v1 ").unwrap(), "http://127.0.0.1:8787/v1");
+        assert_eq!(check_base_url("http://localhost/v1").unwrap(), "http://localhost/v1");
+        assert_eq!(check_base_url("").unwrap(), "");
+        for bad in ["http://api.x.com", "http://127.0.0.1.contoh.com/v1", "http://localhost.contoh.com", "ftp://x", "api.x.com"] {
+            assert!(check_base_url(bad).unwrap_err().contains("https://"), "{bad}");
+        }
+    }
+
+    #[test]
+    fn old_settings_file_gets_agent_defaults() {
+        let old: Settings = serde_json::from_str(r#"{"download_dir":null}"#).unwrap();
+        assert_eq!((old.agent.provider.as_str(), old.agent.model.as_str(), old.agent.max_steps), ("anthropic", "claude-sonnet-5-5", 40));
+        assert!(old.agent.key.is_none());
+    }
+
+    #[test]
+    fn key_is_stored_protected() {
+        let boot = temp("key");
+        assert!(agent_config(&boot).err().unwrap().contains("Pengaturan agent")); // Config has no Debug: it holds the key
+        update(&boot, |s| store_key(&mut s.agent, "sk-rahasia").unwrap()).unwrap();
+        let written = std::fs::read_to_string(boot.join(FILE)).unwrap();
+        assert!(!written.contains("sk-rahasia"));
+        let config = agent_config(&boot).unwrap();
+        assert_eq!((config.key.as_str(), config.kind, config.max_steps), ("sk-rahasia", rj_core::agent_llm::Kind::Anthropic, 40));
         let _ = std::fs::remove_dir_all(&boot);
     }
 }

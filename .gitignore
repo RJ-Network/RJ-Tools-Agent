@@ -63,6 +63,7 @@
 !/app/src/secret.rs
 !/app/src/secret_android.rs
 !/app/src/settings.rs
+!/app/src/llm_http.rs
 !/app/src/accounts_io.rs
 !/app/src/sync.rs
 !/app/src/sync_apply.js

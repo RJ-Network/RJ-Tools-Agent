@@ -17,7 +17,7 @@ macro_rules! handlers {
             commands::add_category, commands::rename_category, commands::delete_category, commands::set_account_category, commands::save_categories,
             commands::set_view, commands::save_slot, commands::load_slot, commands::place_panels, commands::sleep_panel,
             commands::wake_panel, commands::close_panel, commands::panel_action, commands::snapshot_panels, commands::reveal_download,
-            commands::dismiss_notice, commands::stop_agents, commands::set_download_dir, commands::set_data_dir,
+            commands::dismiss_notice, commands::stop_agents, commands::set_download_dir, commands::set_data_dir, commands::set_agent_settings,
             commands::resume_agents, commands::get_agent_log
         ]
     };
@@ -26,6 +26,7 @@ macro_rules! handlers {
 mod agent;
 mod commands;
 mod cookie_import;
+mod llm_http;
 #[cfg(feature = "e2e")]
 mod e2e;
 mod panels;

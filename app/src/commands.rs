@@ -46,6 +46,9 @@ pub async fn get_state(app: AppHandle, shared: State<'_, Shared>) -> R<Value> {
             })
         })
         .collect();
+    let stored = settings::load(&shared.boot_dir);
+    let a = &stored.agent;
+    let agent_settings = json!({ "provider": a.provider, "baseUrl": a.base_url, "model": a.model, "maxSteps": a.max_steps, "keySet": a.key.is_some() });
     Ok(json!({
         "agentsStopped": shared.gate.all_stopped(), "agentCommand": adapter_path(), "agentAccess": shared.agent_access.load(Ordering::SeqCst),
         "sync": sync, "accounts": accounts, "categories": data.categories, "view": data.view, "slots": data.slots.iter().map(Option::is_some).collect::<Vec<_>>(),
@@ -66,7 +69,9 @@ pub async fn get_state(app: AppHandle, shared: State<'_, Shared>) -> R<Value> {
         "sites": data.modules.iter().map(|m| json!({ "id": m.id, "name": m.name, "startUrl": m.start_url, "domains": m.domains, "loginDomains": m.login_domains,
             "termsUrl": m.terms_url, "checkedOn": m.checked_on, "uploadFolders": m.upload_folders, "agentMax": if m.agent_max.is_empty() { "none" } else { &m.agent_max } })).collect::<Vec<_>>(),
         "downloadDir": shared.download_dir().to_string_lossy(), "pendingDeletion": data.trash.len(),
-        "dataDir": shared.data_dir.to_string_lossy(), "pendingDataDir": settings::load(&shared.boot_dir).move_data_to.map(|p| p.to_string_lossy().into_owned()),
+        "dataDir": shared.data_dir.to_string_lossy(), "pendingDataDir": stored.move_data_to.map(|p| p.to_string_lossy().into_owned()),
+        // Never the key itself: the shell only learns that one is set.
+        "agentSettings": agent_settings,
     }))
 }
 
@@ -214,6 +219,40 @@ pub async fn set_data_dir(shared: State<'_, Shared>, path: String) -> R<Option<S
     settings::check_new_data_dir(&shared.data_dir, &folder)?;
     settings::update(&shared.boot_dir, |s| s.move_data_to = Some(folder.clone()))?;
     Ok(Some(folder.to_string_lossy().into_owned()))
+}
+
+/// The built-in agent's provider. An empty `api_key` keeps the stored key; `clear_key` removes it.
+#[tauri::command]
+pub async fn set_agent_settings(shared: State<'_, Shared>, provider: String, base_url: String, model: String, max_steps: u32, api_key: Option<String>, clear_key: bool) -> R<()> {
+    if !matches!(provider.as_str(), "anthropic" | "openai") {
+        return Err("Penyedia harus Anthropic atau kompatibel OpenAI.".into());
+    }
+    let (base_url, model) = (settings::check_base_url(&base_url)?, model.trim().to_string());
+    if model.is_empty() || model.chars().count() > 200 {
+        return Err("Isi nama model.".into());
+    }
+    if !(1..=200).contains(&max_steps) {
+        return Err("Batas langkah harus 1 sampai 200.".into());
+    }
+    let key = api_key.map(|k| k.trim().to_string()).filter(|k| !k.is_empty());
+    if key.as_ref().is_some_and(|k| k.chars().count() > 500 || k.chars().any(char::is_control)) {
+        return Err("API key tidak valid.".into());
+    }
+    // Sealed before the file is touched: a failed seal changes nothing.
+    let sealed = key.map(|k| secret::protect(&k)).transpose()?;
+    settings::update(&shared.boot_dir, |s| {
+        s.agent.provider = provider;
+        s.agent.base_url = base_url;
+        s.agent.model = model;
+        s.agent.max_steps = max_steps;
+        if clear_key {
+            s.agent.key = None;
+        }
+        if sealed.is_some() {
+            s.agent.key = sealed;
+        }
+    })?;
+    Ok(())
 }
 
 /// Only for the user's own click on "Tampilkan" or "Salin" in the shell (ACL: the shell webview only).
