@@ -27,6 +27,13 @@
 !/adapters/mcp/src/batch.rs
 !/adapters/mcp/src/main.rs
 
+!/plugins/rj-panels/Cargo.toml
+!/plugins/rj-panels/build.rs
+!/plugins/rj-panels/src/lib.rs
+!/plugins/rj-panels/android/build.gradle.kts
+!/plugins/rj-panels/android/src/main/AndroidManifest.xml
+!/plugins/rj-panels/android/src/main/java/local/rjtools/panels/PanelsPlugin.kt
+
 !/app/Cargo.toml
 !/app/build.rs
 !/app/tauri.conf.json

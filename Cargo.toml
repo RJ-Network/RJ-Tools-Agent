@@ -1,5 +1,5 @@
 [workspace]
-members = ["core", "app", "adapters/mcp"]
+members = ["core", "app", "adapters/mcp", "plugins/rj-panels"]
 # The throw-away spike keeps its own lock file and target folder.
 exclude = ["spike"]
 resolver = "2"

@@ -169,7 +169,10 @@ pub fn run() {
             }).unwrap_or_else(|e| fail(&e));
     }
 
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(target_os = "android")]
+    let builder = builder.plugin(rj_panels::init());
+    builder
         .invoke_handler(handlers!())
         .setup(move |app| {
             let test_override = if cfg!(feature = "e2e") { std::env::var_os("RJTOOLS_DOWNLOAD_DIR") } else { None };

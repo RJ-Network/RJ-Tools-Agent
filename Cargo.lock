@@ -2516,6 +2516,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "rj-panels"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tauri",
+]
+
+[[package]]
 name = "rj-tools"
 version = "0.1.0"
 dependencies = [
@@ -2523,6 +2532,7 @@ dependencies = [
  "libc",
  "psl",
  "rj-core",
+ "rj-panels",
  "serde",
  "serde_json",
  "tauri",
