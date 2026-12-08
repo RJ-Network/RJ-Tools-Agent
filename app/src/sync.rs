@@ -5,7 +5,7 @@
 //! call it (web messages stay off). The state lock is never held while calling into a webview.
 
 use crate::panels::{self, lock, Shared};
-use crate::webview2;
+use crate::engine;
 use rj_core::policy;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -228,14 +228,14 @@ fn reconcile(app: &AppHandle) {
 
 fn call(view: &Webview, method: &'static str, params: Value) -> Result<Value, ()> {
     // The engine's error text is dropped: the parameters may hold typed text.
-    webview2::devtools(view, method, params).map_err(|_| ())
+    engine::devtools(view, method, params).map_err(|_| ())
 }
 
 fn hook(app: &AppHandle, account: &str) -> Result<(), ()> {
     let view = panels::webview(app, account).ok_or(())?;
     if !with(app, |s| s.hooks.entry(account.to_string()).or_default().subscribed) {
         let (handle, id) = (app.clone(), account.to_string());
-        webview2::on_devtools_event(&view, "Runtime.executionContextCreated", move |event| {
+        engine::on_devtools_event(&view, "Runtime.executionContextCreated", move |event| {
             let context = &event["context"];
             if context["name"] == WORLD {
                 if let Some(context) = context["id"].as_i64() {
@@ -246,9 +246,9 @@ fn hook(app: &AppHandle, account: &str) -> Result<(), ()> {
         .map_err(|_| ())?;
         let (handle, id) = (app.clone(), account.to_string());
         // Runs on the UI thread in protocol order: the echo of an input call arrives before its reply.
-        webview2::on_devtools_event(&view, "Runtime.bindingCalled", move |event| captured(&handle, &id, &event)).map_err(|_| ())?;
+        engine::on_devtools_event(&view, "Runtime.bindingCalled", move |event| captured(&handle, &id, &event)).map_err(|_| ())?;
         let (handle, id) = (app.clone(), account.to_string());
-        webview2::on_devtools_event(&view, "Page.fileChooserOpened", move |event| chooser_opened(&handle, &id, &event)).map_err(|_| ())?;
+        engine::on_devtools_event(&view, "Page.fileChooserOpened", move |event| chooser_opened(&handle, &id, &event)).map_err(|_| ())?;
         with(app, |s| s.hooks.entry(account.to_string()).or_default().subscribed = true);
     }
     call(&view, "Page.enable", json!({}))?;
@@ -323,8 +323,16 @@ fn chooser_opened(app: &AppHandle, account: &str, event: &Value) {
 
 /// The user's file box: shown once, then its files go into the input that asked and into the waiting followers'.
 fn choose(app: &AppHandle, account: &str, node: i64, multiple: bool) {
-    let owner = app.get_window("main").and_then(|window| window.hwnd().ok()).unwrap_or_default();
-    let files: Option<Vec<String>> = webview2::open_files(owner, multiple).map(|paths| paths.iter().map(|p| p.to_string_lossy().into_owned()).collect());
+    #[cfg(windows)]
+    let files: Option<Vec<String>> = {
+        let owner = app.get_window("main").and_then(|window| window.hwnd().ok()).unwrap_or_default();
+        engine::open_files(owner, multiple).map(|paths| paths.iter().map(|p| p.to_string_lossy().into_owned()).collect())
+    };
+    #[cfg(not(windows))]
+    let files: Option<Vec<String>> = {
+        let _ = multiple;
+        None // no file box yet: the same as the user cancelling
+    };
     let waiting: Vec<(String, i64)> = with(app, |s| {
         s.choosing = false;
         s.chosen = files.clone().map(|files| (files, Instant::now()));

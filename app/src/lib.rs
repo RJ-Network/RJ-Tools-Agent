@@ -6,12 +6,17 @@ mod cookie_import;
 #[cfg(feature = "e2e")]
 mod e2e;
 mod panels;
+#[cfg(windows)]
 mod pipe;
 mod accounts_io;
+#[cfg_attr(not(windows), path = "secret_android.rs")]
 mod secret;
 mod settings;
 mod sync;
-mod webview2;
+// The web engine: WebView2 on Windows; elsewhere a stand-in that refuses until the Android engine exists.
+#[cfg_attr(windows, path = "webview2.rs")]
+#[cfg_attr(not(windows), path = "engine_android.rs")]
+mod engine;
 
 #[path = "../../modules/registry.rs"]
 mod registry;
@@ -26,19 +31,25 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, RwLock};
 use tauri::webview::WebviewBuilder;
 use tauri::{LogicalPosition, LogicalSize, Manager, WebviewUrl, WindowEvent};
+#[cfg(windows)]
 use windows::core::HSTRING;
+#[cfg(windows)]
 use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
+#[cfg(windows)]
 use windows::Win32::System::Threading::CreateMutexW;
+#[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
 
 fn fail(message: &str) -> ! {
     eprintln!("{message}");
+    #[cfg(windows)]
     if !cfg!(feature = "e2e") {
         unsafe { MessageBoxW(None, &HSTRING::from(message), &HSTRING::from("RJ Tools"), MB_OK | MB_ICONERROR) };
     }
     std::process::exit(1)
 }
 
+#[cfg(windows)]
 /// `%LOCALAPPDATA%\RJTools`, where `settings.json` lives. Only the test build may point elsewhere.
 fn boot_dir() -> PathBuf {
     if cfg!(feature = "e2e") {
@@ -48,6 +59,7 @@ fn boot_dir() -> PathBuf {
     PathBuf::from(local).join("RJTools")
 }
 
+#[cfg(windows)]
 /// The data folder in use, and a notice about a move that was asked for. A move chosen in the shell runs here, before
 /// any file is opened; the old folder stays. A failed copy is dropped, not retried at every start.
 fn data_dir(boot: &std::path::Path) -> (PathBuf, Option<String>) {
@@ -83,6 +95,7 @@ fn data_dir(boot: &std::path::Path) -> (PathBuf, Option<String>) {
 }
 
 /// Two instances would overwrite each other's data file.
+#[cfg(windows)]
 fn require_single_instance(data: &std::path::Path) {
     let key: String = data.to_string_lossy().to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
     unsafe {
@@ -105,6 +118,7 @@ fn gate(state: &State) -> Gate {
     gate
 }
 
+#[cfg(windows)]
 pub fn run() {
     // These variables could silently add a debugging port or move the session folder.
     for name in ["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "WEBVIEW2_USER_DATA_FOLDER", "WEBVIEW2_BROWSER_EXECUTABLE_FOLDER", "WEBVIEW2_PIPE_FOR_SCRIPT_DEBUGGER"] {
@@ -200,6 +214,7 @@ fn build_shared(data: PathBuf, boot: PathBuf, store: Store, sites: Vec<Site>, no
     }
 }
 
+#[cfg(windows)]
 fn open_window(app: &tauri::AppHandle, engine_dir: PathBuf) -> Result<(), String> {
     let (width, height) = (1280.0, 820.0);
     let window = tauri::window::WindowBuilder::new(app, "main")
@@ -227,9 +242,9 @@ fn open_window(app: &tauri::AppHandle, engine_dir: PathBuf) -> Result<(), String
                     let ids: Vec<String> = lock(&shared.live).panels.keys().cloned().collect();
                     for id in ids {
                         if let Some(view) = panels::webview(&app, &id) {
-                            let _ = webview2::resume(&view);
+                            let _ = engine::resume(&view);
                             // Else a download can finish during the wait below, after its end no longer reaches us.
-                            let _ = webview2::stop_downloads(&view);
+                            let _ = engine::stop_downloads(&view);
                             let _ = view.close();
                         }
                     }
@@ -248,7 +263,7 @@ fn open_window(app: &tauri::AppHandle, engine_dir: PathBuf) -> Result<(), String
         .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
         .auto_resize();
     let shell = window.add_child(shell, LogicalPosition::new(0.0, 0.0), LogicalSize::new(width, height)).map_err(|e| e.to_string())?;
-    webview2::harden(&shell, false)?;
+    engine::harden(&shell, false)?;
 
     // Finish deletions that did not complete last time.
     let shared = app.state::<Shared>();

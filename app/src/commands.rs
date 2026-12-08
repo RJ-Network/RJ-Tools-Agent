@@ -5,7 +5,7 @@ use crate::panels::{self, lock, Shared};
 use crate::cookie_import;
 use crate::settings;
 use crate::sync;
-use crate::webview2;
+use crate::engine;
 use base64::Engine;
 use rj_core::agentlog::Entry;
 use rj_core::policy;
@@ -14,9 +14,12 @@ use rj_core::store::{self, Account, Category, View, MAX_IN_GRID};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
+#[cfg(windows)]
 use std::os::windows::process::CommandExt;
 use std::sync::atomic::Ordering;
 use tauri::{AppHandle, LogicalPosition, LogicalSize, State};
+#[cfg(not(windows))]
+use crate::engine::DesktopOnly;
 
 type R<T> = Result<T, String>;
 
@@ -589,15 +592,41 @@ pub async fn delete_schedule(shared: State<'_, Shared>, id: String) -> R<()> {
     lock(&shared.store).change(|s| s.delete_schedule(&id))
 }
 
-/// Jadwal: every 20 seconds, run what is due by this PC's clock. Its own thread, for the life of the app.
+/// The device's wall clock, in its own time zone: what a schedule's time means to the user.
+pub struct LocalNow {
+    /// `YYYY-MM-DD`
+    pub today: String,
+    /// 0 = Minggu
+    pub weekday: u8,
+    /// hour * 60 + minute
+    pub minute: u32,
+}
+
+#[cfg(windows)]
+pub fn local_now() -> LocalNow {
+    let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+    LocalNow { today: format!("{:04}-{:02}-{:02}", t.wYear, t.wMonth, t.wDay), weekday: t.wDayOfWeek as u8, minute: u32::from(t.wHour) * 60 + u32::from(t.wMinute) }
+}
+
+#[cfg(not(windows))]
+pub fn local_now() -> LocalNow {
+    // SAFETY: `localtime_r` writes only into `t`, which lives through the call.
+    let t = unsafe {
+        let now = libc::time(std::ptr::null_mut());
+        let mut t: libc::tm = std::mem::zeroed();
+        libc::localtime_r(&now, &mut t);
+        t
+    };
+    LocalNow { today: format!("{:04}-{:02}-{:02}", t.tm_year + 1900, t.tm_mon + 1, t.tm_mday), weekday: t.tm_wday as u8, minute: (t.tm_hour * 60 + t.tm_min) as u32 }
+}
+
+/// Jadwal: every 20 seconds, run what is due by this device's clock. Its own thread, for the life of the app.
 pub fn run_schedules(app: AppHandle) {
     loop {
         std::thread::sleep(std::time::Duration::from_secs(20));
-        let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
-        let today = format!("{:04}-{:02}-{:02}", t.wYear, t.wMonth, t.wDay);
+        let now = local_now();
         let shared = tauri::Manager::state::<Shared>(&app);
-        let minute = u32::from(t.wHour) * 60 + u32::from(t.wMinute);
-        let due = lock(&shared.store).change(|s| Ok::<_, String>(s.take_due(&today, t.wDayOfWeek as u8, minute)));
+        let due = lock(&shared.store).change(|s| Ok::<_, String>(s.take_due(&now.today, now.weekday, now.minute)));
         for schedule in due.unwrap_or_default() {
             if let Err(err) = run_schedule(&app, &shared, &schedule) {
                 panels::notice(&app, format!("Jadwal {} tidak berjalan: {err}", schedule.time));
@@ -750,10 +779,7 @@ pub async fn add_material(shared: State<'_, Shared>, name: String, kind: String,
 /// Returns how many were added (0: cancelled).
 #[tauri::command]
 pub async fn import_materials(app: AppHandle, shared: State<'_, Shared>) -> R<usize> {
-    let owner = tauri::Manager::get_window(&app, "main").and_then(|w| w.hwnd().ok()).unwrap_or_default();
-    let owner = owner.0 as isize; // a window handle is not Send; its number is
-    let files = tauri::async_runtime::spawn_blocking(move || webview2::open_files(windows::Win32::Foundation::HWND(owner as _), true)).await.map_err(|e| e.to_string())?;
-    let Some(files) = files else { return Ok(0) };
+    let Some(files) = pick_files(&app).await? else { return Ok(0) };
     lock(&shared.store).change(|s| {
         for file in &files {
             let name: String = file.file_name().map(|n| n.to_string_lossy().chars().take(60).collect()).unwrap_or_default();
@@ -761,6 +787,18 @@ pub async fn import_materials(app: AppHandle, shared: State<'_, Shared>) -> R<us
         }
         Ok(files.len())
     })
+}
+
+#[cfg(windows)]
+async fn pick_files(app: &AppHandle) -> R<Option<Vec<std::path::PathBuf>>> {
+    let owner = tauri::Manager::get_window(app, "main").and_then(|w| w.hwnd().ok()).unwrap_or_default();
+    let owner = owner.0 as isize; // a window handle is not Send; its number is
+    tauri::async_runtime::spawn_blocking(move || engine::open_files(windows::Win32::Foundation::HWND(owner as _), true)).await.map_err(|e| e.to_string())
+}
+
+#[cfg(not(windows))]
+async fn pick_files(_app: &AppHandle) -> R<Option<Vec<std::path::PathBuf>>> {
+    Err("Belum tersedia di Android.".into())
 }
 
 #[tauri::command]
@@ -842,7 +880,7 @@ pub async fn run_script(app: AppHandle, shared: State<'_, Shared>, id: String, a
         }
     }
     let view = panels::webview(&app, &account).ok_or("Panel belum terbuka.")?;
-    let out = webview2::devtools(&view, "Runtime.evaluate", json!({ "expression": store::script_source(&script.code), "returnByValue": false }))
+    let out = engine::devtools(&view, "Runtime.evaluate", json!({ "expression": store::script_source(&script.code), "returnByValue": false }))
         .map_err(|e| format!("Skrip \"{}\" ({} karakter) tidak bisa dijalankan di panel ini: {}", script.name, script.code.chars().count(), e.chars().take(160).collect::<String>()))?;
     let Some(failure) = out.get("exceptionDetails") else { return Ok(()) };
     let text = failure["exception"]["description"].as_str().or_else(|| failure["text"].as_str()).unwrap_or("galat tidak dikenal");
@@ -852,10 +890,10 @@ pub async fn run_script(app: AppHandle, shared: State<'_, Shared>, id: String, a
 
 /// Errors name an entry number only: never the engine's text, which could quote the parameters.
 fn write_cookies(view: &tauri::Webview, import: &cookie_import::Import) -> R<()> {
-    webview2::devtools(view, "Network.enable", json!({})).map_err(|_| "Panel tidak bisa disiapkan untuk impor.")?;
+    engine::devtools(view, "Network.enable", json!({})).map_err(|_| "Panel tidak bisa disiapkan untuk impor.")?;
     for (index, cookie) in import.cookies.iter().enumerate() {
         let params = cookie_import::set_cookie_params(cookie, import.page.scheme());
-        let result = webview2::devtools(view, "Network.setCookie", params).map_err(|_| format!("Cookie nomor {} gagal ditulis.", index + 1))?;
+        let result = engine::devtools(view, "Network.setCookie", params).map_err(|_| format!("Cookie nomor {} gagal ditulis.", index + 1))?;
         if result["success"].as_bool() != Some(true) {
             return Err(format!("Cookie nomor {} ditolak.", index + 1));
         }
@@ -1026,7 +1064,7 @@ pub async fn place_panels(app: AppHandle, shared: State<'_, Shared>, places: Has
             [px(c[0], r.w), px(c[1], r.h), px(c[2], r.w), px(c[3], r.h)]
         });
         if lock(&shared.live).panels.get(&id).is_some_and(|p| p.clip != part) {
-            webview2::clip(&view, part)?;
+            engine::clip(&view, part)?;
             if let Some(p) = lock(&shared.live).panels.get_mut(&id) {
                 p.clip = part;
             }
@@ -1087,7 +1125,7 @@ pub async fn snapshot_panels(app: AppHandle, shared: State<'_, Shared>) -> R<Has
     Ok(visible
         .into_iter()
         .filter_map(|id| {
-            let png = webview2::capture_png(&panels::webview(&app, &id)?).ok()?;
+            let png = engine::capture_png(&panels::webview(&app, &id)?).ok()?;
             Some((id, format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(png))))
         })
         .collect())
@@ -1100,7 +1138,10 @@ pub async fn reveal_download(shared: State<'_, Shared>, id: u64) -> R<()> {
     if !std::path::Path::new(&file).is_file() || file.contains('"') {
         return Err("File sudah tidak ada di lokasi itu.".into());
     }
-    std::process::Command::new("explorer.exe").raw_arg(format!("/select,\"{file}\"")).spawn().map(drop).map_err(engine)
+    #[cfg(windows)]
+    return std::process::Command::new("explorer.exe").raw_arg(format!("/select,\"{file}\"")).spawn().map(drop).map_err(engine);
+    #[cfg(not(windows))]
+    Err("Belum tersedia di Android.".into())
 }
 
 #[tauri::command]
@@ -1119,5 +1160,14 @@ mod tests {
         assert_eq!(session_id("abc"), "");
         assert_eq!(session_id(""), "");
         assert_eq!(session_id("aéééé"), "", "byte 8 is inside a character");
+    }
+
+    #[test]
+    fn local_now_is_well_formed() {
+        let now = super::local_now();
+        assert_eq!(now.today.len(), 10);
+        assert_eq!(&now.today[4..5], "-");
+        assert!(now.weekday <= 6);
+        assert!(now.minute < 24 * 60);
     }
 }

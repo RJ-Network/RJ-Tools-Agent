@@ -5,7 +5,7 @@
 //! Screenshots share it (`read`), so several panels can be captured at once while no lifecycle command runs.
 
 use crate::sync;
-use crate::webview2::{self, Accepted};
+use crate::engine::{self, Accepted};
 use rj_core::agentlog::Log;
 use rj_core::gate::Gate;
 use rj_core::policy;
@@ -18,6 +18,8 @@ use std::sync::{Mutex, MutexGuard, RwLock, RwLockWriteGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::webview::{NewWindowResponse, PageLoadEvent, WebviewBuilder};
 use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, Url, Webview, WebviewUrl};
+#[cfg(not(windows))]
+use crate::engine::{AddChild, DesktopOnly, RemoveProfile};
 
 pub const SHELL: &str = "shell";
 
@@ -178,14 +180,14 @@ fn builder(app: &AppHandle, label: &str, account: &str, name: &str, engine_dir: 
 /// The folders no agent download may reach. The test build can add a stand-in; it never replaces Windows' own.
 pub fn startup_folders() -> Option<Vec<PathBuf>> {
     #[allow(unused_mut)]
-    let mut folders = webview2::startup_folders()?;
+    let mut folders = engine::startup_folders()?;
     #[cfg(feature = "e2e")]
     folders.extend(std::env::var_os("RJTOOLS_STARTUP_DIR").map(PathBuf::from));
     Some(folders)
 }
 
 /// A page asks to download `url`. Returns what to write, or `None` to cancel.
-/// Engine retries of a broken download do not come here (see `webview2::watch_downloads`).
+/// Engine retries of a broken download do not come here (see `engine::watch_downloads`).
 fn download_start(app: &AppHandle, account: &str, name: &str, url: &str, suggested: &Path) -> Option<Accepted> {
     let shared = app.state::<Shared>();
     let url = Url::parse(url).ok()?;
@@ -224,7 +226,7 @@ fn download_start(app: &AppHandle, account: &str, name: &str, url: &str, suggest
     let suggested = suggested.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     // Checked on the cleaned name: that is the one written to disk.
     let filename = policy::safe_filename(&suggested);
-    // An agent's `download` call may save any type (see `webview2::watch_downloads`). For the user's own
+    // An agent's `download` call may save any type (see `engine::watch_downloads`). For the user's own
     // downloads: the engine holds most of these types for a confirmation its download UI would show, and the
     // app hides that UI, so the download never ends while the file already sits in the folder.
     if agent_folder.is_none() && policy::runs_when_opened(&filename) {
@@ -309,7 +311,7 @@ fn ensure_live_inner(app: &AppHandle, account: &str, navigate_start: bool) -> Re
         .and_then(|view| {
             let (start_app, end_app, dl_account, dl_name, end_name) = (app.clone(), app.clone(), account.to_string(), data.label.clone(), data.label.clone());
             let downloads = || {
-                webview2::watch_downloads(
+                engine::watch_downloads(
                     &view,
                     move |url, suggested| download_start(&start_app, &dl_account, &dl_name, url, suggested),
                     move |id, ok, why| download_end(&end_app, &end_name, id, ok, why),
@@ -323,7 +325,7 @@ fn ensure_live_inner(app: &AppHandle, account: &str, navigate_start: bool) -> Re
             let ready = view
                 .hide()
                 .map_err(|e| e.to_string())
-                .and_then(|_| webview2::harden(&view, true))
+                .and_then(|_| engine::harden(&view, true))
                 .and_then(|_| downloads())
                 .and_then(|_| if navigate_start { view.navigate(start).map_err(|e| e.to_string()) } else { Ok(()) });
             match ready {
@@ -360,7 +362,7 @@ pub fn park(app: &AppHandle, account: &str) -> Result<(), String> {
     }
     view.set_position(LogicalPosition::new(-20000.0 - 4000.0 * spot as f64, 0.0)).map_err(|e| e.to_string())?;
     if lock(&shared.live).panels.get(account).is_some_and(|p| p.clip.is_some()) {
-        webview2::clip(&view, None)?;
+        engine::clip(&view, None)?;
     }
     view.show().map_err(|e| e.to_string())?;
     if let Some(p) = lock(&shared.live).panels.get_mut(account) {
@@ -379,7 +381,7 @@ pub fn close(app: &AppHandle, account: &str) -> Result<(), String> {
         return Ok(());
     };
     let label = view.label().to_string();
-    webview2::stop_downloads(&view).map_err(|e| format!("Unduhan panel tidak bisa dihentikan: {e}"))?;
+    engine::stop_downloads(&view).map_err(|e| format!("Unduhan panel tidak bisa dihentikan: {e}"))?;
     view.close().map_err(|e| e.to_string())?;
     lock(&app.state::<Shared>().live).panels.remove(account);
     sync::panel_closed(app, account);
@@ -402,7 +404,7 @@ pub fn sleep(app: &AppHandle, account: &str) -> Result<(), String> {
     if let Some(p) = lock(&shared.live).panels.get_mut(account) {
         (p.visible, p.parked) = (false, false);
     }
-    let reason = match webview2::try_suspend(&view) {
+    let reason = match engine::try_suspend(&view) {
         Ok(true) => {
             if let Some(p) = lock(&shared.live).panels.get_mut(account) {
                 p.asleep = true;
@@ -418,7 +420,7 @@ pub fn sleep(app: &AppHandle, account: &str) -> Result<(), String> {
 
 pub fn wake(app: &AppHandle, account: &str) -> Result<(), String> {
     let view = webview(app, account).ok_or("Panel belum dibuka.")?;
-    webview2::resume(&view).map_err(|e| format!("Panel gagal dibangunkan: {e}"))?;
+    engine::resume(&view).map_err(|e| format!("Panel gagal dibangunkan: {e}"))?;
     if let Some(p) = lock(&app.state::<Shared>().live).panels.get_mut(account) {
         p.asleep = false;
     }

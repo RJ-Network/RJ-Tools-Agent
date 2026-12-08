@@ -4,7 +4,7 @@
 
 use crate::commands;
 use crate::panels::{self, lock, AgentGuard, Shared};
-use crate::webview2;
+use crate::engine;
 use base64::Engine;
 use rj_core::agentlog::Entry;
 use rj_core::gate::{Action, Denial, Host, Manage, Page, Presence, Reason};
@@ -15,6 +15,8 @@ use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, LogicalPosition, Manager, Webview};
+#[cfg(not(windows))]
+use crate::engine::DesktopOnly;
 
 /// How long after an agent action a download of that panel still counts as caused by the agent.
 /// shortcut: a page that waits longer than this saves into the normal download folder like any page.
@@ -173,7 +175,7 @@ struct World<'a> {
 const STALE: &str = "Id elemen sudah tidak berlaku. Ambil snapshot lagi.";
 
 fn devtools(view: &Webview, method: &'static str, params: Value) -> Result<Value, Denial> {
-    webview2::devtools(view, method, params).map_err(|e| Denial::failed(format!("Mesin web: {e}")))
+    engine::devtools(view, method, params).map_err(|e| Denial::failed(format!("Mesin web: {e}")))
 }
 
 impl<'a> World<'a> {
@@ -392,7 +394,7 @@ fn screenshot(app: &AppHandle, account: &str, view: &Webview, max_edge: Option<u
         if let Some(jpeg) = max_edge.and_then(|edge| small_jpeg(view, edge).ok()) {
             return Ok(json!({ "jpeg_base64": jpeg }));
         }
-        webview2::capture_png(view).map(|png| json!({ "png_base64": base64::engine::general_purpose::STANDARD.encode(png) }))
+        engine::capture_png(view).map(|png| json!({ "png_base64": base64::engine::general_purpose::STANDARD.encode(png) }))
     };
     let picture = if visible {
         capture()
@@ -407,14 +409,14 @@ fn screenshot(app: &AppHandle, account: &str, view: &Webview, max_edge: Option<u
 
 /// The visible part of the page as base64 JPEG, scaled by the engine so its long side is at most `edge` pixels.
 fn small_jpeg(view: &Webview, edge: u32) -> Result<String, String> {
-    let metrics = webview2::devtools(view, "Page.getLayoutMetrics", json!({}))?;
+    let metrics = engine::devtools(view, "Page.getLayoutMetrics", json!({}))?;
     let css = &metrics["cssVisualViewport"];
     let number = |v: &Value| v.as_f64().filter(|n| n.is_finite()).ok_or_else(|| "ukuran halaman tidak diketahui".to_string());
     let (width, height) = (number(&css["clientWidth"])?, number(&css["clientHeight"])?);
     let ratio = number(&metrics["visualViewport"]["clientWidth"])? / width; // device pixels per CSS pixel
     let scale = (f64::from(edge) / (width.max(height) * ratio)).min(1.0);
     let clip = json!({ "x": number(&css["pageX"])?, "y": number(&css["pageY"])?, "width": width, "height": height, "scale": scale });
-    let out = webview2::devtools(view, "Page.captureScreenshot", json!({ "format": "jpeg", "quality": 80, "clip": clip }))?;
+    let out = engine::devtools(view, "Page.captureScreenshot", json!({ "format": "jpeg", "quality": 80, "clip": clip }))?;
     out["data"].as_str().map(str::to_string).ok_or_else(|| "gambar kosong".to_string())
 }
 
@@ -424,7 +426,7 @@ fn download(app: &AppHandle, account: &str, view: &Webview, element: &str, cance
     let mut result = click(app, account, view, element).and_then(|_| await_download(app, account, cancelled));
     if let Err(denial) = &mut result {
         let (handle, id) = (app.clone(), account.to_string());
-        let aborted = webview2::cancel_download(view, move || {
+        let aborted = engine::cancel_download(view, move || {
             let shared = handle.state::<Shared>();
             let mut live = lock(&shared.live);
             let guard = live.panels.get_mut(&id)?.agent_guard.as_mut()?;
