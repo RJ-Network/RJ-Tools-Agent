@@ -24,6 +24,9 @@ export const ui = {
   tooSmall: new Set(),
   placed: new Set(), // panels the app has already put on screen: they are never "loading" again until closed
   tab: 'accounts',
+  taskView: 'antrean', // Tugas: antrean, jadwal or riwayat
+  matView: 'semua',    // Bahan: semua, teks, file or kumpulan
+  pick: {},            // the item open in a list-and-detail room, by room: { sites, scripts, data }
   openRow: null,
   category: 'all',   // the sidebar filter: 'all', 'uncategorized', or a category id
   menu: null,        // the open menu: { kind: 'card' | 'context' | 'category' | 'layouts', id?, anchor?, x?, y?, key }
@@ -638,18 +641,50 @@ const mgrActions = {
 };
 
 // ---------- platforms ----------
-function siteDialog(site) {
+/** The Platform room's form. `id` null adds one; the new one is then the open item. */
+export async function saveSite(id, v) {
+  const records = { loginDomains: v.loginDomains, termsUrl: v.termsUrl, checkedOn: v.checkedOn, uploadFolders: v.uploadFolders, agentMax: v.agentMax };
+  const saved = await invoke('save_site', { id, name: v.name, address: v.address, domains: v.domains, records });
+  say(`Platform "${v.name.trim()}" disimpan.`);
+  await refresh();
+  update({ pick: { ...ui.pick, sites: saved } });
+}
+
+/** Skrip room: let a typing step type a Bahan, or what was recorded again. */
+export async function bindStep(id, index, material) {
+  await invoke('bind_step', { id, index, material: material || null });
+  say(material ? 'Langkah ini sekarang mengetik Bahan.' : 'Langkah ini kembali mengetik teks rekaman.');
+  await refresh();
+}
+
+/** The accounts a dialog of checkboxes (`acc:<id>`) names. */
+const checkedAccounts = values => Object.keys(values).filter(k => k.startsWith('acc:')).map(k => k.slice(4));
+const accountChecks = () => ui.state.accounts.map(a => ({ name: `acc:${a.id}`, label: a.label, type: 'check' }));
+/** When a schedule runs: shared by every kind. */
+const REPEAT_FIELDS = () => [
+  { name: 'time', label: 'Jam (JJ:MM)', max: 5, placeholder: '08:00' },
+  { name: 'repeat', label: 'Ulang', options: [{ value: 'harian', label: 'Tiap hari' }, { value: 'mingguan', label: 'Tiap minggu, pada hari di bawah' }, { value: 'jam', label: 'Tiap beberapa jam, mulai jam di atas' }], value: 'harian' },
+  { name: 'day', label: 'Hari (untuk tiap minggu)', options: DAYS.map((label, i) => ({ value: String(i), label })), value: '1' },
+  { name: 'every', label: 'Tiap berapa jam (untuk tiap beberapa jam)', max: 2, value: '6' },
+];
+export const DAYS = ['Minggu', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];
+async function addSchedule(kind, target, accounts, v) {
+  await invoke('add_schedule', { kind, target, accounts, time: v.time, repeat: v.repeat, day: Number(v.day), every: Number(v.every) || 0 });
+  say('Jadwal disimpan.');
+  await refresh();
+}
+function runDialog(kind, target) {
+  const rec = kind === 'rekaman';
+  const list = rec ? ui.state.recordings : ui.state.tables;
+  if (!list.length) throw new Error(rec ? 'Belum ada skrip rekaman. Rekam dulu di Skrip.' : 'Belum ada tabel. Tambah tabel dulu di Data.');
   return ask({
-    title: site ? `Ubah platform: ${site.name}` : 'Tambah platform', ok: 'Simpan',
-    text: 'Akun baru dari platform ini langsung memakai alamat dan domain di sini; tidak perlu mengisinya lagi. Akun yang sudah ada tidak berubah alamat atau domainnya.',
-    fields: [
-      { name: 'name', label: 'Nama platform', value: site?.name ?? '', max: 60 },
-      { name: 'address', label: 'Alamat awal', value: site?.startUrl ?? '', placeholder: 'https://contoh.com' },
-      { name: 'domains', label: 'Daftar domain (opsional, pisahkan dengan koma)', value: site?.domains?.join(', ') ?? '' },
-    ],
+    title: rec ? 'Jalankan skrip rekaman' : 'Ambil tabel Data', ok: 'Jalankan',
+    text: rec ? 'Langsung diputar di akun yang dicentang. Panelnya harus terbuka dan aktif. Hasilnya tercatat di Tugas.' : 'Tabel diambil ulang dari halaman akunnya sekarang. Hasilnya tercatat di Tugas.',
+    fields: [{ name: 'target', label: rec ? 'Skrip rekaman' : 'Tabel', options: list.map(x => ({ value: x.id, label: x.name })), value: target ?? list[0].id }, ...(rec ? accountChecks() : [])],
     submit: async v => {
-      await invoke('save_site', { id: site?.id ?? null, name: v.name, address: v.address, domains: v.domains });
-      say(`Platform "${v.name.trim()}" disimpan.`);
+      await invoke('add_task', { title: '', account: null, run: { kind, target: v.target, accounts: rec ? checkedAccounts(v) : [] } });
+      say('Tugas berjalan. Lihat statusnya di Antrean.');
+      await refresh();
     },
   });
 }
@@ -785,6 +820,9 @@ async function toggleRail() {
   if (before) await settle([Flip.from(before, { ...FLIP, targets: columns })], 900).then(() => gsap.set(columns, { clearProps: 'transform,width,height' }));
   await unfreeze();
 }
+
+/** The dock's tools, in order (Ctrl+1 to Ctrl+8). */
+export const TOOLS = ['accounts', 'sites', 'scripts', 'tasks', 'materials', 'data', 'downloads', 'agents'];
 
 /** Switch tools. Into a room the panels are hidden before the room is drawn, or they would float over it
  *  for a frame; back to Akun the grid is drawn first and the panels placed on it. */
@@ -954,8 +992,67 @@ const actions = {
     const preset = `custom:${id}`;
     if (G.isPreset(preset)) await setView(G.withPreset(ui.state.view, preset), { glide: true });
   },
-  'site-add': () => siteDialog(null),
-  'site-edit': (_, id) => siteDialog(ui.state.sites.find(s => s.id === id)),
+  'site-add': () => update({ pick: { ...ui.pick, sites: 'baru' } }),
+  'set-ui': (_, id, d) => update({ [d.key]: id }),
+  pick: (_, id, d) => update({ pick: { ...ui.pick, [d.room]: id } }),
+  palette: () => toggleMenu({ kind: 'palette' }),
+  needs: () => toggleMenu({ kind: 'needs', anchor: '#needs-btn' }),
+  'task-menu': () => toggleMenu({ kind: 'add-task', anchor: '#task-add' }),
+  'schedule-menu': () => toggleMenu({ kind: 'add-schedule', anchor: '#schedule-add' }),
+  'task-recording': (_, id) => runDialog('rekaman', id),
+  'task-data': (_, id) => runDialog('data', id),
+  'schedule-data': () => {
+    if (!ui.state.tables.length) throw new Error('Belum ada tabel. Tambah tabel dulu di Data.');
+    return ask({
+      title: 'Jadwalkan tabel Data', ok: 'Simpan', text: 'Tabel diambil ulang dari halaman akunnya pada jam ini. Panelnya harus terbuka saat itu.',
+      fields: [{ name: 'target', label: 'Tabel', options: ui.state.tables.map(t => ({ value: t.id, label: t.name })), value: ui.state.tables[0].id }, ...REPEAT_FIELDS()],
+      submit: v => addSchedule('data', v.target, [], v),
+    });
+  },
+  'schedule-toggle': async (_, id) => { const paused = await invoke('toggle_schedule', { id }); say(paused ? 'Jadwal dijeda.' : 'Jadwal aktif lagi.'); await refresh(); },
+  'material-add': () => ask({
+    title: 'Tambah bahan', ok: 'Simpan',
+    text: 'Teks: satu isian. Kumpulan: satu isian per baris, tiap akun mendapat baris berikutnya saat skrip mengetiknya. File: path lengkap file di PC ini (file tidak disalin). Jangan simpan kata sandi atau kode di sini.',
+    fields: [
+      { name: 'name', label: 'Nama', max: 60 },
+      { name: 'kind', label: 'Jenis', options: [{ value: 'teks', label: 'Teks' }, { value: 'kumpulan', label: 'Kumpulan' }, { value: 'file', label: 'File' }], value: 'teks' },
+      { name: 'value', label: 'Isi', type: 'code', value: '', placeholder: 'Teks, baris-baris kumpulan, atau C:\\Users\\Anda\\Pictures\\logo.png' },
+    ],
+    submit: async v => { await invoke('add_material', { name: v.name, kind: v.kind, value: v.value }); say('Bahan disimpan.'); await refresh(); },
+  }),
+  'material-import': async () => {
+    const added = await invoke('import_materials');
+    if (added) say(`${added} file dicatat di Bahan.`);
+    await refresh();
+  },
+  'table-add': () => ask({
+    title: 'Tambah tabel', ok: 'Ambil',
+    text: 'Tabel diambil dari halaman yang sedang terbuka di panel akun itu, lalu disimpan dengan nama ini. Ambil ulang kapan saja, atau jadwalkan di Tugas.',
+    fields: [
+      { name: 'name', label: 'Nama tabel', max: 60, placeholder: 'mis. Daftar pesanan' },
+      { name: 'account', label: 'Akun', options: ui.state.accounts.filter(a => a.live && !a.asleep).map(a => ({ value: a.id, label: a.label })), value: '' },
+      { name: 'index', label: 'Tabel ke- (urutan di halaman)', max: 2, value: '1' },
+    ],
+    submit: async v => {
+      if (!v.account) throw new Error('Buka dulu panel akun yang berisi tabelnya.');
+      const rows = await invoke('add_table', { name: v.name, account: v.account, index: Number(v.index) || 0 });
+      await refresh();
+      update({ pick: { ...ui.pick, data: ui.state.tables.at(-1)?.id } });
+      say(`${rows} baris diambil.`);
+    },
+  }),
+  'table-fetch': async (_, id) => { const rows = await invoke('fetch_table', { id }); say(`${rows} baris diambil ulang.`); await refresh(); },
+  'table-export': async (_, id) => {
+    const table = id ?? ui.pick.data ?? ui.state.tables[0]?.id;
+    if (!table) throw new Error('Belum ada tabel untuk diekspor.');
+    say(`CSV disimpan: ${await invoke('export_table', { id: table })}`);
+    await refresh();
+  },
+  'table-delete': (_, id) => ask({
+    title: `Hapus tabel "${ui.state.tables.find(t => t.id === id)?.name}"?`, ok: 'Hapus', danger: true,
+    text: 'Baris yang tersimpan dan jadwalnya ikut terhapus. File CSV yang sudah diekspor tetap ada.',
+    submit: async () => { await invoke('delete_table', { id }); say('Tabel dihapus.'); await refresh(); },
+  }),
   'site-delete': (_, id) => {
     const site = ui.state.sites.find(s => s.id === id);
     if (!site) return;
@@ -987,24 +1084,14 @@ const actions = {
     text: 'Rekaman ini hilang dari PC ini dan tidak bisa dikembalikan.',
     submit: async () => { await invoke('delete_recording', { id }); say('Rekaman dihapus.'); },
   }),
-  'task-add': () => ask({
-    title: 'Tambah tugas', ok: 'Tambah',
+  'task-agent': () => ask({
+    title: 'Tugas untuk agent', ok: 'Tambah',
     text: 'Agent membaca tugas ini sebagai permintaan Anda. Jangan tulis kata sandi atau kode di sini.',
     fields: [
       { name: 'title', label: 'Tugas', max: 1000, placeholder: 'Misalnya: cek pesan baru dan rangkum' },
       { name: 'account', label: 'Akun (opsional)', options: [{ value: '', label: 'Tanpa akun' }, ...ui.state.accounts.map(a => ({ value: a.id, label: a.label }))], value: '' },
     ],
     submit: async v => { await invoke('add_task', { title: v.title, account: v.account || null }); say('Tugas masuk antrean.'); await refresh(); },
-  }),
-  'material-text': () => ask({
-    title: 'Tambah teks', ok: 'Simpan',
-    fields: [{ name: 'name', label: 'Nama', max: 60 }, { name: 'value', label: 'Teks', type: 'code', value: '', placeholder: 'Misalnya balasan yang sering dipakai' }],
-    submit: async v => { await invoke('add_material', { name: v.name, kind: 'teks', value: v.value }); say('Teks disimpan di Bahan.'); await refresh(); },
-  }),
-  'material-file': () => ask({
-    title: 'Tambah file', ok: 'Simpan', text: 'File tidak disalin: Bahan hanya menyimpan path-nya, jadi file harus tetap di tempatnya.',
-    fields: [{ name: 'name', label: 'Nama', max: 60 }, { name: 'value', label: 'Path lengkap file', max: 1000, placeholder: 'C:\Users\Anda\Pictures\logo.png' }],
-    submit: async v => { await invoke('add_material', { name: v.name, kind: 'file', value: v.value }); say('File dicatat di Bahan.'); await refresh(); },
   }),
   'material-copy': async (_, id) => { await navigator.clipboard.writeText(await invoke('get_material', { id })); say('Bahan disalin.'); },
   'material-delete': (_, id) => ask({
@@ -1013,37 +1100,25 @@ const actions = {
     submit: async () => { await invoke('delete_material', { id }); say('Bahan dihapus.'); await refresh(); },
   }),
   'schedule-task': () => ask({
-    title: 'Jadwalkan tugas', ok: 'Simpan',
-    text: 'Setiap hari pada jam ini, tugas masuk antrean untuk diambil agent.',
-    fields: [{ name: 'time', label: 'Jam (JJ:MM)', max: 5, placeholder: '08:30' }, { name: 'target', label: 'Tugas', max: 1000 }],
-    submit: async v => { await invoke('add_schedule', { kind: 'tugas', target: v.target, accounts: [], time: v.time }); say('Jadwal disimpan.'); await refresh(); },
+    title: 'Jadwalkan tugas untuk agent', ok: 'Simpan',
+    text: 'Pada jam ini, tugas masuk antrean untuk diambil agent.',
+    fields: [{ name: 'target', label: 'Tugas', max: 1000 }, ...REPEAT_FIELDS()],
+    submit: v => addSchedule('tugas', v.target, [], v),
   }),
-  'schedule-recording': () => ask({
-    title: 'Jadwalkan rekaman', ok: 'Simpan',
-    text: 'Setiap hari pada jam ini, rekaman diputar di akun yang dicentang. Panelnya harus terbuka dan aktif saat itu.',
-    fields: [
-      { name: 'time', label: 'Jam (JJ:MM)', max: 5, placeholder: '08:30' },
-      { name: 'target', label: 'Skrip rekaman', options: ui.state.recordings.map(r => ({ value: r.id, label: r.name })), value: ui.state.recordings[0]?.id },
-      ...ui.state.accounts.map(a => ({ name: `acc:${a.id}`, label: a.label, type: 'check' })),
-    ],
-    submit: async v => {
-      const accounts = Object.keys(v).filter(k => k.startsWith('acc:')).map(k => k.slice(4));
-      await invoke('add_schedule', { kind: 'rekaman', target: v.target, accounts, time: v.time });
-      say('Jadwal disimpan.');
-      await refresh();
-    },
-  }),
+  'schedule-recording': () => {
+    if (!ui.state.recordings.length) throw new Error('Belum ada skrip rekaman. Rekam dulu di Skrip.');
+    return ask({
+      title: 'Jadwalkan skrip rekaman', ok: 'Simpan',
+      text: 'Pada jam ini, rekaman diputar di akun yang dicentang. Panelnya harus terbuka dan aktif saat itu.',
+      fields: [{ name: 'target', label: 'Skrip rekaman', options: ui.state.recordings.map(r => ({ value: r.id, label: r.name })), value: ui.state.recordings[0].id }, ...REPEAT_FIELDS(), ...accountChecks()],
+      submit: v => addSchedule('rekaman', v.target, checkedAccounts(v), v),
+    });
+  },
   'schedule-delete': (_, id) => ask({
     title: 'Hapus jadwal ini?', ok: 'Hapus', danger: true,
     submit: async () => { await invoke('delete_schedule', { id }); say('Jadwal dihapus.'); await refresh(); },
   }),
-  'tables-export': async () => {
-    const { targets } = targetPanels();
-    if (!targets.length) throw new Error('Tampilkan atau pilih panel yang berisi tabel dulu.');
-    say(await invoke('export_tables', { accounts: targets }));
-    await refresh();
-  },
-  'task-retry': async (_, id) => { await invoke('retry_task', { id }); say('Tugas masuk antrean lagi.'); await refresh(); },
+  'task-retry': async (_, id) => { await invoke('retry_task', { id }); say(ui.state.tasks.find(t => t.id === id)?.run ? 'Tugas dijalankan lagi.' : 'Tugas masuk antrean lagi.'); await refresh(); },
   'task-delete': (_, id) => ask({
     title: 'Hapus tugas ini?', ok: 'Hapus', danger: true,
     text: ui.state.tasks.find(t => t.id === id)?.title ?? '',
@@ -1220,6 +1295,11 @@ async function onKeyDown(event) {
   if (!ui.menu && !$('dialog').open && ui.selected.size > 0 && event.key === 'Escape') {
     event.preventDefault();
     return update({ selected: new Set() });
+  }
+  // Ctrl+1 to Ctrl+8: the tools in the dock's order.
+  if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && /^[1-8]$/.test(event.key) && !$('dialog').open && !ui.menu) {
+    event.preventDefault();
+    return showTab(TOOLS[Number(event.key) - 1]).catch(problem);
   }
   // Ctrl+K opens the command palette (again: closes it).
   if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'k') {
@@ -1481,6 +1561,7 @@ async function endDrag(cancelled) {
 
 // ---------- theme ----------
 const dark = matchMedia('(prefers-color-scheme: dark)');
+const narrow = matchMedia('(max-width: 880px)');
 const savedTheme = () => localStorage.getItem('rj-theme') ?? (dark.matches ? 'gelap' : 'terang');
 function applyTheme(theme) {
   document.documentElement.dataset.theme = theme;
@@ -1509,8 +1590,10 @@ export function init() {
     resizeFrame = requestAnimationFrame(() => { if (ui.state && !ui.frozen && !drag && !marquee?.active && !motion) { renderGrid(); place(); } });
   });
   const onTheme = () => applyTheme(savedTheme());
+  // Below 880px the account list becomes a rail of avatars, as the prototype has it; wider, the user's choice.
+  const onNarrow = () => { if (ui.state && !ui.frozen) applyRail(narrow.matches || localStorage.getItem('rj-rail') === 'mini'); };
   const listeners = [
-    [document, 'click', onClick], [document, 'keydown', onKeyDown], [document, 'contextmenu', onContextMenu], [dark, 'change', onTheme],
+    [document, 'click', onClick], [document, 'keydown', onKeyDown], [document, 'contextmenu', onContextMenu], [dark, 'change', onTheme], [narrow, 'change', onNarrow],
     [$('search'), 'input', e => update({ search: e.target.value })],
     [window, 'pointermove', onMarqueeMove], [window, 'pointerup', endMarquee], [window, 'pointercancel', endMarquee],
     [grid, 'pointerdown', onPointerDown], [grid, 'pointermove', onPointerMove],
@@ -1521,7 +1604,7 @@ export function init() {
   window.rjChanged = () => refresh();
   const start = setTimeout(() => {
     applyTheme(savedTheme());
-    applyRail(localStorage.getItem('rj-rail') === 'mini');
+    applyRail(narrow.matches || localStorage.getItem('rj-rail') === 'mini');
     observer.observe(grid);
     refresh();
   });

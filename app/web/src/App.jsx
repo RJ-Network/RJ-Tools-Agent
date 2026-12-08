@@ -6,18 +6,16 @@ import { gsap } from 'gsap';
 import { Icon } from './demo/Icons';
 import { clipIndicator, flash, initMagnetic, motionDur, popIn, pressPop, revealList, shake } from './demo/motion';
 import { Manager } from './Manager';
-import { G, TOAST_OUT, ghostOut, cancelDialog, charCount, closeDialog, closeMenu, columnsOf, rowsOf, connect, connectDialog, pill, connectMenu, dialogClosed, init, status, stillFor, submitDialog, toggleTheme, ui, update } from './controller';
+import { DAYS, G, TOAST_OUT, bindStep, ghostOut, cancelDialog, charCount, closeDialog, closeMenu, columnsOf, rowsOf, connect, connectDialog, invoke, pill, connectMenu, dialogClosed, init, saveSite, status, stillFor, submitDialog, toggleTheme, ui, update } from './controller';
 
 /** What full access means. The user chose it; the app must not make it sound smaller. */
 const WARNING = 'Peringatan, akses penuh tanpa izin per akun: program apa pun di akun Windows Anda bisa tersambung tanpa didaftarkan, lalu membaca dan mengendalikan semua akun di semua situs. Termasuk mengirim, memposting, membayar, dan menghapus; mengisi password, kode, dan kartu; menambah, logout, dan menghapus akun; mengunggah file apa pun yang bisa Anda baca di PC ini, termasuk kunci dan data sesi; dan menyimpan unduhan, termasuk file program, ke folder mana pun kecuali folder Startup Windows. File program di tempat lain masih bisa dijalankan oleh Anda, Windows, atau aplikasi lain (misalnya lewat profil PowerShell atau folder XLSTART), jadi agent yang tertipu masih bisa mengambil alih PC ini. Halaman penipu bisa memancing agent melakukan semua itu, dan situs bisa membatasi akun Anda. Isi panel (teks dan gambar) dikirim ke aplikasi agent dan bisa diteruskan ke penyedia model AI-nya. Yang masih ada: tombol Stop, log, dan CAPTCHA tetap harus Anda selesaikan. RJ Tools tidak pernah membuka atau menjalankan file unduhan.';
 
 const TABS = [['accounts', 'Akun'], ['sites', 'Platform'], ['scripts', 'Skrip'], ['tasks', 'Tugas'], ['materials', 'Bahan'], ['data', 'Data'], ['downloads', 'Unduhan'], ['agents', 'Agent']];
 const PRESETS = [['1', '1 kolom', '1'], ['2', '2 kolom', '2'], ['2x2', '2×2', '2×2'], ['3', '3 kolom', '3']];
-const TASK_STATUS = { antre: ['antre', 'plain'], dikerjakan: ['dikerjakan', 'info'], selesai: ['selesai', 'good'], gagal: ['gagal', 'bad'] };
+const TASK_STATUS = { antre: ['antre', 'plain'], dikerjakan: ['berjalan', 'info'], selesai: ['selesai', 'good'], gagal: ['Perlu Anda', 'warn'] };
 const DOWNLOAD_STATUS = { running: ['berjalan', 'info'], done: ['selesai', 'good'], failed: ['gagal', 'bad'] };
 const STATUS_KEY = { terlihat: 'terlihat', 'hidup, tersembunyi': 'hidup', tidur: 'tidur', tersimpan: 'tersimpan' };
-
-const time = seconds => new Date(seconds * 1000).toLocaleString('id-ID');
 
 /** The theme's pop on arrival; on the way out an inert copy leaves like the theme's toast. */
 function usePop() {
@@ -41,34 +39,6 @@ function useFlash(value) {
   return node;
 }
 
-function TopTabs({ tab, counts }) {
-  const track = useRef(null), pill = useRef(null), selector = `[data-tab="${tab}"]`;
-  const first = useRef(true);
-  useLayoutEffect(() => {
-    // Only when the tab or a count changes: calling it on every render would restart the slide.
-    clipIndicator(pill.current, track.current.querySelector(selector), { animate: !first.current, radius: 999 });
-    first.current = false;
-  }, [tab, counts.accounts, counts.sites, counts.scripts, counts.tasks, counts.downloads]);
-  useEffect(() => {
-    const redraw = () => clipIndicator(pill.current, track.current.querySelector(`[aria-pressed="true"]`), { animate: false, radius: 999 });
-    const observer = new ResizeObserver(redraw);
-    observer.observe(track.current);
-    document.fonts?.ready.then(redraw);
-    return () => observer.disconnect();
-  }, []);
-  const label = (id, text, original) => <>{text}{counts[id] !== undefined && <span className="tab__count" id={original && (id === 'accounts' || id === 'downloads') ? `${id === 'accounts' ? 'account' : 'download'}-count` : undefined}>{counts[id]}</span>}</>;
-  return (
-    <nav className="tabs nav" aria-label="Alat">
-      <div className="tabs__track" ref={track}>
-        {TABS.map(([id, text]) => <button type="button" className="tab" data-tab={id} aria-pressed={tab === id} key={id}>{label(id, text, true)}</button>)}
-        <span className="tabs__pill thumb" ref={pill} aria-hidden="true">
-          {TABS.map(([id, text]) => <span className="tab" key={id}>{label(id, text, false)}</span>)}
-        </span>
-      </div>
-    </nav>
-  );
-}
-
 function Seg({ view }) {
   const custom = G.customCount(view?.preset);
   const root = useRef(null), thumb = useRef(null), preset = view?.preset;
@@ -90,21 +60,6 @@ function Seg({ view }) {
       <span className="seg__thumb" ref={thumb} />
       {PRESETS.map(([id, text, short]) => <button type="button" data-preset={id} aria-pressed={id === preset} aria-label={text} title={text} key={id}>{short}{id !== '2x2' && <span className="seg__word">kolom</span>}</button>)}
       <button type="button" id="columns-btn" data-do="columns-menu" aria-pressed={custom > 0} aria-haspopup="menu" aria-expanded={ui.menu?.kind === 'columns'} aria-label={custom ? `Kolom kustom: ${custom} kolom` : 'Jumlah kolom kustom'} title="Pilih 1 sampai 9 kolom">{custom || 'Lain'}<Icon name="chevD" size="sm" /></button>
-    </div>
-  );
-}
-
-function Toolbar({ state }) {
-  return (
-    <div className="head__actions" role="toolbar" aria-label="Tata letak">
-      <Seg view={state?.view} />
-      <button type="button" id="layouts" className="btn btn--sm picker" data-do="layouts" aria-haspopup="menu" aria-expanded={ui.menu?.kind === 'layouts'}><Icon name="panel" size="sm" /><span>Tata letak</span><Icon name="chevD" size="sm" /></button>
-      <button type="button" id="manager-btn" className="btn btn--sm" data-do="mgr-open" aria-haspopup="dialog" title="Kelola banyak akun sekaligus"><Icon name="all" size="sm" /><span>Kelola akun</span></button>
-      {Boolean(state?.scripts?.length) && (
-        <div id="scriptbar" className="scriptbar" role="group" aria-label="Skrip: jalankan di panel yang dipilih">
-          {state.scripts.map(x => <button type="button" className="btn btn--sm" data-do="script-run" data-id={x.id} title={`Jalankan di panel terpilih: ${x.name}`} key={x.id}><Icon name="code" size="sm" /><span>{x.name}</span></button>)}
-        </div>
-      )}
     </div>
   );
 }
@@ -197,19 +152,17 @@ function Accounts({ state }) {
   useLayoutEffect(() => { const open = list.current.querySelector('li.open .detail__clip'); if (open) revealList([open.firstElementChild, ...open.querySelectorAll('.menu__item, .menu__sep')], { y: 12 }); }, [ui.openRow]);
   const row = a => {
     const now = status(a, shown), open = ui.openRow === a.id, sync = syncInfo(state, a.id);
+    const [text, tone] = a.live ? pill(a) : ['Tersimpan', 'plain'];
     return (
       <li className={open ? 'open' : ''} data-account={a.id} data-st={STATUS_KEY[now]} key={a.id}>
-        <button type="button" className="sitem" title={`${a.label} · ${now}`} data-do="row" data-id={a.id} aria-expanded={open} aria-label={`${a.label}, ${now}. Tindakan akun`}>
+        <button type="button" className="sitem" title={`${a.label} · ${a.siteName} · ${now}`} data-do="row" data-id={a.id} aria-expanded={open} aria-label={`${a.label}, ${text}. Tindakan akun`}>
           <Tile account={a} accounts={accounts} />
-          <span className="cell__text meta">
-            <b>{a.label}</b>
-            <small>{now}{sync && <span className={`sync-chip sync-chip--${sync.tone}`}>{sync.label}</span>}</small>
-          </span>
-          <span className="dot" aria-hidden="true" />
+          <span className="cell__text meta"><b>{a.label}</b>{sync && <span className={`sync-chip sync-chip--${sync.tone}`}>{sync.label}</span>}</span>
+          <span className={`pill pill--${tone} sitem__pill`}>{text}</span>
         </button>
         <div className="detail">
           <div className="detail__clip">
-            <p className="muted">{`${a.siteName} · ${a.origin}`}</p>
+            <p className="muted">{`${a.siteName} · ${a.origin} · ${now}`}</p>
             <div className="menu-list" role="group" aria-label={`Tindakan akun ${a.label}`}><AccountActions a={a} state={state} /></div>
           </div>
         </div>
@@ -218,7 +171,7 @@ function Accounts({ state }) {
   };
   return (
     <section id="tab-accounts" className="sidetab" aria-label="Akun tersimpan" hidden={ui.tab !== 'accounts'}>
-      <p id="counts" className="muted">{state && `${accounts.length} tersimpan · ${count(a => a.live)} hidup · ${count(a => a.live && !a.asleep && shown.has(a.id))} terlihat · ${count(a => a.asleep)} tidur`}</p>
+      <p id="counts" className="sr-only">{state && `${accounts.length} tersimpan · ${count(a => a.live)} hidup · ${count(a => a.live && !a.asleep && shown.has(a.id))} terlihat · ${count(a => a.asleep)} tidur`}</p>
       <label className="inwrap search-wrap"><Icon name="search" /><input id="search" className="input" type="search" placeholder="Cari akun" aria-label="Cari akun" /></label>
       {loaded && <CategoryBar categories={categories} accounts={accounts} selected={selected} />}
       <div id="accounts" ref={list}>
@@ -230,276 +183,434 @@ function Accounts({ state }) {
         ))}
         {filter !== 'all' && !groups.length && <p className="muted">{query ? 'Tidak ada akun yang cocok di kategori ini.' : 'Belum ada akun di kategori ini.'}</p>}
       </div>
+      <button type="button" className="btn side__add" data-do="add" aria-label="Tambah akun" title="Tambah akun"><Icon name="plus" size="sm" /><span>Tambah akun</span></button>
     </section>
+  );
+}
+
+// ---------- the rooms: the prototype's table card, segmented tabs and list-and-detail ----------
+const clock = seconds => new Date(seconds * 1000).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
+/** Today only the time, else the date too. */
+const when = seconds => {
+  if (!seconds) return '-';
+  const d = new Date(seconds * 1000);
+  return d.toDateString() === new Date().toDateString() ? clock(seconds) : `${d.toLocaleDateString('id-ID', { day: 'numeric', month: 'short' })} ${clock(seconds)}`;
+};
+const accountName = (state, id) => state?.accounts.find(a => a.id === id)?.label ?? 'Akun dihapus';
+const accountsText = (state, ids) => {
+  if (!ids?.length) return '-';
+  const names = ids.map(id => accountName(state, id));
+  return names.length > 2 ? `${names[0]} dan ${names.length - 1} lainnya` : names.join(', ');
+};
+const runName = (state, kind, target) => kind === 'rekaman'
+  ? `Skrip: ${state.recordings.find(r => r.id === target)?.name ?? 'dihapus'}`
+  : kind === 'data' ? `Data: ${state.tables.find(t => t.id === target)?.name ?? 'dihapus'}` : 'Agent';
+const taskRuns = (state, t) => t.run ? runName(state, t.run.kind, t.run.target) : t.agent ? `Agent: ${t.agent}` : 'Agent';
+const taskAccounts = (state, t) => t.run?.kind === 'rekaman' ? accountsText(state, t.run.accounts)
+  : t.run?.kind === 'data' ? accountName(state, state.tables.find(x => x.id === t.run.target)?.account) : t.account ? accountName(state, t.account) : '-';
+const repeatText = j => {
+  const at = j.time.replace(':', '.');
+  return j.repeat === 'mingguan' ? `tiap ${DAYS[j.day]} ${at}` : j.repeat === 'jam' ? `tiap ${j.every} jam dari ${at}` : `tiap hari ${at}`;
+};
+/** The next run by this PC's clock, as the backend counts slots (schedules run only while the app is open). */
+function nextRun(j) {
+  if (j.paused) return '-';
+  const [h, m] = j.time.split(':').map(Number), now = new Date();
+  const at = day => { const t = new Date(now); t.setDate(t.getDate() + day); t.setHours(h, m, 0, 0); return t; };
+  let next = at(0);
+  if (j.repeat === 'jam') {
+    while (next <= now && next.getDate() === now.getDate()) next = new Date(next.getTime() + j.every * 3600e3);
+    if (next.getDate() !== now.getDate()) next = at(1);
+  } else if (j.repeat === 'mingguan') {
+    let add = (j.day - now.getDay() + 7) % 7;
+    if (add === 0 && next <= now) add = 7;
+    next = at(add);
+  } else if (next <= now) next = at(1);
+  const days = Math.round((new Date(next).setHours(0, 0, 0, 0) - new Date(now).setHours(0, 0, 0, 0)) / 864e5);
+  const time = next.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
+  return days === 0 ? `hari ini ${time}` : days === 1 ? `besok ${time}` : `${DAYS[next.getDay()]} ${time}`;
+}
+
+/** Rows and cards of a room come in with the theme's list motion when the room (or its view) opens. */
+function useReveal(visible, key = '') {
+  const root = useRef(null);
+  useLayoutEffect(() => { if (visible) revealList([...root.current.querySelectorAll('.tcard, .rsplit__list, .rsplit__detail, .tbl__row')].slice(0, 18), { y: 10, stagger: 0.025 }); }, [visible, key]);
+  return root;
+}
+
+/** The prototype's segmented tabs. Pressed: the thumb slides over (the theme's clip indicator). */
+function Segmented({ items, value, field, label, onPick }) {
+  const root = useRef(null), thumb = useRef(null), first = useRef(true);
+  useLayoutEffect(() => {
+    clipIndicator(thumb.current, root.current.querySelector('[aria-pressed="true"]'), { animate: !first.current, radius: 8 });
+    first.current = false;
+  }, [value]);
+  useEffect(() => {
+    const redraw = () => clipIndicator(thumb.current, root.current.querySelector('[aria-pressed="true"]'), { animate: false, radius: 8 });
+    const observer = new ResizeObserver(redraw);
+    observer.observe(root.current);
+    return () => observer.disconnect();
+  }, []);
+  return (
+    <div className="seg tseg" ref={root} role="group" aria-label={label}>
+      <span className="seg__thumb" ref={thumb} />
+      {items.map(([id, text]) => onPick
+        ? <button type="button" aria-pressed={id === value} key={id} onClick={() => onPick(id)}>{text}</button>
+        : <button type="button" data-do="set-ui" data-key={field} data-id={id} aria-pressed={id === value} key={id}>{text}</button>)}
+    </div>
+  );
+}
+
+const Find = ({ value, set, label }) => <label className="inwrap tsearch"><Icon name="search" /><input className="input" type="search" placeholder={label} aria-label={label} value={value} onChange={e => set(e.target.value)} /></label>;
+const has = (q, ...parts) => !q || parts.join(' ').toLowerCase().includes(q);
+
+/** The prototype's table: `cols` are [label, width, hide below this window width (1240 or 1000)]. */
+function Table({ cols, label, id, empty, children }) {
+  const template = below => cols.filter(c => !(below && c[2] >= below)).map(c => c[1]).join(' ');
+  return (
+    <div className="tbl" id={id} role="table" aria-label={label} style={{ '--c0': template(0), '--c1': template(1240), '--c2': template(1000) }}>
+      <div className="tbl__row tbl__head" role="row">{cols.map(([text, , hide], i) => <span role="columnheader" data-hide={hide} key={i}>{text}</span>)}</div>
+      {children}
+      {empty && <p className="tbl__empty muted">{empty}</p>}
+    </div>
+  );
+}
+const Row = ({ cols, cells, ...props }) => <div className="tbl__row" role="row" {...props}>{cells.map((cell, i) => <span role="cell" data-hide={cols[i][2]} key={i}>{cell}</span>)}</div>;
+const Pill = ({ tone, children }) => <span className={`pill pill--${tone}`}>{children}</span>;
+const Trash = ({ act, id, label }) => <button type="button" className="ibtn ibtn--sm ibtn--flat" data-do={act} data-id={id} aria-label={label} title={label}><Icon name="trash" /></button>;
+
+/** List on the left, the open item on the right; below 880px the list is a drop-down above it. */
+function Split({ room, items, picked, label, empty, children }) {
+  const [find, setFind] = useState('');
+  const detail = useRef(null);
+  const q = find.trim().toLowerCase();
+  useLayoutEffect(() => { if (detail.current) revealList([...detail.current.children].slice(0, 8), { y: 8, stagger: 0.03 }); }, [picked]);
+  return (
+    <div className="rsplit">
+      <div className="rsplit__list">
+        <Find value={find} set={setFind} label={label} />
+        {items.length > 0 && (
+          <select className="select rsplit__select" aria-label={label} value={picked ?? ''} onChange={e => update({ pick: { ...ui.pick, [room]: e.target.value } })}>
+            {items.map(x => <option value={x.id} key={x.id}>{x.title}</option>)}
+          </select>
+        )}
+        <ul>
+          {items.filter(x => has(q, x.title, x.meta)).map(x => (
+            <li key={x.id}>
+              <button type="button" className="rsplit__item" data-do="pick" data-room={room} data-id={x.id} aria-current={x.id === picked}>
+                <span className="rsplit__icon"><Icon name={x.icon} /></span>
+                <span className="meta"><b>{x.title}</b><small>{x.meta}</small></span>
+              </button>
+            </li>
+          ))}
+        </ul>
+        {!items.length && <p className="muted">{empty}</p>}
+      </div>
+      <div className="rsplit__detail" ref={detail}>{children}</div>
+    </div>
+  );
+}
+
+const DetailHead = ({ title, pills, children }) => (
+  <header className="dhead">
+    <h2>{title}</h2>
+    {pills}
+    <span className="dhead__space" />
+    {children}
+  </header>
+);
+
+const AGENT_MAX = [['none', 'none'], ['read', 'read'], ['act', 'act']];
+/** Platform: every field of a site module, as in the prototype. The records after the domains are notes only. */
+function SiteForm({ site }) {
+  const [agentMax, setAgentMax] = useState(site?.agentMax ?? 'none');
+  const [error, setError] = useState('');
+  const fail = useRef(null);
+  const submit = async event => {
+    event.preventDefault();
+    const values = Object.fromEntries(new FormData(event.currentTarget));
+    try { setError(''); await saveSite(site?.id ?? null, { ...values, agentMax }); } catch (problem) { setError(String(problem?.message ?? problem)); requestAnimationFrame(() => shake(fail.current)); }
+  };
+  const field = (name, label, value, props = {}) => <label className="field"><span>{label}</span><input className="input" name={name} defaultValue={value ?? ''} autoComplete="off" {...props} /></label>;
+  return (
+    <form className="site-form" onSubmit={submit} onReset={() => { setAgentMax(site?.agentMax ?? 'none'); setError(''); }}>
+      <DetailHead title={site ? site.name : 'Platform baru'} pills={site && <Pill tone="plain">{`id: ${site.id}`}</Pill>} />
+      <p className="muted">Akun baru dari platform ini langsung memakai alamat dan domain di sini. Akun yang sudah ada tidak berubah.</p>
+      <div className="form-grid">
+        {field('name', 'Nama platform', site?.name, { maxLength: 60 })}
+        {field('address', 'Alamat awal', site?.startUrl, { placeholder: 'https://contoh.com' })}
+        {field('domains', 'Daftar domain', site?.domains?.join(', '), { placeholder: 'contoh.com, cdn.contoh.com' })}
+        {field('loginDomains', 'Domain login (loginDomains)', site?.loginDomains?.join(', '), { placeholder: 'login.contoh.com' })}
+        {field('termsUrl', 'Alamat Terms (terms.url)', site?.termsUrl, { placeholder: 'https://contoh.com/terms' })}
+        {field('checkedOn', 'Terms dicek pada (checkedOn)', site?.checkedOn, { type: 'date' })}
+        {field('uploadFolders', 'Folder unggah (uploadFolders)', site?.uploadFolders?.join(', '), { placeholder: 'C:\\Unggah' })}
+        <div className="field"><span>Batas agent (agentMax)</span><Segmented items={AGENT_MAX} value={agentMax} onPick={setAgentMax} label="Batas agent" /></div>
+      </div>
+      <p className="muted">Domain login, Terms, folder unggah, dan batas agent adalah catatan Anda: RJ Tools tidak membatasi agent per platform. Batas selain none perlu alamat Terms dan tanggal dicek.</p>
+      <p className="form-error" role="alert" ref={fail}>{error}</p>
+      <footer className="dfoot">
+        {site && <button type="button" className="btn btn--sm btn--danger" data-do="site-delete" data-id={site.id}><Icon name="trash" size="sm" />Hapus platform</button>}
+        <span className="dhead__space" />
+        <button type="reset" className="btn btn--sm">Batal</button>
+        <button type="submit" className="btn btn--sm btn--primary"><Icon name="check" size="sm" />Simpan</button>
+      </footer>
+    </form>
   );
 }
 
 function Sites({ state }) {
   const visible = ui.tab === 'sites';
-  const root = useReveal(visible);
   const sites = state?.sites ?? [];
+  const picked = ui.pick.sites === 'baru' ? 'baru' : sites.find(s => s.id === ui.pick.sites)?.id ?? sites[0]?.id ?? 'baru';
+  const root = useReveal(visible);
+  const items = sites.map(s => ({ id: s.id, icon: 'globe', title: s.name, meta: `${state.accounts.filter(a => a.site === s.id).length} akun · ${s.startUrl}` }));
   return (
-    <section id="tab-sites" className="sidetab" aria-label="Platform" hidden={!visible} ref={root}>
-      <RoomHead title="Platform" />
-      <p className="muted">Platform menentukan alamat awal dan domain yang boleh dibuka akun. Isi sekali di sini; saat menambah akun Anda cukup memilih platform, tanpa mengisi URL atau domain.</p>
-      <div className="actions"><button type="button" className="btn btn--sm btn--primary" data-do="site-add"><Icon name="plus" size="sm" />Tambah platform</button></div>
-      <ul id="sites" aria-label="Daftar platform">
-        {sites.map(s => {
-          const used = state.accounts.filter(a => a.site === s.id).length;
-          return (
-            <li className="site" data-site={s.id} key={s.id}>
-              <span className="cell__text meta">
-                <b>{s.name}</b>
-                <small>{used} akun</small>
-                <small className="site__where" title={s.startUrl}>{`${s.startUrl}${s.domains?.length ? ` · ${s.domains.join(', ')}` : ''}`}</small>
-              </span>
-              <span className="site__tools">
-                <button type="button" className="ibtn ibtn--sm ibtn--flat" data-do="site-edit" data-id={s.id} aria-label={`Ubah platform: ${s.name}`} title="Ubah platform"><Icon name="edit" /></button>
-                <button type="button" className="ibtn ibtn--sm ibtn--flat" data-do="site-delete" data-id={s.id} aria-label={`Hapus platform: ${s.name}`} title="Hapus platform (akun tidak ikut terhapus)"><Icon name="trash" /></button>
-              </span>
-            </li>
-          );
-        })}
-      </ul>
+    <section id="tab-sites" className="sidetab room" aria-label="Platform" hidden={!visible} ref={root}>
+      <Split room="sites" items={picked === 'baru' ? [...items, { id: 'baru', icon: 'plus', title: 'Platform baru', meta: 'belum disimpan' }] : items} picked={picked} label="Cari platform" empty="Belum ada platform.">
+        {state && <SiteForm site={sites.find(s => s.id === picked)} key={picked} />}
+      </Split>
     </section>
+  );
+}
+
+const STEP = { click: 'klik', fill: 'ketik', select: 'pilih', check: 'centang', key: 'tombol', enter: 'enter', wheel: 'gulir', move: 'arahkan', submit: 'kirim' };
+function RecordingDetail({ r, state }) {
+  const [steps, setSteps] = useState(null);
+  useEffect(() => {
+    let live = true;
+    invoke('get_recording', { id: r.id }).then(list => live && setSteps(list), problem => live && setSteps(String(problem)));
+    return () => { live = false; };
+  }, [r.id, r.materials?.join()]);
+  const texts = state.materials.filter(m => m.kind !== 'file');
+  return (
+    <>
+      <DetailHead title={r.name} pills={<><Pill tone="info">rekaman</Pill><Pill tone="plain">{`${r.steps} langkah`}</Pill></>}>
+        <button type="button" className="btn btn--sm" data-do="task-recording" data-id={r.id}><Icon name="clipboard" size="sm" />Jadikan tugas</button>
+        <button type="button" className="btn btn--sm btn--primary" data-do="record-play" data-id={r.id}><Icon name="play" size="sm" />Putar di panel terpilih</button>
+      </DetailHead>
+      <p className="muted">Langkah ketik bisa memakai Bahan: teks yang sama untuk semua akun, atau kumpulan yang memberi tiap akun baris berikutnya. Langkah yang elemennya belum muncul ditunggu sampai 10 detik.</p>
+      {typeof steps === 'string' && <p className="form-error">{steps}</p>}
+      <ol className="rsteps" aria-label={`Langkah ${r.name}`}>
+        {Array.isArray(steps) && steps.map((s, i) => (
+          <li key={i}>
+            <span className="rsteps__n">{i + 1}</span>
+            <b className="rsteps__act">{STEP[s.kind] ?? s.kind}</b>
+            <span className="rsteps__target" title={s.target}>{s.target || '-'}</span>
+            <span className="rsteps__value muted">{s.material ? `bahan: ${state.materials.find(m => m.id === s.material)?.name ?? 'dihapus'}` : typeof s.value === 'string' ? s.value : ''}</span>
+            {s.kind === 'fill' && (
+              <select className="select rsteps__bind" aria-label={`Isi langkah ${i + 1}`} value={s.material ?? ''} onChange={e => bindStep(r.id, i, e.target.value).catch(problem => update({ error: String(problem?.message ?? problem) }))}>
+                <option value="">Teks rekaman</option>
+                {texts.map(m => <option value={m.id} key={m.id}>{`Bahan: ${m.name}`}</option>)}
+              </select>
+            )}
+          </li>
+        ))}
+      </ol>
+      <footer className="dfoot">
+        <button type="button" className="btn btn--sm" data-do="playback-stop"><Icon name="pause" size="sm" />Hentikan pemutaran</button>
+        <span className="dhead__space" />
+        <button type="button" className="btn btn--sm btn--danger" data-do="record-delete" data-id={r.id}><Icon name="trash" size="sm" />Hapus rekaman</button>
+      </footer>
+    </>
+  );
+}
+
+function ScriptDetail({ x }) {
+  return (
+    <>
+      <DetailHead title={x.name} pills={<><Pill tone="plain">skrip tempel</Pill><Pill tone="plain">{`${x.length.toLocaleString('id-ID')} karakter`}</Pill></>}>
+        <button type="button" className="btn btn--sm" data-do="script-edit" data-id={x.id}><Icon name="edit" size="sm" />Ubah skrip</button>
+        <button type="button" className="btn btn--sm btn--primary" data-do="script-run" data-id={x.id}><Icon name="play" size="sm" />Jalankan di panel terpilih</button>
+      </DetailHead>
+      <p className="muted">Skrip tempel (seperti bookmarklet) berjalan di satu panel, hanya saat Anda menekan tombolnya. Pilih satu panel dulu (menu panel, Pilih panel), atau biarkan hanya satu panel yang tampil.</p>
+      <p className="muted"><b>Hati-hati:</b> skrip berjalan sebagai halaman yang sedang login di akun itu, jadi bisa membaca dan mengubah apa pun yang bisa dilakukan akun tersebut. Skrip tempelan dari orang lain bisa mencuri sesi atau akun Anda. Skrip tersimpan di PC ini, tidak bisa dilihat atau dijalankan agent, tidak ikut Kendali Bersama, dan tidak bisa dijadwalkan.</p>
+      <footer className="dfoot"><span className="dhead__space" /><button type="button" className="btn btn--sm btn--danger" data-do="script-delete" data-id={x.id}><Icon name="trash" size="sm" />Hapus skrip</button></footer>
+    </>
   );
 }
 
 function Scripts({ state }) {
   const visible = ui.tab === 'scripts';
   const root = useReveal(visible);
-  const scripts = state?.scripts ?? [];
-  const recordings = state?.recordings ?? [];
-  const recording = state?.sync?.recording;
+  const recordings = state?.recordings ?? [], scripts = state?.scripts ?? [];
+  const items = [
+    ...recordings.map(r => ({ id: r.id, icon: 'record', title: r.name, meta: `rekaman · ${r.steps} langkah` })),
+    ...scripts.map(x => ({ id: x.id, icon: 'code', title: x.name, meta: `skrip tempel · ${x.length.toLocaleString('id-ID')} karakter` })),
+  ];
+  const picked = items.find(x => x.id === ui.pick.scripts)?.id ?? items[0]?.id;
+  const recording = recordings.find(r => r.id === picked), script = scripts.find(x => x.id === picked);
   return (
-    <section id="tab-scripts" className="sidetab" aria-label="Skrip" hidden={!visible} ref={root}>
-      <RoomHead title="Skrip" />
-      <p className="muted">Skrip Anda sendiri (seperti bookmarklet) dijalankan di satu panel lewat tombolnya di atas, hanya saat Anda menekannya. Pilih satu panel dulu (menu panel, Pilih panel), atau biarkan hanya satu panel yang tampil.</p>
-      <p className="muted"><b>Hati-hati:</b> skrip berjalan sebagai halaman yang sedang login di akun itu, jadi bisa membaca dan mengubah apa pun yang bisa dilakukan akun tersebut. Skrip tempelan dari orang lain bisa mencuri sesi atau akun Anda. Tempel hanya skrip yang Anda tulis atau baca dan percaya. Skrip tersimpan di PC ini dan tidak dikirim ke mana pun, tidak bisa dilihat atau dijalankan agent, dan tidak ikut Kendali Bersama.</p>
-      <div className="actions"><button type="button" className="btn btn--sm btn--primary" data-do="script-add"><Icon name="plus" size="sm" />Tambah skrip</button></div>
-      <h3 className="section-label"><span>Skrip tempel</span><span>{scripts.length}</span></h3>
-      <ul id="scripts" aria-label="Daftar skrip">
-        {scripts.map(x => (
-          <li className="site script" data-script={x.id} key={x.id}>
-            <span className="cell__text meta"><b>{x.name}</b><small>{x.length.toLocaleString('id-ID')} karakter</small></span>
-            <span className="site__tools">
-              <button type="button" className="ibtn ibtn--sm ibtn--flat" data-do="script-edit" data-id={x.id} aria-label={`Ubah skrip: ${x.name}`} title="Ubah skrip"><Icon name="edit" /></button>
-              <button type="button" className="ibtn ibtn--sm ibtn--flat" data-do="script-delete" data-id={x.id} aria-label={`Hapus skrip: ${x.name}`} title="Hapus skrip"><Icon name="trash" /></button>
-            </span>
-          </li>
-        ))}
-      </ul>
-      <h3 className="section-label"><span>Skrip rekaman</span><span>{recordings.length}</span></h3>
-      <p className="muted">Rekam langkah Anda sekali di satu panel (klik, ketikan, pilihan, gulir), lalu putar ulang di panel yang Anda pilih. Langkah yang elemennya belum muncul ditunggu sampai 10 detik.</p>
-      <div className="actions">
-        <button type="button" className="btn btn--sm btn--primary" data-do="record-start" disabled={Boolean(recording)}><Icon name="record" size="sm" />Rekam di panel terpilih</button>
-        <button type="button" className="btn btn--sm" data-do="playback-stop">Hentikan pemutaran</button>
-      </div>
-      <ul id="recordings" aria-label="Daftar skrip rekaman">
-        {recordings.map(r => (
-          <li className="site script" data-recording={r.id} key={r.id}>
-            <span className="cell__text meta"><b>{r.name}</b><small>{`${r.steps} langkah`}</small></span>
-            <span className="site__tools">
-              <button type="button" className="btn btn--sm" data-do="record-play" data-id={r.id} title="Putar di panel yang dipilih">Putar</button>
-              <button type="button" className="ibtn ibtn--sm ibtn--flat" data-do="record-delete" data-id={r.id} aria-label={`Hapus rekaman: ${r.name}`} title="Hapus rekaman"><Icon name="trash" /></button>
-            </span>
-          </li>
-        ))}
-      </ul>
+    <section id="tab-scripts" className="sidetab room" aria-label="Skrip" hidden={!visible} ref={root}>
+      <Split room="scripts" items={items} picked={picked} label="Cari skrip" empty="Belum ada skrip.">
+        {recording ? <RecordingDetail r={recording} state={state} key={recording.id} />
+          : script ? <ScriptDetail x={script} key={script.id} />
+          : <p className="muted">Belum ada skrip. Tekan Rekam aksi untuk merekam langkah Anda di satu panel, atau Tambah skrip untuk menempel skrip Anda sendiri.</p>}
+      </Split>
     </section>
   );
 }
 
+const TASK_VIEWS = [['antrean', 'Antrean'], ['jadwal', 'Jadwal'], ['riwayat', 'Riwayat']];
+const QUEUE_COLS = [['Tugas', 'minmax(0, 1fr)'], ['Menjalankan', '200px', 1240], ['Akun', '160px'], ['Mulai', '120px', 1000], ['Status', '120px'], ['', '112px']];
+const HISTORY_COLS = [['Tugas', 'minmax(0, 1fr)'], ['Menjalankan', '200px', 1240], ['Akun', '160px'], ['Selesai', '120px', 1000], ['Status', '120px'], ['', '40px']];
+const SCHEDULE_COLS = [['Jadwal', 'minmax(0, 1fr)'], ['Menjalankan', '200px', 1240], ['Ulang', '180px'], ['Berikutnya', '140px', 1000], ['Status', '100px'], ['', '136px']];
 function Tasks({ state }) {
-  const visible = ui.tab === 'tasks';
-  const root = useReveal(visible);
-  const tasks = state?.tasks ?? [];
-  const schedules = state?.schedules ?? [];
-  const label = id => state?.accounts.find(a => a.id === id)?.label ?? id;
+  const visible = ui.tab === 'tasks', view = ui.taskView;
+  const [find, setFind] = useState('');
+  const root = useReveal(visible, view);
+  const q = find.trim().toLowerCase();
+  const tasks = (state?.tasks ?? []).filter(t => has(q, t.title, t.result ?? '', state && taskRuns(state, t)));
+  const schedules = (state?.schedules ?? []).filter(j => has(q, j.target, state && runName(state, j.kind, j.target)));
+  const queue = tasks.filter(t => t.status !== 'selesai').reverse(), done = tasks.filter(t => t.status === 'selesai').reverse();
+  const title = t => <span className="cell__text"><b>{t.title}</b>{t.result && <small className="task__result">{t.result}</small>}</span>;
   return (
-    <section id="tab-tasks" className="sidetab" aria-label="Tugas" hidden={!visible} ref={root}>
-      <RoomHead title="Tugas" />
-      <p className="muted">Antrean pekerjaan untuk agent. Tulis tugasnya, agent yang tersambung mengambil yang paling lama menunggu (take_task) lalu melaporkan hasilnya (finish_task). Tugas yang gagal muncul di Perlu Anda.</p>
-      <div className="actions"><button type="button" className="btn btn--sm btn--primary" data-do="task-add"><Icon name="plus" size="sm" />Tambah tugas</button></div>
-      <h3 className="section-label"><span>Antrean</span><span>{tasks.length}</span></h3>
-      <ul id="tasks" aria-label="Daftar tugas">
-        {tasks.map(t => {
-          const [text, tone] = TASK_STATUS[t.status] ?? [t.status, 'plain'];
-          return (
-            <li data-task={t.id} key={t.id}>
-              <span className="cell__text meta">
-                <b>{t.title}</b>
-                <small>{[t.account && label(t.account), t.agent && `agent ${t.agent}`, time(t.updated)].filter(Boolean).join(' · ')}</small>
-                {t.result && <small className="task__result">{t.result}</small>}
-              </span>
-              <span className={`pill pill--${tone}`}>{text}</span>
-              <span className="site__tools">
-                {t.status !== 'antre' && <button type="button" className="btn btn--sm" data-do="task-retry" data-id={t.id} title="Masukkan lagi ke antrean">Ulangi</button>}
-                <button type="button" className="ibtn ibtn--sm ibtn--flat" data-do="task-delete" data-id={t.id} aria-label={`Hapus tugas: ${t.title}`} title="Hapus tugas"><Icon name="trash" /></button>
-              </span>
-            </li>
-          );
-        })}
-        {!tasks.length && <li className="muted">Belum ada tugas.</li>}
-      </ul>
-      <h3 className="section-label"><span>Jadwal</span><span>{schedules.length}</span></h3>
-      <p className="muted">Setiap hari pada jam PC ini: masukkan tugas ke antrean, atau putar skrip rekaman di akun yang dipilih. Jadwal hanya berjalan saat aplikasi terbuka; yang terlambat lebih dari 15 menit dilewati sampai besok. Skrip tempel tidak bisa dijadwalkan.</p>
-      <div className="actions">
-        <button type="button" className="btn btn--sm" data-do="schedule-task"><Icon name="plus" size="sm" />Jadwalkan tugas</button>
-        <button type="button" className="btn btn--sm" data-do="schedule-recording" disabled={!state?.recordings?.length} title={state?.recordings?.length ? undefined : 'Belum ada skrip rekaman'}><Icon name="plus" size="sm" />Jadwalkan rekaman</button>
+    <section id="tab-tasks" className="sidetab room" aria-label="Tugas" hidden={!visible} ref={root}>
+      <div className="tcard">
+        <div className="tcard__top"><Segmented items={TASK_VIEWS} value={view} field="taskView" label="Tampilan tugas" /><Find value={find} set={setFind} label="Cari tugas" /></div>
+        {view === 'antrean' && (
+          <Table id="tasks" cols={QUEUE_COLS} label="Antrean tugas" empty={!queue.length && 'Belum ada tugas. Tugas untuk agent menunggu di sini sampai agent mengambilnya (take_task); skrip rekaman dan tabel Data langsung berjalan.'}>
+            {queue.map(t => {
+              const [text, tone] = TASK_STATUS[t.status] ?? [t.status, 'plain'];
+              return <Row cols={QUEUE_COLS} data-task={t.id} key={t.id} cells={[
+                title(t), taskRuns(state, t), taskAccounts(state, t), t.status === 'antre' ? 'menunggu' : when(t.created), <Pill tone={tone}>{text}</Pill>,
+                <span className="tbl__tools">{t.status === 'gagal' && <button type="button" className="btn btn--sm" data-do="task-retry" data-id={t.id}>Ulangi</button>}<Trash act="task-delete" id={t.id} label={`Hapus tugas: ${t.title}`} /></span>,
+              ]} />;
+            })}
+          </Table>
+        )}
+        {view === 'riwayat' && (
+          <Table id="tasks" cols={HISTORY_COLS} label="Riwayat tugas" empty={!done.length && 'Belum ada tugas yang selesai.'}>
+            {done.map(t => <Row cols={HISTORY_COLS} data-task={t.id} key={t.id} cells={[title(t), taskRuns(state, t), taskAccounts(state, t), when(t.updated), <Pill tone="good">selesai</Pill>, <Trash act="task-delete" id={t.id} label={`Hapus tugas: ${t.title}`} />]} />)}
+          </Table>
+        )}
+        {view === 'jadwal' && (
+          <Table id="schedules" cols={SCHEDULE_COLS} label="Jadwal" empty={!schedules.length && 'Belum ada jadwal. Jadwal berjalan menurut jam PC ini, hanya saat aplikasi terbuka; yang terlambat lebih dari 15 menit dilewati. Skrip tempel tidak bisa dijadwalkan.'}>
+            {schedules.map(j => <Row cols={SCHEDULE_COLS} data-schedule={j.id} key={j.id} cells={[
+              <b>{j.kind === 'tugas' ? j.target : runName(state, j.kind, j.target).replace(/^\w+: /, '')}</b>,
+              j.kind === 'tugas' ? 'Agent' : runName(state, j.kind, j.target), repeatText(j), nextRun(j),
+              <Pill tone={j.paused ? 'warn' : 'good'}>{j.paused ? 'dijeda' : 'aktif'}</Pill>,
+              <span className="tbl__tools"><button type="button" className="btn btn--sm" data-do="schedule-toggle" data-id={j.id}>{j.paused ? 'Lanjutkan' : 'Jeda'}</button><Trash act="schedule-delete" id={j.id} label={`Hapus jadwal ${repeatText(j)}`} /></span>,
+            ]} />)}
+          </Table>
+        )}
       </div>
-      <ul id="schedules" aria-label="Daftar jadwal">
-        {schedules.map(j => (
-          <li data-schedule={j.id} key={j.id}>
-            <span className="pill pill--info">{j.time}</span>
-            <span className="cell__text meta">
-              <b>{j.kind === 'tugas' ? j.target : `Putar "${state.recordings.find(r => r.id === j.target)?.name ?? j.target}"`}</b>
-              <small>{j.kind === 'tugas' ? 'Tugas baru ke antrean' : j.accounts.map(label).join(', ')}{j.lastRun ? ` · terakhir ${j.lastRun}` : ''}</small>
-            </span>
-            <button type="button" className="ibtn ibtn--sm ibtn--flat" data-do="schedule-delete" data-id={j.id} aria-label={`Hapus jadwal ${j.time}`} title="Hapus jadwal"><Icon name="trash" /></button>
-          </li>
-        ))}
-        {!schedules.length && <li className="muted">Belum ada jadwal.</li>}
-      </ul>
     </section>
   );
 }
 
+const MAT_VIEWS = [['semua', 'Semua'], ['teks', 'Teks'], ['file', 'File'], ['kumpulan', 'Kumpulan']];
+const MAT_COLS = [['Nama', 'minmax(0, 1fr)'], ['Jenis', '110px'], ['Isi', '260px', 1000], ['Dipakai oleh', '200px', 1240], ['Diubah', '120px', 1000], ['', '112px']];
 function Materials({ state }) {
-  const visible = ui.tab === 'materials';
-  const root = useReveal(visible);
-  const materials = state?.materials ?? [];
+  const visible = ui.tab === 'materials', view = ui.matView;
+  const [find, setFind] = useState('');
+  const root = useReveal(visible, view);
+  const q = find.trim().toLowerCase();
+  const list = (state?.materials ?? []).filter(m => (view === 'semua' || m.kind === view) && has(q, m.name, m.detail));
   return (
-    <section id="tab-materials" className="sidetab" aria-label="Bahan" hidden={!visible} ref={root}>
-      <RoomHead title="Bahan" />
-      <p className="muted">Teks dan file siap pakai. Agent membacanya lewat list_materials dan get_material (file untuk upload_file), dan Anda bisa menyalinnya untuk ditempel di panel. Bahan tersimpan di PC ini tanpa enkripsi: jangan simpan kata sandi atau kode di sini.</p>
-      <div className="actions">
-        <button type="button" className="btn btn--sm btn--primary" data-do="material-text"><Icon name="plus" size="sm" />Tambah teks</button>
-        <button type="button" className="btn btn--sm" data-do="material-file"><Icon name="plus" size="sm" />Tambah file</button>
+    <section id="tab-materials" className="sidetab room" aria-label="Bahan" hidden={!visible} ref={root}>
+      <div className="tcard">
+        <div className="tcard__top"><Segmented items={MAT_VIEWS} value={view} field="matView" label="Jenis bahan" /><Find value={find} set={setFind} label="Cari bahan" /></div>
+        <Table id="materials" cols={MAT_COLS} label="Daftar bahan" empty={!list.length && (q || view !== 'semua' ? 'Tidak ada bahan yang cocok.' : 'Belum ada bahan.')}>
+          {list.map(m => <Row cols={MAT_COLS} data-material={m.id} key={m.id} cells={[
+            <b>{m.name}</b>, <Pill tone={m.kind === 'kumpulan' ? 'info' : 'plain'}>{m.kind}</Pill>, <span className="tbl__clip" title={m.detail}>{m.detail}</span>,
+            <span className={m.usedBy?.length ? 'tbl__clip' : 'muted'}>{m.usedBy?.length ? m.usedBy.join(', ') : 'tidak dipakai'}</span>, when(m.updated),
+            <span className="tbl__tools"><button type="button" className="btn btn--sm" data-do="material-copy" data-id={m.id} title={m.kind === 'file' ? 'Salin path file' : 'Salin isi'}>Salin</button><Trash act="material-delete" id={m.id} label={`Hapus bahan: ${m.name}`} /></span>,
+          ]} />)}
+        </Table>
+        <p className="muted tcard__note">Agent membaca Bahan lewat list_materials dan get_material (file untuk upload_file). Bahan tersimpan di PC ini tanpa enkripsi: jangan simpan kata sandi atau kode di sini.</p>
       </div>
-      <h3 className="section-label"><span>Bahan</span><span>{materials.length}</span></h3>
-      <ul id="materials" aria-label="Daftar bahan">
-        {materials.map(m => (
-          <li data-material={m.id} key={m.id}>
-            <span className="cell__text meta"><b>{m.name}</b><small>{m.detail}</small></span>
-            <span className="pill pill--plain">{m.kind}</span>
-            <span className="site__tools">
-              <button type="button" className="btn btn--sm" data-do="material-copy" data-id={m.id} title={m.kind === 'file' ? 'Salin path file' : 'Salin teks'}>Salin</button>
-              <button type="button" className="ibtn ibtn--sm ibtn--flat" data-do="material-delete" data-id={m.id} aria-label={`Hapus bahan: ${m.name}`} title="Hapus bahan"><Icon name="trash" /></button>
-            </span>
-          </li>
-        ))}
-        {!materials.length && <li className="muted">Belum ada bahan.</li>}
-      </ul>
     </section>
+  );
+}
+
+function TableDetail({ t, state }) {
+  const [rows, setRows] = useState(null);
+  useEffect(() => {
+    let live = true;
+    invoke('get_table', { id: t.id }).then(list => live && setRows(list), problem => live && setRows(String(problem)));
+    return () => { live = false; };
+  }, [t.id, t.fetched]);
+  const shown = Array.isArray(rows) ? rows.slice(0, 201) : [];
+  const width = Math.max(1, ...shown.map(r => r.length));
+  const cols = Array.from({ length: width }, (_, i) => [shown[0]?.[i] ?? '', 'minmax(120px, 1fr)']);
+  return (
+    <>
+      <DetailHead title={t.name} pills={<><Pill tone="plain">{`${t.rows} baris`}</Pill>{t.fetched ? <Pill tone="good">{`diambil ${when(t.fetched)}`}</Pill> : <Pill tone="warn">belum diambil</Pill>}</>}>
+        <button type="button" className="btn btn--sm" data-do="table-fetch" data-id={t.id}><Icon name="refresh" size="sm" />Ambil ulang</button>
+        <button type="button" className="btn btn--sm" data-do="table-export" data-id={t.id}><Icon name="download" size="sm" />Ekspor CSV</button>
+        <Trash act="table-delete" id={t.id} label={`Hapus tabel: ${t.name}`} />
+      </DetailHead>
+      <p className="muted">{`${accountName(state, t.account)}, tabel ke-${t.index} di halamannya. Hanya teks yang terlihat yang diambil.`}</p>
+      {typeof rows === 'string' && <p className="form-error">{rows}</p>}
+      {shown.length > 0 && (
+        <div className="tbl-scroll">
+          <Table id="data-rows" cols={cols} label={`Isi tabel ${t.name}`} empty={rows.length > 201 && `${rows.length - 201} baris lagi tidak ditampilkan. Ekspor untuk semuanya.`}>
+            {shown.slice(1).map((r, i) => <Row cols={cols} key={i} cells={cols.map((_, c) => r[c] ?? '')} />)}
+          </Table>
+        </div>
+      )}
+    </>
   );
 }
 
 function Data({ state }) {
   const visible = ui.tab === 'data';
   const root = useReveal(visible);
-  const files = (state?.downloads ?? []).filter(d => d.account === 'Data' && d.origin === 'tabel');
+  const tables = state?.tables ?? [];
+  const picked = tables.find(t => t.id === ui.pick.data)?.id ?? tables[0]?.id;
+  const items = tables.map(t => ({ id: t.id, icon: 'grid', title: t.name, meta: `${accountName(state, t.account)} · ${t.rows} baris` }));
+  const table = tables.find(t => t.id === picked);
   return (
-    <section id="tab-data" className="sidetab" aria-label="Data" hidden={!visible} ref={root}>
-      <RoomHead title="Data" />
-      <p className="muted">Ambil semua tabel di halaman panel yang dipilih (atau semua panel yang tampil) menjadi satu file CSV di folder unduhan. Kolom pertama nama akun, kolom kedua nomor tabel di halaman itu. Hanya teks yang terlihat di tabel yang diambil, paling banyak 20 tabel per halaman.</p>
-      <div className="actions"><button type="button" className="btn btn--sm btn--primary" data-do="tables-export"><Icon name="download" size="sm" />Ambil tabel ke CSV</button></div>
-      <h3 className="section-label"><span>File CSV</span><span>{files.length}</span></h3>
-      <ul id="data-files" aria-label="File CSV">
-        {files.map(d => (
-          <li key={d.id}>
-            <span className="cell__text meta"><b>{d.file.split('\\').pop()}</b><small>{time(d.started)}</small></span>
-            <button type="button" className="btn btn--sm" data-do="reveal" data-id={d.id}>Tampilkan di folder</button>
-          </li>
-        ))}
-        {!files.length && <li className="muted">Belum ada file.</li>}
-      </ul>
+    <section id="tab-data" className="sidetab room" aria-label="Data" hidden={!visible} ref={root}>
+      <Split room="data" items={items} picked={picked} label="Cari tabel" empty="Belum ada tabel.">
+        {table ? <TableDetail t={table} state={state} key={table.id} />
+          : <p className="muted">Belum ada tabel. Buka halaman yang berisi tabel di panel akun, lalu tekan Tambah tabel. Tabel disimpan dengan namanya, bisa diambil ulang, dijadwalkan di Tugas, dan diekspor ke CSV.</p>}
+      </Split>
     </section>
   );
 }
 
-/** The head of a room: the tool's name, as on its tab, and a line on what it holds. */
-function RoomHead({ title, children }) {
-  return <header className="room__head"><h2>{title}</h2>{children}</header>;
-}
-
-function useReveal(visible) {
-  const root = useRef(null);
-  useLayoutEffect(() => { if (visible) revealList([...root.current.children], { y: 12 }); }, [visible]);
-  return root;
-}
-
+const DOWNLOAD_COLS = [['File', 'minmax(0, 1fr)'], ['Akun', '140px'], ['Asal', '200px', 1000], ['Mulai', '110px'], ['Status', '100px'], ['', '168px']];
 function Downloads({ state }) {
   const visible = ui.tab === 'downloads';
   const root = useReveal(visible);
+  const list = state?.downloads ?? [];
   return (
-    <section id="tab-downloads" className="sidetab" aria-label="Unduhan" hidden={!visible} ref={root}>
-      <RoomHead title="Unduhan" />
-      <p className="muted" id="download-dir">{state && `Disimpan di ${state.downloadDir}. File tidak dibuka otomatis.`}</p>      <ul id="downloads">
-        {(state?.downloads ?? []).map(d => {
-          const [text, tone] = DOWNLOAD_STATUS[d.status] ?? [d.status, 'plain'];
-          return (
-            <li key={d.id}>
-              <span>{d.file.split('\\').pop()}</span>
-              <span className={`pill pill--${tone}`}>{text}</span>
-              <span className="muted">{`${d.account} · ${d.origin} · ${time(d.started)}`}</span>
-              <span className="muted">{d.file}</span>
-              {d.status === 'done' && <button type="button" className="btn btn--sm" data-do="reveal" data-id={d.id}>Tampilkan di folder</button>}
-            </li>
-          );
-        })}
-      </ul>
+    <section id="tab-downloads" className="sidetab room" aria-label="Unduhan" hidden={!visible} ref={root}>
+      <div className="tcard">
+        <div className="tcard__top"><p className="muted" id="download-dir">{state && `Disimpan di ${state.downloadDir}. File tidak dibuka otomatis.`}</p></div>
+        <Table id="downloads" cols={DOWNLOAD_COLS} label="Unduhan" empty={!list.length && 'Belum ada unduhan.'}>
+          {list.map(d => {
+            const [text, tone] = DOWNLOAD_STATUS[d.status] ?? [d.status, 'plain'];
+            return <Row cols={DOWNLOAD_COLS} key={d.id} title={d.file} cells={[
+              <span className="tbl__clip"><b>{d.file.split('\\').pop()}</b></span>, d.account, <span className="tbl__clip">{d.origin}</span>, when(d.started), <Pill tone={tone}>{text}</Pill>,
+              d.status === 'done' ? <button type="button" className="btn btn--sm" data-do="reveal" data-id={d.id}>Tampilkan di folder</button> : '',
+            ]} />;
+          })}
+        </Table>
+      </div>
     </section>
   );
 }
 
+const LOG_COLS = [['Waktu', '110px'], ['Agent', '110px'], ['Akun', '140px'], ['Perintah', 'minmax(0, 1fr)'], ['Domain', '220px', 1000], ['Hasil', '140px']];
 function Agents({ state }) {
   const visible = ui.tab === 'agents';
   const root = useReveal(visible);
-  const waiting = state?.accounts.filter(a => a.agent.needsUser) ?? [];
-  const failed = state?.downloads.filter(d => d.status === 'failed') ?? [];
-  const failedTasks = state?.tasks?.filter(t => t.status === 'gagal') ?? [];
   const [find, setFind] = useState('');
   const q = find.trim().toLowerCase();
-  const log = (ui.log ?? []).filter(e => !q || `${e.agent} ${e.account} ${e.tool} ${e.domain ?? ''} ${e.result}`.toLowerCase().includes(q));
+  const log = (ui.log ?? []).filter(e => has(q, e.agent, e.account, e.tool, e.domain ?? '', e.result));
   return (
-    <section id="tab-agents" className="sidetab" aria-label="Akses agent AI" hidden={!visible} ref={root}>
-      <RoomHead title="Agent" />
-      <h3 className="section-label"><span>Perlu Anda</span><span>{waiting.length + failed.length + failedTasks.length}</span></h3>
-      <ul id="needs-user" aria-label="Perlu Anda">
-        {waiting.map(a => (
-          <li key={a.id}>
-            <span className="cell__text meta"><b>{a.label}</b><small>{`${a.siteName} · agent menunggu Anda (misalnya CAPTCHA atau kode)`}</small></span>
-            <button type="button" className="btn btn--sm btn--primary" data-do="goto" data-id={a.id}>Buka panel</button>
-          </li>
-        ))}
-        {failed.map(d => (
-          <li key={d.id}>
-            <span className="cell__text meta"><b>{d.file.split('\\').pop()}</b><small>{`Unduhan gagal · ${d.account} · ${time(d.started)}`}</small></span>
-            <button type="button" className="btn btn--sm" data-tab="downloads">Lihat Unduhan</button>
-          </li>
-        ))}
-        {failedTasks.map(t => (
-          <li key={t.id}>
-            <span className="cell__text meta"><b>{t.title}</b><small>{`Tugas gagal${t.agent ? ` · agent ${t.agent}` : ''}${t.result ? ` · ${t.result}` : ''}`}</small></span>
-            <button type="button" className="btn btn--sm" data-tab="tasks">Lihat Tugas</button>
-          </li>
-        ))}
-        {!waiting.length && !failed.length && !failedTasks.length && <li className="muted">Tidak ada yang menunggu Anda.</li>}
-      </ul>
-      <p className="muted" id="agent-note">{state && (state.agentAccess ? WARNING : 'Akses agent mati di sesi ini: pipa lokal tidak terbuka.')}</p>
-      <p className="muted">Perintah MCP (stdio). NAMA hanya label untuk log:<code id="agent-command">{state && `"${state.agentCommand}" --agent NAMA`}</code></p>
-      <div className="actions"><button type="button" className="btn btn--sm" data-do="resume-all">Lanjutkan semua</button><button type="button" className="btn btn--sm" data-do="load-log">Muat ulang log</button></div>
-      <p className="muted">Log agent, terbaru di atas. Tanpa isi ketikan; disimpan 30 hari.</p>
-      <label className="inwrap"><Icon name="search" /><input className="input" type="search" placeholder="Cari di log agent" aria-label="Cari di log agent" value={find} onChange={e => setFind(e.target.value)} /></label>
-      <div id="agent-log" role="table" aria-label="Log agent" aria-rowcount={log.length + 1}>
-        <div className="log-row log-head" role="row">{['Waktu', 'Agent', 'Akun', 'Perintah', 'Domain', 'Hasil'].map(h => <span role="columnheader" key={h}>{h}</span>)}</div>
-        {log.slice(0, 500).map((e, i) => (
-          <div className="log-row" role="row" key={`${e.time}-${i}`}>
-            <span role="cell">{time(e.time)}</span><span role="cell">{e.agent}</span><span role="cell">{e.account || '-'}</span><span role="cell">{e.tool}</span><span role="cell">{e.domain || '-'}</span><span role="cell" data-result={e.result}>{e.result}</span>
-          </div>
-        ))}
-        {ui.log && !log.length && <p className="muted">{q ? 'Tidak ada baris yang cocok.' : 'Belum ada.'}</p>}
+    <section id="tab-agents" className="sidetab room" aria-label="Akses agent AI" hidden={!visible} ref={root}>
+      <div className="tcard">
+        <div className="tcard__top"><p className="muted">Log agent, terbaru di atas. Tanpa isi ketikan; disimpan 30 hari.</p><Find value={find} set={setFind} label="Cari di log agent" /></div>
+        <Table id="agent-log" cols={LOG_COLS} label="Log agent" empty={ui.log && !log.length && (q ? 'Tidak ada baris yang cocok.' : 'Belum ada.')}>
+          {log.slice(0, 500).map((e, i) => <Row cols={LOG_COLS} key={`${e.time}-${i}`} cells={[when(e.time), e.agent, e.account || '-', e.tool, <span className="tbl__clip">{e.domain || '-'}</span>, <span data-result={e.result}>{e.result}</span>]} />)}
+        </Table>
+      </div>
+      <div className="tcard agent-info">
+        <p className="muted">Perintah MCP (stdio). NAMA hanya label untuk log:<code id="agent-command">{state && `"${state.agentCommand}" --agent NAMA`}</code></p>
+        <p className="muted" id="agent-note">{state && (state.agentAccess ? WARNING : 'Akses agent mati di sesi ini: pipa lokal tidak terbuka.')}</p>
       </div>
     </section>
   );
@@ -565,19 +676,23 @@ function PopMenu({ menu, label, children }) {
 
 const menuProps = { role: 'menuitem', tabIndex: -1 };
 
-/** Palet perintah (Ctrl+K): every tool, command and account in one filtered list. Its rows are the same
- *  data-tab / data-do buttons as elsewhere, so the shell's click handler runs them. */
-const COMMANDS = [['add', 'Tambah akun'], ['search', 'Cari akun'], ['mgr-open', 'Kelola akun'], ['site-add', 'Tambah platform'], ['script-add', 'Tambah skrip'], ['stop-all', 'Stop semua agent'], ['resume-all', 'Lanjutkan semua agent'], ['settings', 'Pengaturan']];
+/** Palet perintah (Ctrl+K): scripts, materials, tools, commands and accounts in one filtered list, grouped
+ *  as in the prototype. Its rows are the same data-tab / data-do buttons as elsewhere, so the shell's click
+ *  handler runs them. */
+const COMMANDS = [['add', 'Tambah akun'], ['search', 'Cari akun'], ['mgr-open', 'Kelola akun'], ['site-add', 'Tambah platform'], ['script-add', 'Tambah skrip'], ['record-start', 'Rekam aksi'], ['task-agent', 'Tambah tugas untuk agent'], ['material-add', 'Tambah bahan'], ['table-add', 'Tambah tabel'], ['rail', 'Lipat atau lebarkan sidebar'], ['stop-all', 'Stop semua agent'], ['resume-all', 'Lanjutkan semua agent'], ['settings', 'Pengaturan']];
 function Palette({ state }) {
   const node = useRef(null), input = useRef(null);
   const [query, setQuery] = useState('');
   const [active, setActive] = useState(0);
   const q = query.trim().toLowerCase();
   const rows = [
-    ...TABS.map(([id, text]) => ({ key: `t${id}`, group: 'Alat', text, props: { 'data-tab': id } })),
+    ...state.recordings.map(r => ({ key: `r${r.id}`, group: 'Skrip', text: r.name, hint: `putar di panel terpilih · ${r.steps} langkah`, props: { 'data-do': 'record-play', 'data-id': r.id } })),
+    ...state.scripts.map(x => ({ key: `s${x.id}`, group: 'Skrip', text: x.name, hint: 'jalankan di panel terpilih', props: { 'data-do': 'script-run', 'data-id': x.id } })),
+    ...state.materials.map(m => ({ key: `m${m.id}`, group: 'Bahan', text: m.name, hint: `salin · ${m.kind}`, props: { 'data-do': 'material-copy', 'data-id': m.id } })),
+    ...TABS.map(([id, text], i) => ({ key: `t${id}`, group: 'Buka', text, hint: `Ctrl+${i + 1}`, props: { 'data-tab': id } })),
     ...COMMANDS.map(([act, text]) => ({ key: `c${act}`, group: 'Perintah', text, props: { 'data-do': act } })),
     ...state.accounts.map(a => ({ key: `a${a.id}`, group: 'Akun', text: a.label, hint: a.siteName, props: { 'data-do': 'goto', 'data-id': a.id } })),
-  ].filter(r => !q || `${r.text} ${r.hint ?? ''} ${r.group}`.toLowerCase().includes(q)).slice(0, 40);
+  ].filter(r => !q || `${r.text} ${r.hint ?? ''} ${r.group}`.toLowerCase().includes(q)).slice(0, 60);
   const pick = Math.min(active, rows.length - 1);
   useLayoutEffect(() => {
     popIn(node.current);
@@ -595,12 +710,15 @@ function Palette({ state }) {
   };
   return (
     <div className="pop pop--palette" ref={node} role="dialog" aria-label="Palet perintah" onKeyDown={onKeyDown}>
-      <label className="inwrap"><Icon name="search" /><input ref={input} className="input" type="search" placeholder="Cari alat, perintah, atau akun" aria-label="Cari alat, perintah, atau akun" aria-controls="palette-list" value={query} onChange={e => { setQuery(e.target.value); setActive(0); }} /></label>
+      <label className="inwrap"><Icon name="search" /><input ref={input} className="input" type="search" placeholder="Cari skrip, bahan, alat, perintah, atau akun" aria-label="Cari skrip, bahan, alat, perintah, atau akun" aria-controls="palette-list" value={query} onChange={e => { setQuery(e.target.value); setActive(0); }} /></label>
       <div id="palette-list" role="listbox" aria-label="Hasil">
         {rows.map((r, i) => (
-          <button type="button" className="menu__item" role="option" tabIndex={-1} aria-selected={i === pick} key={r.key} onPointerMove={() => i !== pick && setActive(i)} {...r.props}>
-            <span>{r.text}</span><small>{r.hint ? `${r.group} · ${r.hint}` : r.group}</small>
-          </button>
+          <div role="presentation" key={r.key}>
+            {r.group !== rows[i - 1]?.group && <p className="palette__group" role="presentation">{r.group.toUpperCase()}</p>}
+            <button type="button" className="menu__item" role="option" tabIndex={-1} aria-selected={i === pick} onPointerMove={() => i !== pick && setActive(i)} {...r.props}>
+              <span>{r.text}</span>{r.hint && <small>{r.hint}</small>}
+            </button>
+          </div>
         ))}
         {!rows.length && <p className="muted">Tidak ada yang cocok.</p>}
       </div>
@@ -608,10 +726,42 @@ function Palette({ state }) {
   );
 }
 
+/** Perlu Anda: what waits on the user, opened from the status bar. */
+function Needs({ state, menu }) {
+  const waiting = state.accounts.filter(a => a.agent.needsUser);
+  const failed = state.downloads.filter(d => d.status === 'failed');
+  const failedTasks = state.tasks.filter(t => t.status === 'gagal');
+  const row = (key, title, note, button) => <li key={key}><span className="cell__text meta"><b>{title}</b><small>{note}</small></span>{button}</li>;
+  return (
+    <PopMenu menu={menu} label="Perlu Anda">
+      <ul id="needs-user" className="needs" aria-label="Perlu Anda">
+        {waiting.map(a => row(a.id, a.label, `${a.siteName} · agent menunggu Anda (misalnya CAPTCHA atau kode)`, <button type="button" className="btn btn--sm btn--primary" {...menuProps} data-do="goto" data-id={a.id}>Buka panel</button>))}
+        {failed.map(d => row(d.id, d.file.split('\\').pop(), `Unduhan gagal · ${d.account} · ${when(d.started)}`, <button type="button" className="btn btn--sm" {...menuProps} data-tab="downloads">Lihat Unduhan</button>))}
+        {failedTasks.map(t => row(t.id, t.title, `Tugas gagal${t.agent ? ` · agent ${t.agent}` : ''}${t.result ? ` · ${t.result}` : ''}`, <button type="button" className="btn btn--sm" {...menuProps} data-tab="tasks">Lihat Tugas</button>))}
+        {!waiting.length && !failed.length && !failedTasks.length && <li className="muted">Tidak ada yang menunggu Anda.</li>}
+      </ul>
+    </PopMenu>
+  );
+}
+
+const ADD_MENUS = {
+  'add-task': ['Tambah tugas', [['task-agent', 'bot', 'Tugas untuk agent'], ['task-recording', 'record', 'Jalankan skrip rekaman'], ['task-data', 'grid', 'Ambil tabel Data']]],
+  'add-schedule': ['Tambah jadwal', [['schedule-task', 'bot', 'Jadwalkan tugas agent'], ['schedule-recording', 'record', 'Jadwalkan skrip rekaman'], ['schedule-data', 'grid', 'Jadwalkan tabel Data']]],
+};
+
 function Menus({ state }) {
   const menu = ui.menu;
   if (!menu || !state) return null;
   if (menu.kind === 'palette') return <Palette state={state} key={menu.key} />;
+  if (menu.kind === 'needs') return <Needs state={state} menu={menu} key={menu.key} />;
+  if (ADD_MENUS[menu.kind]) {
+    const [label, items] = ADD_MENUS[menu.kind];
+    return (
+      <PopMenu menu={menu} label={label} key={menu.key}>
+        {items.map(([act, icon, text]) => <button type="button" className="menu__item" {...menuProps} data-do={act} key={act}><Icon name={icon} /><span>{text}</span></button>)}
+      </PopMenu>
+    );
+  }
   if (menu.kind === 'category') {
     return (
       <PopMenu menu={menu} label="Filter kategori" key={menu.key}>
@@ -771,21 +921,11 @@ function MessageBar({ state }) {
   const toastIn = element => gsap.fromTo(element, { y: 30, opacity: 0, scale: 0.94 }, { y: 0, opacity: 1, scale: 1, duration: motionDur(0.5), ease: 'back.out(1.8)', clearProps: 'transform,opacity', overwrite: true });
   useLayoutEffect(() => { if (ui.status.text) toastIn(node.current); }, [ui.status.seq]);
   const alert = useRef(null);
-  const used = state?.accounts.filter(a => a.agent.busy) ?? [];
-  const busy = used[0];
-  const stopped = state?.accounts.filter(a => a.agent.stopped).length;
-  const agent = !state?.agentAccess ? '' : state.agentsStopped ? 'Semua agent dihentikan' : busy ? `Agent ${busy.agent.busy} memakai ${used.length > 1 ? `${used.length} akun` : busy.label}` : `Agent: akses penuh${stopped ? `, ${stopped} akun dihentikan` : ''}`;
   const notice = ui.error || state?.notices.at(-1) || '';
-  const tools = ui.selected.size > 0 || Boolean(state?.sync?.enabled);
+  const tools = ui.tab === 'accounts' && (ui.selected.size > 0 || Boolean(state?.sync?.enabled));
   useLayoutEffect(() => { if (notice) shake(alert.current); }, [notice]);
-  const agentNode = useFlash(agent);
-  const waiting = (state?.accounts.filter(a => a.agent.needsUser).length ?? 0) + (state?.downloads.filter(d => d.status === 'failed').length ?? 0) + (state?.tasks?.filter(t => t.status === 'gagal').length ?? 0);
-  const waitingNode = useFlash(waiting);
   return (
     <div className={`msgbar${tools ? ' has-tools' : ''}`}>
-      <span ref={agentNode} id="agent-state" role="status">{agent}</span>
-      <button type="button" className="btn btn--sm btn--danger" data-do="stop-all" id="stop-all" hidden={!state?.agentAccess || state.agentsStopped}>Stop semua agent</button>
-      {waiting > 0 && <button type="button" ref={waitingNode} className="pill pill--warn needs-chip" data-tab="agents" title="Buka daftar Perlu Anda di Agent">{`Perlu Anda · ${waiting}`}</button>}
       {state?.sync?.recording && (
         <span className="rec-chip" role="status">
           <span className="rec-dot" aria-hidden="true" />
@@ -794,7 +934,7 @@ function MessageBar({ state }) {
           <button type="button" className="btn btn--sm" data-do="record-cancel">Batal</button>
         </span>
       )}
-      <Tray state={state} />
+      {ui.tab === 'accounts' && <Tray state={state} />}
       <span id="status" className="toast" role="status" aria-live="polite" ref={node}>{ui.status.text}</span>
       <span ref={alert} id="notice" role="alert" title={notice}>{notice}</span>
       <button type="button" className="btn btn--sm" data-do="dismiss" id="dismiss" hidden={!notice}>Tutup pesan</button>
@@ -934,34 +1074,136 @@ function Dialog() {
   );
 }
 
-function Dock() {
+const TOOL_ICON = { accounts: 'users', sites: 'globe', scripts: 'code', tasks: 'clipboard', materials: 'box', data: 'grid', downloads: 'download', agents: 'bot' };
+
+/** The prototype's left dock: the eight tools, a thumb that slides to the open one, then theme and settings. */
+function Dock({ state }) {
+  const tools = useRef(null), thumb = useRef(null), first = useRef(true);
   const darkNow = ui.theme === 'gelap';
-  const railLabel = ui.mini ? 'Lebarkan sidebar' : 'Lipat sidebar';
-  const item = (icon, label, props) => (
-    <button type="button" className="dock__btn" aria-label={label} {...props}><Icon name={icon} /><span className="dock__tip" aria-hidden="true">{label}</span></button>
-  );
+  const counts = { accounts: state?.accounts.length, tasks: state?.tasks?.filter(t => t.status === 'antre' || t.status === 'dikerjakan').length, downloads: state?.downloads.filter(d => d.status === 'running').length };
+  const move = animate => {
+    const at = tools.current.querySelector('[aria-pressed="true"]');
+    if (!at) return;
+    const to = { y: at.offsetTop, height: at.offsetHeight, opacity: 1 };
+    if (animate) gsap.to(thumb.current, { ...to, duration: motionDur(0.5), ease: 'expo.out', overwrite: true });
+    else gsap.set(thumb.current, to);
+  };
+  useLayoutEffect(() => { move(!first.current); first.current = false; }, [ui.tab]);
+  useEffect(() => {
+    const observer = new ResizeObserver(() => move(false));
+    observer.observe(tools.current);
+    return () => observer.disconnect();
+  }, []);
+  const item = (icon, label, props) => <button type="button" className="tooldock__btn tooldock__btn--small" aria-label={label} title={label} {...props}><Icon name={icon} /></button>;
   return (
-    <nav className="dock" aria-label="Aksi cepat">
-      {item('search', 'Cari akun', { 'data-do': 'search' })}
-      {item('plus', 'Tambah akun', { 'data-do': 'add' })}
-      {item('panel', railLabel, { id: 'rail', 'data-do': 'rail', 'aria-expanded': !ui.mini })}
-      <span className="dock__sep" aria-hidden="true" />
+    <nav className="tooldock" aria-label="Alat">
+      <span className="tooldock__logo" title="RJ Tools"><Icon name="logo" /></span>
+      <span className="tooldock__line" aria-hidden="true" />
+      <div className="tooldock__tools" ref={tools}>
+        <span className="tooldock__thumb" ref={thumb} aria-hidden="true" />
+        {TABS.map(([id, text], i) => (
+          <button type="button" className="tooldock__btn" data-tab={id} aria-pressed={ui.tab === id} title={`${text} (Ctrl+${i + 1})`} key={id}>
+            <Icon name={TOOL_ICON[id]} />
+            <span className="tooldock__label">{text}</span>
+            {Boolean(counts[id]) && <span className="tooldock__count" id={id === 'accounts' ? 'account-count' : id === 'downloads' ? 'download-count' : undefined}>{counts[id]}</span>}
+          </button>
+        ))}
+      </div>
+      <span className="tooldock__space" />
+      {item('panel', ui.mini ? 'Lebarkan sidebar' : 'Lipat sidebar', { id: 'rail', 'data-do': 'rail', 'aria-expanded': !ui.mini, hidden: ui.tab !== 'accounts' })}
       {item(darkNow ? 'sun' : 'moon', darkNow ? 'Mode terang' : 'Mode gelap', { id: 'theme', onClick: e => toggleTheme(e.currentTarget) })}
       {item('gear', 'Pengaturan', { id: 'settings', 'data-do': 'settings' })}
     </nav>
   );
 }
 
-/** The demo's entrance: brand, tabs, indicator, then the dock and its buttons. */
+const HEADS = {
+  accounts: 'Panel akun di grid. Klik nama akun untuk tindakan, seret kepala panel untuk mengurutkan.',
+  sites: 'Alamat awal dan domain tiap platform. Akun baru tinggal memilih platformnya.',
+  scripts: 'Rekaman langkah dan skrip tempel, dijalankan di panel yang Anda pilih.',
+  tasks: 'Antrean untuk agent, skrip rekaman, dan tabel Data. Jadwal mengikuti jam PC ini.',
+  materials: 'Teks, file, dan kumpulan baris yang siap dipakai skrip rekaman dan agent.',
+  data: 'Tabel dari halaman panel, disimpan dengan nama, bisa diambil ulang dan diekspor ke CSV.',
+  downloads: 'File yang diunduh panel akun. Tidak pernah dibuka otomatis.',
+  agents: 'Log perintah agent AI lewat MCP.',
+};
+
+/** A head button: on a narrow window only its icon stays, so it always carries its name for screen readers. */
+const HeadButton = ({ icon, text, primary, ...props }) => <button type="button" className={`btn btn--sm${primary ? ' btn--primary' : ''}`} aria-label={text} title={text} {...props}><Icon name={icon} size="sm" /><span className="head__word">{text}</span></button>;
+
+function HeadTools({ state }) {
+  switch (ui.tab) {
+    case 'accounts': return (
+      <>
+        <Seg view={state?.view} />
+        <button type="button" id="layouts" className="btn btn--sm picker" data-do="layouts" aria-haspopup="menu" aria-expanded={ui.menu?.kind === 'layouts'} aria-label="Tata letak"><Icon name="panel" size="sm" /><span className="head__word">Tata letak</span><Icon name="chevD" size="sm" /></button>
+        <HeadButton id="manager-btn" icon="all" text="Kelola akun" data-do="mgr-open" aria-haspopup="dialog" />
+        {Boolean(state?.scripts?.length) && (
+          <div id="scriptbar" className="scriptbar" role="group" aria-label="Skrip: jalankan di panel yang dipilih">
+            {state.scripts.map(x => <button type="button" className="btn btn--sm" data-do="script-run" data-id={x.id} title={`Jalankan di panel terpilih: ${x.name}`} key={x.id}><Icon name="code" size="sm" /><span>{x.name}</span></button>)}
+          </div>
+        )}
+      </>
+    );
+    case 'sites': return <HeadButton icon="plus" text="Tambah platform" primary data-do="site-add" />;
+    case 'scripts': return <><HeadButton icon="record" text="Rekam aksi" data-do="record-start" disabled={Boolean(state?.sync?.recording)} /><HeadButton icon="plus" text="Tambah skrip" primary data-do="script-add" /></>;
+    case 'tasks': return ui.taskView === 'jadwal'
+      ? <HeadButton id="schedule-add" icon="plus" text="Tambah jadwal" primary data-do="schedule-menu" aria-haspopup="menu" aria-expanded={ui.menu?.kind === 'add-schedule'} />
+      : <HeadButton id="task-add" icon="plus" text="Tambah tugas" primary data-do="task-menu" aria-haspopup="menu" aria-expanded={ui.menu?.kind === 'add-task'} />;
+    case 'materials': return <><HeadButton icon="upload" text="Impor" data-do="material-import" /><HeadButton icon="plus" text="Tambah bahan" primary data-do="material-add" /></>;
+    case 'data': return <><HeadButton icon="download" text="Ekspor" data-do="table-export" disabled={!state?.tables?.length} /><HeadButton icon="plus" text="Tambah tabel" primary data-do="table-add" /></>;
+    case 'agents': return <><HeadButton icon="play" text="Lanjutkan semua" data-do="resume-all" /><HeadButton icon="refresh" text="Muat ulang log" data-do="load-log" /></>;
+    default: return null;
+  }
+}
+
+/** The page head: the open tool's name (as on the dock), a line on what it holds, and its own buttons. */
+function Head({ state }) {
+  const node = useRef(null);
+  useLayoutEffect(() => { revealList([...node.current.querySelectorAll('h1, p, .head__tools > *')], { y: 8, stagger: 0.03 }); }, [ui.tab]);
+  return (
+    <header className="pagehead" ref={node}>
+      <div className="pagehead__text"><h1>{TABS.find(([id]) => id === ui.tab)[1]}</h1><p>{HEADS[ui.tab]}</p></div>
+      <div className="head__tools" role="toolbar" aria-label={`Tindakan ${TABS.find(([id]) => id === ui.tab)[1]}`}><HeadTools state={state} /></div>
+    </header>
+  );
+}
+
+/** The prototype's bottom bar: agent state, what runs, what waits on the user, the palette and Stop. */
+function StatusBar({ state }) {
+  const used = state?.accounts.filter(a => a.agent.busy) ?? [];
+  const busy = used[0];
+  const stopped = state?.accounts.filter(a => a.agent.stopped).length;
+  const agent = !state?.agentAccess ? '' : state.agentsStopped ? 'Semua agent dihentikan' : busy ? `Agent ${busy.agent.busy} memakai ${used.length > 1 ? `${used.length} akun` : busy.label}` : `Agent: akses penuh${stopped ? `, ${stopped} akun dihentikan` : ''}`;
+  const live = state?.accounts.filter(a => a.live).length ?? 0;
+  const running = state?.tasks?.filter(t => t.status === 'dikerjakan').length ?? 0;
+  const waiting = (state?.accounts.filter(a => a.agent.needsUser).length ?? 0) + (state?.downloads.filter(d => d.status === 'failed').length ?? 0) + (state?.tasks?.filter(t => t.status === 'gagal').length ?? 0);
+  const agentNode = useFlash(agent), waitingNode = useFlash(waiting), runningNode = useFlash(running);
+  const tone = !state?.agentAccess ? 'off' : state.agentsStopped ? 'warn' : busy ? 'busy' : 'on';
+  return (
+    <footer className="status" aria-label="Status">
+      <span className={`status__dot status__dot--${tone}`} aria-hidden="true" />
+      <span ref={agentNode} id="agent-state" role="status">{agent || 'Agent: akses mati'}</span>
+      <span className="status__where">{state && `${live} panel hidup dari ${state.accounts.length} akun`}</span>
+      {running > 0 && <button type="button" ref={runningNode} className="status__chip" data-tab="tasks">{`${running} tugas berjalan`}</button>}
+      <span className="status__space" />
+      <button type="button" ref={waitingNode} id="needs-btn" className={`status__chip status__needs${waiting ? ' is-on' : ''}`} data-do="needs" aria-haspopup="menu" aria-expanded={ui.menu?.kind === 'needs'} title="Yang menunggu Anda">Perlu Anda<b>{waiting}</b></button>
+      <button type="button" className="status__chip" data-do="palette" title="Palet perintah"><Icon name="search" size="sm" /><span className="head__word">Cari perintah</span><kbd>Ctrl K</kbd></button>
+      {state?.agentAccess && state.agentsStopped && <button type="button" className="btn btn--sm" data-do="resume-all">Lanjutkan semua</button>}
+      <button type="button" className="btn btn--sm btn--danger" data-do="stop-all" id="stop-all" hidden={!state?.agentAccess || state.agentsStopped}>Stop semua agent</button>
+    </footer>
+  );
+}
+
+/** The demo's entrance: the dock slides in, its tools pop, then the head and the status bar. */
 function useEntrance(root) {
   useLayoutEffect(() => {
     const q = selector => root.current.querySelectorAll(selector);
     const timeline = gsap.timeline();
-    timeline.fromTo(q('.top > .brand'), { y: -14, opacity: 0 }, { y: 0, opacity: 1, duration: motionDur(0.6), ease: 'expo.out', clearProps: 'transform,opacity' });
-    timeline.fromTo(q('.tabs__track > .tab'), { y: -10, opacity: 0 }, { y: 0, opacity: 1, duration: motionDur(0.5), ease: 'power3.out', stagger: motionDur(0.03), clearProps: 'transform,opacity' }, motionDur(0.05));
-    timeline.fromTo(q('.tabs__pill'), { scale: 0.6 }, { scale: 1, duration: motionDur(0.6), ease: 'back.out(2.2)', clearProps: 'transform' }, motionDur(0.3));
-    timeline.fromTo(q('.dock'), { x: -90 }, { x: 0, duration: motionDur(0.8), ease: 'expo.out', clearProps: 'transform' }, motionDur(0.12));
-    timeline.fromTo(q('.dock__btn'), { opacity: 0, scale: 0.6 }, { opacity: 1, scale: 1, duration: motionDur(0.45), ease: 'back.out(2.4)', stagger: motionDur(0.03), clearProps: 'transform,opacity' }, motionDur(0.3));
+    timeline.fromTo(q('.tooldock'), { x: -90 }, { x: 0, duration: motionDur(0.8), ease: 'expo.out', clearProps: 'transform' });
+    timeline.fromTo(q('.tooldock__btn, .tooldock__logo'), { opacity: 0, scale: 0.6 }, { opacity: 1, scale: 1, duration: motionDur(0.45), ease: 'back.out(2.4)', stagger: motionDur(0.03), clearProps: 'transform,opacity' }, motionDur(0.15));
+    timeline.fromTo(q('.pagehead'), { y: -14, opacity: 0 }, { y: 0, opacity: 1, duration: motionDur(0.6), ease: 'expo.out', clearProps: 'transform,opacity' }, motionDur(0.1));
+    timeline.fromTo(q('.status'), { y: 24, opacity: 0 }, { y: 0, opacity: 1, duration: motionDur(0.6), ease: 'expo.out', clearProps: 'transform,opacity' }, motionDur(0.25));
   }, []);
 }
 
@@ -986,13 +1228,9 @@ export function App() {
   const state = ui.state;
   return (
     <div className="shell" ref={root}>
-      <header className="top">
-        <span className="brand"><span className="brand__mark"><Icon name="logo" /></span><span className="brand__name">RJ Tools</span></span>
-        <TopTabs tab={ui.tab} counts={{ accounts: state?.accounts.length ?? 0, sites: state?.sites.length ?? 0, scripts: state?.scripts?.length ?? 0, tasks: state?.tasks?.filter(t => t.status === 'antre').length ?? 0, downloads: state?.downloads.length ?? 0 }} />
-        <Toolbar state={state} />
-      </header>
-      <Dock />
-      <aside className="side card-surface" aria-label="Akun dan unduhan">
+      <Dock state={state} />
+      <Head state={state} />
+      <aside className="side" aria-label={TABS.find(([id]) => id === ui.tab)[1]}>
         <Accounts state={state} />
         <Sites state={state} />
         <Scripts state={state} />
@@ -1008,6 +1246,7 @@ export function App() {
         <Grid state={state} />
         <MessageBar state={state} />
       </main>
+      <StatusBar state={state} />
       <Menus state={state} />
       <div id="marquee" className="marquee-box" hidden />
       <Dialog />
