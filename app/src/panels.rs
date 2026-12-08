@@ -286,6 +286,9 @@ pub fn ensure_live_blank(app: &AppHandle, account: &str) -> Result<Webview, Stri
 }
 
 fn ensure_live_inner(app: &AppHandle, account: &str, navigate_start: bool) -> Result<Webview, String> {
+    if cfg!(not(windows)) {
+        return Err("Belum tersedia di Android.".into()); // panels need the Android engine (stage 2)
+    }
     let shared = app.state::<Shared>();
     if let Some(existing) = webview(app, account) {
         // Never hand out a view without its rules, and never create a second one over it.
