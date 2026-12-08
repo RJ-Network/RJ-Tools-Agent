@@ -12,6 +12,7 @@ Dibangun dengan Rust, [Tauri 2](https://tauri.app), dan WebView2. Antarmuka mema
 - [Fitur](#fitur)
 - [Persyaratan](#persyaratan)
 - [Mulai cepat](#mulai-cepat)
+- [Versi Android](#versi-android)
 - [Menyambungkan agent AI](#menyambungkan-agent-ai)
 - [Arsitektur](#arsitektur)
 - [Modul situs](#modul-situs)
@@ -95,6 +96,32 @@ node tests\server.js 8791
 ```
 
 Halaman ini cocok untuk mencoba agent tanpa menyentuh situs sungguhan.
+
+## Versi Android
+
+Versi Android masih tahap awal. Yang sudah jalan: antarmuka, Platform, Bahan teks, Tugas, dan Jadwal (mengikuti jam HP). Panel akun, sandi, Kendali bersama, impor file, dan agent AI belum ada; aplikasi menolaknya dengan pesan "Belum tersedia di Android." Data disimpan di penyimpanan aplikasi di HP dan tetap ada saat APK diperbarui.
+
+Yang dibutuhkan: Android SDK (platform 36, build-tools 36), NDK r28c, JDK, Tauri CLI 2.13 (`cargo install tauri-cli --version 2.13.0 --locked`), dan target Rust `aarch64-linux-android`. Sesuaikan path di bawah dengan letak SDK Anda.
+
+```powershell
+$env:ANDROID_HOME = 'E:\Android\sdk'
+$env:NDK_HOME = 'E:\Android\sdk\ndk\28.2.13676358'
+$env:GRADLE_USER_HOME = 'E:\Android\gradle'
+
+# 1. Build antarmuka (sama dengan versi PC).
+cd app/web
+npm run build
+cd ..
+
+# 2. Buat proyek Android di app/gen/android (sekali saja; folder ini tidak masuk git).
+cargo tauri android init --ci
+
+# 3. Build APK debug untuk HP 64-bit.
+cargo tauri android build --debug --target aarch64 --apk --ci
+
+# 4. Pasang ke HP yang tersambung lewat USB (USB debugging menyala).
+adb install -r gen\android\app\build\outputs\apk\universal\debug\app-universal-debug.apk
+```
 
 ## Menyambungkan agent AI
 

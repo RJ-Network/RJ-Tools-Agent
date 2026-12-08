@@ -84,6 +84,14 @@ pub fn start(app: &AppHandle) {
     std::thread::spawn(move || worker(app, actions));
 }
 
+/// Off Windows: only the state the shell reads (off, no accounts). Without panels there is nothing to mirror,
+/// so no worker runs; what is queued is dropped.
+#[cfg(not(windows))]
+pub fn idle(app: &AppHandle) {
+    let (queue, _) = channel();
+    app.manage(Sync { state: Mutex::default(), queue });
+}
+
 fn with<T>(app: &AppHandle, f: impl FnOnce(&mut State) -> T) -> T {
     f(&mut lock(&app.state::<Sync>().state))
 }

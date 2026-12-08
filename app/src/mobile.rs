@@ -1,5 +1,5 @@
 //! The start on Android: the same state and commands as on Windows, in the app's own storage. No agent pipe,
-//! no shared control and no panels yet: those need the Android engine (later stages).
+//! no panels and Kendali bersama only as its (off) state: those need the Android engine (later stages).
 
 use crate::panels::SHELL;
 use crate::{agent, build_shared, commands, registry};
@@ -32,6 +32,7 @@ pub fn run() {
             };
             let download_dir = data.join("unduhan");
             app.manage(build_shared(data.clone(), data, store, sites, notices, download_dir, agent_log));
+            crate::sync::idle(app.handle());
             let clock = app.handle().clone();
             std::thread::spawn(move || commands::run_schedules(clock));
             WebviewWindowBuilder::new(app, SHELL, WebviewUrl::App("index.html".into())).build()?;
