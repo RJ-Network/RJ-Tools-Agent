@@ -1,0 +1,42 @@
+//! The start on Android: the same state and commands as on Windows, in the app's own storage. No agent pipe,
+//! no shared control and no panels yet: those need the Android engine (later stages).
+
+use crate::panels::SHELL;
+use crate::{agent, build_shared, commands, registry};
+use rj_core::agentlog::Log;
+use rj_core::store::Store;
+use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
+
+pub fn run() {
+    tauri::Builder::default()
+        .invoke_handler(handlers!())
+        .setup(|app| {
+            let data = app.path().app_data_dir()?;
+            std::fs::create_dir_all(&data)?;
+            let sites = rj_core::sites::load(registry::SITES)?;
+            let (mut store, warning) = Store::open(&data.join("state.json"))?;
+            if !store.state.platforms_seeded {
+                store.change(|s| {
+                    s.seed_platforms(&sites);
+                    Ok(())
+                })?;
+            }
+            let mut notices: Vec<String> = warning.into_iter().collect();
+            notices.push("Akses agent lewat MCP tidak ada di Android. Agent bawaan datang di tahap berikutnya.".into());
+            let agent_log = match Log::open(&data.join("agent-log.jsonl"), agent::now()) {
+                Ok(log) => Some(log),
+                Err(err) => {
+                    notices.push(format!("Log agent tidak bisa dibuka, jadi semua perintah agent ditolak: {err}"));
+                    None
+                }
+            };
+            let download_dir = data.join("unduhan");
+            app.manage(build_shared(data.clone(), data, store, sites, notices, download_dir, agent_log));
+            let clock = app.handle().clone();
+            std::thread::spawn(move || commands::run_schedules(clock));
+            WebviewWindowBuilder::new(app, SHELL, WebviewUrl::App("index.html".into())).build()?;
+            Ok(())
+        })
+        .run(tauri::generate_context!())
+        .expect("RJ Tools tidak bisa dibuka");
+}

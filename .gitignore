@@ -39,6 +39,7 @@
 !/app/src/engine_android.rs
 !/app/src/lib.rs
 !/app/src/main.rs
+!/app/src/mobile.rs
 !/app/src/panels.rs
 !/app/src/pipe.rs
 !/app/src/secret.rs
@@ -113,3 +114,4 @@ node_modules/
 .env.*
 # Exception to the *.woff2 rule above: the Urbanist font (SIL OFL, redistributable) that app.css loads.
 !/app/web/src/urbanist-latin.woff2
+!/app/icons/icon.png

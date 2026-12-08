@@ -1,4 +1,27 @@
+// shortcut: off Windows the agent pipe, sync and panel code is compiled but not started, so its unused
+// warnings are silenced; drop this once the Android engine and agent use them (stages 2-4).
+#![cfg_attr(not(windows), allow(dead_code, unused_imports))]
+
 // The app itself. `main.rs` (Windows) and the Android entry point both start it through `run`.
+
+// Before the modules: macro_rules is visible only below its definition.
+/// The shell's commands, one list for every platform's start.
+macro_rules! handlers {
+    () => {
+        tauri::generate_handler![
+            commands::get_state, commands::add_account, commands::import_cookie_text, commands::save_site, commands::delete_site, commands::save_script, commands::get_script, commands::delete_script, commands::run_script, commands::record_start, commands::record_stop, commands::delete_recording, commands::add_task, commands::retry_task, commands::delete_task, commands::add_material, commands::get_material, commands::delete_material, commands::add_schedule, commands::delete_schedule, commands::add_table, commands::fetch_table, commands::get_table, commands::export_table, commands::delete_table, commands::toggle_schedule, commands::import_materials, commands::get_recording, commands::bind_step, commands::play_recording, commands::stop_playback,
+            commands::save_credentials, commands::reveal_password, commands::create_accounts, commands::rename_accounts, commands::move_accounts_platform,
+            commands::set_accounts_category, commands::delete_accounts, commands::export_accounts, commands::preview_import, commands::apply_import,
+            commands::set_sync_control,
+            commands::rename_account, commands::logout_account, commands::delete_account,
+            commands::add_category, commands::rename_category, commands::delete_category, commands::set_account_category, commands::save_categories,
+            commands::set_view, commands::save_slot, commands::load_slot, commands::place_panels, commands::sleep_panel,
+            commands::wake_panel, commands::close_panel, commands::panel_action, commands::snapshot_panels, commands::reveal_download,
+            commands::dismiss_notice, commands::stop_agents, commands::set_download_dir, commands::set_data_dir,
+            commands::resume_agents, commands::get_agent_log
+        ]
+    };
+}
 
 mod agent;
 mod commands;
@@ -20,6 +43,15 @@ mod engine;
 
 #[path = "../../modules/registry.rs"]
 mod registry;
+#[cfg(target_os = "android")]
+mod mobile;
+
+/// Android's start: the Tauri activity calls this.
+#[cfg(target_os = "android")]
+#[tauri::mobile_entry_point]
+pub fn run() {
+    mobile::run()
+}
 
 use panels::{lock, Live, Shared, SHELL};
 use rj_core::agentlog::Log;
@@ -138,18 +170,7 @@ pub fn run() {
     }
 
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![
-            commands::get_state, commands::add_account, commands::import_cookie_text, commands::save_site, commands::delete_site, commands::save_script, commands::get_script, commands::delete_script, commands::run_script, commands::record_start, commands::record_stop, commands::delete_recording, commands::add_task, commands::retry_task, commands::delete_task, commands::add_material, commands::get_material, commands::delete_material, commands::add_schedule, commands::delete_schedule, commands::add_table, commands::fetch_table, commands::get_table, commands::export_table, commands::delete_table, commands::toggle_schedule, commands::import_materials, commands::get_recording, commands::bind_step, commands::play_recording, commands::stop_playback,
-            commands::save_credentials, commands::reveal_password, commands::create_accounts, commands::rename_accounts, commands::move_accounts_platform,
-            commands::set_accounts_category, commands::delete_accounts, commands::export_accounts, commands::preview_import, commands::apply_import,
-            commands::set_sync_control,
-            commands::rename_account, commands::logout_account, commands::delete_account,
-            commands::add_category, commands::rename_category, commands::delete_category, commands::set_account_category, commands::save_categories,
-            commands::set_view, commands::save_slot, commands::load_slot, commands::place_panels, commands::sleep_panel,
-            commands::wake_panel, commands::close_panel, commands::panel_action, commands::snapshot_panels, commands::reveal_download,
-            commands::dismiss_notice, commands::stop_agents, commands::set_download_dir, commands::set_data_dir,
-            commands::resume_agents, commands::get_agent_log
-        ])
+        .invoke_handler(handlers!())
         .setup(move |app| {
             let test_override = if cfg!(feature = "e2e") { std::env::var_os("RJTOOLS_DOWNLOAD_DIR") } else { None };
             let download_dir = match (test_override, settings.download_dir.clone()) {
