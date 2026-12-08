@@ -27,6 +27,9 @@
 !/adapters/mcp/src/batch.rs
 !/adapters/mcp/src/main.rs
 
+!/tests/hp/cdp.mjs
+!/tests/hp/panel.sh
+
 !/plugins/rj-panels/Cargo.toml
 !/plugins/rj-panels/build.rs
 !/plugins/rj-panels/src/lib.rs

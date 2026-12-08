@@ -18,8 +18,6 @@ use std::collections::HashMap;
 use std::os::windows::process::CommandExt;
 use std::sync::atomic::Ordering;
 use tauri::{AppHandle, LogicalPosition, LogicalSize, State};
-#[cfg(not(windows))]
-use crate::engine::DesktopOnly;
 
 type R<T> = Result<T, String>;
 
@@ -889,7 +887,7 @@ pub async fn run_script(app: AppHandle, shared: State<'_, Shared>, id: String, a
 }
 
 /// Errors name an entry number only: never the engine's text, which could quote the parameters.
-fn write_cookies(view: &tauri::Webview, import: &cookie_import::Import) -> R<()> {
+fn write_cookies(view: &crate::engine::View, import: &cookie_import::Import) -> R<()> {
     engine::devtools(view, "Network.enable", json!({})).map_err(|_| "Panel tidak bisa disiapkan untuk impor.")?;
     for (index, cookie) in import.cookies.iter().enumerate() {
         let params = cookie_import::set_cookie_params(cookie, import.page.scheme());
@@ -1058,7 +1056,10 @@ pub async fn place_panels(app: AppHandle, shared: State<'_, Shared>, places: Has
         // A panel scrolled partly above or left of the window has a negative origin; its window is cut below.
         view.set_position(LogicalPosition::new(r.x, r.y)).map_err(engine)?;
         view.set_size(LogicalSize::new(r.w.max(1.0), r.h.max(1.0))).map_err(engine)?;
+        #[cfg(windows)]
         let scale = view.window().scale_factor().map_err(engine)?;
+        #[cfg(not(windows))]
+        let scale = 1.0; // unused: a phone panel is never cut
         let part = r.clip.filter(|c| c.iter().all(|v| v.is_finite()) && !(c[0] <= 0.5 && c[1] <= 0.5 && c[2] >= r.w - 0.5 && c[3] >= r.h - 0.5)).map(|c| {
             let px = |v: f64, max: f64| (v.clamp(0.0, max) * scale).round() as i32;
             [px(c[0], r.w), px(c[1], r.h), px(c[2], r.w), px(c[3], r.h)]
@@ -1071,7 +1072,7 @@ pub async fn place_panels(app: AppHandle, shared: State<'_, Shared>, places: Has
         }
         view.show().map_err(engine)?;
         if let Some(p) = lock(&shared.live).panels.get_mut(&id) {
-            (p.visible, p.parked) = (true, false);
+            (p.visible, p.parked, p.last_shown) = (true, false, panels::now_ms());
         }
     }
     if errors.is_empty() {

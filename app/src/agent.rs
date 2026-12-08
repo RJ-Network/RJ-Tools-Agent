@@ -14,9 +14,8 @@ use rj_core::store::State;
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use tauri::{AppHandle, LogicalPosition, Manager, Webview};
-#[cfg(not(windows))]
-use crate::engine::DesktopOnly;
+use tauri::{AppHandle, LogicalPosition, Manager};
+use crate::engine::View;
 
 /// How long after an agent action a download of that panel still counts as caused by the agent.
 /// shortcut: a page that waits longer than this saves into the normal download folder like any page.
@@ -160,7 +159,7 @@ fn manage(app: &AppHandle, shared: &Shared, id: &str, command: &Manage) -> Resul
 }
 
 /// Also asked after the gate's checks: the panel may have been closed and re-created since.
-fn view(app: &AppHandle, account: &str) -> Result<Webview, Denial> {
+fn view(app: &AppHandle, account: &str) -> Result<View, Denial> {
     let ready = lock(&app.state::<Shared>().live).panels.get(account).is_some_and(|p| p.ready);
     panels::webview(app, account).filter(|_| ready).ok_or_else(|| Denial::failed("Panel sudah ditutup."))
 }
@@ -168,18 +167,18 @@ fn view(app: &AppHandle, account: &str) -> Result<Webview, Denial> {
 /// A JavaScript world of our own in the panel's document: it shares the DOM but not the page's script,
 /// so a page cannot change what the app's checks see by replacing built-in functions.
 struct World<'a> {
-    view: &'a Webview,
+    view: &'a View,
     context: i64,
 }
 
 const STALE: &str = "Id elemen sudah tidak berlaku. Ambil snapshot lagi.";
 
-fn devtools(view: &Webview, method: &'static str, params: Value) -> Result<Value, Denial> {
+fn devtools(view: &View, method: &'static str, params: Value) -> Result<Value, Denial> {
     engine::devtools(view, method, params).map_err(|e| Denial::failed(format!("Mesin web: {e}")))
 }
 
 impl<'a> World<'a> {
-    fn open(view: &'a Webview) -> Result<World<'a>, Denial> {
+    fn open(view: &'a View) -> Result<World<'a>, Denial> {
         let tree = devtools(view, "Page.getFrameTree", json!({}))?;
         let made = devtools(view, "Page.createIsolatedWorld", json!({ "frameId": tree["frameTree"]["frame"]["id"], "worldName": "rj-agent" }))?;
         let context = made["executionContextId"].as_i64().ok_or_else(|| Denial::failed("Halaman belum siap."))?;
@@ -319,7 +318,7 @@ fn with_element(id: &str, body: &str) -> String {
 
 /// The world of the last snapshot of this panel. It dies with its document, so an old id never
 /// reaches an element of another page.
-fn snapshot_world<'a>(app: &AppHandle, account: &str, view: &'a Webview) -> Result<World<'a>, Denial> {
+fn snapshot_world<'a>(app: &AppHandle, account: &str, view: &'a View) -> Result<World<'a>, Denial> {
     let context = lock(&app.state::<Shared>().live).panels.get(account).and_then(|p| p.snapshot_context);
     context.map(|context| World { view, context }).ok_or_else(|| Denial::failed(STALE))
 }
@@ -337,7 +336,7 @@ fn on_element(world: &World, id: &str, body: &str) -> Result<Value, Denial> {
 }
 
 /// A real click at the element's centre, refused when something else would receive it.
-fn click(app: &AppHandle, account: &str, view: &Webview, id: &str) -> Result<(), Denial> {
+fn click(app: &AppHandle, account: &str, view: &View, id: &str) -> Result<(), Denial> {
     let at = on_element(&snapshot_world(app, account, view)?, id, CLICK_TARGET)?;
     for kind in ["mousePressed", "mouseReleased"] {
         devtools(view, "Input.dispatchMouseEvent", json!({ "type": kind, "x": at["x"], "y": at["y"], "button": "left", "clickCount": 1 }))?;
@@ -345,7 +344,7 @@ fn click(app: &AppHandle, account: &str, view: &Webview, id: &str) -> Result<(),
     Ok(())
 }
 
-fn press(view: &Webview, key: &str) -> Result<(), Denial> {
+fn press(view: &View, key: &str) -> Result<(), Denial> {
     let (name, number, text): (&str, u32, &str) = match key {
         "Enter" => ("Enter", 13, "\r"),
         "Tab" => ("Tab", 9, ""),
@@ -383,7 +382,7 @@ fn pause(cancelled: &dyn Fn() -> bool) -> Result<(), Denial> {
 
 /// PNG of a panel. The engine cannot capture a hidden panel, so a hidden one is shown far outside the
 /// window just for the capture (spike S3): the user sees nothing change.
-fn screenshot(app: &AppHandle, account: &str, view: &Webview, max_edge: Option<u32>) -> Result<Value, Denial> {
+fn screenshot(app: &AppHandle, account: &str, view: &View, max_edge: Option<u32>) -> Result<Value, Denial> {
     let shared = app.state::<Shared>();
     // The shell must not move this panel meanwhile. Shared: other panels may be captured at the same time.
     let _ops = shared.ops.read().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -408,7 +407,7 @@ fn screenshot(app: &AppHandle, account: &str, view: &Webview, max_edge: Option<u
 }
 
 /// The visible part of the page as base64 JPEG, scaled by the engine so its long side is at most `edge` pixels.
-fn small_jpeg(view: &Webview, edge: u32) -> Result<String, String> {
+fn small_jpeg(view: &View, edge: u32) -> Result<String, String> {
     let metrics = engine::devtools(view, "Page.getLayoutMetrics", json!({}))?;
     let css = &metrics["cssVisualViewport"];
     let number = |v: &Value| v.as_f64().filter(|n| n.is_finite()).ok_or_else(|| "ukuran halaman tidak diketahui".to_string());
@@ -422,7 +421,7 @@ fn small_jpeg(view: &Webview, edge: u32) -> Result<String, String> {
 
 /// Click, then wait for the one download it causes. It lands in the granted folder (see `AgentGuard`).
 /// A call that ends without the finished file (Stop, withdrawn permission, timeout) cancels the transfer.
-fn download(app: &AppHandle, account: &str, view: &Webview, element: &str, cancelled: &dyn Fn() -> bool) -> Result<Value, Denial> {
+fn download(app: &AppHandle, account: &str, view: &View, element: &str, cancelled: &dyn Fn() -> bool) -> Result<Value, Denial> {
     let mut result = click(app, account, view, element).and_then(|_| await_download(app, account, cancelled));
     if let Err(denial) = &mut result {
         let (handle, id) = (app.clone(), account.to_string());
@@ -459,7 +458,7 @@ fn await_download(app: &AppHandle, account: &str, cancelled: &dyn Fn() -> bool) 
     }
 }
 
-fn perform(app: &AppHandle, account: &str, view: &Webview, action: &Action, cancelled: &dyn Fn() -> bool) -> Result<Value, Denial> {
+fn perform(app: &AppHandle, account: &str, view: &View, action: &Action, cancelled: &dyn Fn() -> bool) -> Result<Value, Denial> {
     let done = json!({ "done": true });
     Ok(match action {
         Action::Snapshot => {

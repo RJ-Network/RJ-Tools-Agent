@@ -35,9 +35,16 @@ impl<R: Runtime> Panels<R> {
     pub fn open(&self, label: &str, profile: &str, url: &str) -> Result<(), String> {
         self.act("open", json!({ "label": label, "profile": profile, "url": url }))
     }
-    /// Shows the panel at a box given in CSS pixels of the app's own page.
-    pub fn show(&self, label: &str, x: f64, y: f64, w: f64, h: f64) -> Result<(), String> {
-        self.act("show", json!({ "label": label, "x": x, "y": y, "w": w, "h": h }))
+    /// Moves the panel to a point in CSS pixels of the app's own page.
+    pub fn move_to(&self, label: &str, x: f64, y: f64) -> Result<(), String> {
+        self.act("move", json!({ "label": label, "x": x, "y": y }))
+    }
+    /// Sizes the panel in CSS pixels of the app's own page.
+    pub fn resize(&self, label: &str, w: f64, h: f64) -> Result<(), String> {
+        self.act("resize", json!({ "label": label, "w": w, "h": h }))
+    }
+    pub fn show(&self, label: &str) -> Result<(), String> {
+        self.act("show", json!({ "label": label }))
     }
     pub fn hide(&self, label: &str) -> Result<(), String> {
         self.act("hide", json!({ "label": label }))
@@ -61,9 +68,10 @@ impl<R: Runtime> Panels<R> {
     pub fn evaluate(&self, label: &str, js: &str) -> Result<String, String> {
         self.call::<Reply<String>>("evaluate", json!({ "label": label, "js": js })).map(|r| r.value)
     }
-    /// Deletes the profile's cookies, storage and cache. Its panel must be closed first.
-    pub fn remove_profile(&self, profile: &str) -> Result<(), String> {
-        self.act("removeProfile", json!({ "profile": profile }))
+    /// Deletes the profile's data. `false`: its cookies and storage are wiped, but the WebView still holds it
+    /// until the app restarts, so it must be asked again then. Its panel must be closed first.
+    pub fn remove_profile(&self, profile: &str) -> Result<bool, String> {
+        self.call::<Reply<bool>>("removeProfile", json!({ "profile": profile })).map(|r| r.value)
     }
     /// Can each panel have its own profile on this phone's WebView?
     pub fn multi_profile(&self) -> bool {

@@ -12,7 +12,8 @@ use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Manager, Webview};
+use tauri::{AppHandle, Manager};
+use crate::engine::View;
 
 const WORLD: &str = "rj-mirror";
 const BINDING: &str = "rjMirrorSend";
@@ -234,7 +235,7 @@ fn reconcile(app: &AppHandle) {
     }
 }
 
-fn call(view: &Webview, method: &'static str, params: Value) -> Result<Value, ()> {
+fn call(view: &View, method: &'static str, params: Value) -> Result<Value, ()> {
     // The engine's error text is dropped: the parameters may hold typed text.
     engine::devtools(view, method, params).map_err(|_| ())
 }
@@ -529,7 +530,7 @@ fn followers(app: &AppHandle, round: u64, leader: &str) -> Vec<String> {
     })
 }
 
-fn evaluate(view: &Webview, context: i64, expression: String) -> Result<Value, ()> {
+fn evaluate(view: &View, context: i64, expression: String) -> Result<Value, ()> {
     let out = call(view, "Runtime.evaluate", json!({ "expression": expression, "contextId": context, "returnByValue": true, "awaitPromise": true }))?;
     if out.get("exceptionDetails").is_some() {
         return Err(());
@@ -537,7 +538,7 @@ fn evaluate(view: &Webview, context: i64, expression: String) -> Result<Value, (
     Ok(out["result"]["value"].clone())
 }
 
-fn world(view: &Webview) -> Result<i64, ()> {
+fn world(view: &View) -> Result<i64, ()> {
     let tree = call(view, "Page.getFrameTree", json!({}))?;
     let made = call(view, "Page.createIsolatedWorld", json!({ "frameId": tree["frameTree"]["frame"]["id"], "worldName": "rj-apply" }))?;
     made["executionContextId"].as_i64().ok_or(())
@@ -555,7 +556,7 @@ const REASONS: [&str; 20] = [
 ];
 
 /// The site the follower shows now must be the leader's: hover and wheel never run script in the page.
-fn same_site(view: &Webview, page: &Value) -> Result<bool, ()> {
+fn same_site(view: &View, page: &Value) -> Result<bool, ()> {
     let tree = call(view, "Page.getFrameTree", json!({}))?;
     let now = tauri::Url::parse(tree["frameTree"]["frame"]["url"].as_str().ok_or(())?).map_err(|_| ())?;
     let then = tauri::Url::parse(page.as_str().ok_or(())?).map_err(|_| ())?;
@@ -563,7 +564,7 @@ fn same_site(view: &Webview, page: &Value) -> Result<bool, ()> {
 }
 
 /// Size of what the follower shows, in CSS pixels: a leader's position is only ever a fraction of it.
-fn viewport(view: &Webview) -> Result<(f64, f64), ()> {
+fn viewport(view: &View) -> Result<(f64, f64), ()> {
     let metrics = call(view, "Page.getLayoutMetrics", json!({}))?;
     let size = &metrics["cssVisualViewport"];
     match (size["clientWidth"].as_f64(), size["clientHeight"].as_f64()) {
@@ -576,14 +577,14 @@ fn fraction(value: &Value) -> Result<f64, &'static str> {
     value.as_f64().filter(|f| f.is_finite() && (0.0..1.0).contains(f)).ok_or("elemen tidak terlihat")
 }
 
-fn mouse(view: &Webview, kind: &str, at: &Value, button: &str, pressed: u32, clicks: u32, mods: i64) -> Result<(), &'static str> {
+fn mouse(view: &View, kind: &str, at: &Value, button: &str, pressed: u32, clicks: u32, mods: i64) -> Result<(), &'static str> {
     let (x, y) = (at["x"].as_f64().ok_or("elemen tidak terlihat")?, at["y"].as_f64().ok_or("elemen tidak terlihat")?);
     call(view, "Input.dispatchMouseEvent", json!({ "type": kind, "x": x, "y": y, "button": button, "buttons": pressed, "clickCount": clicks, "modifiers": mods }))
         .map(|_| ())
         .map_err(|()| "halaman tidak bisa diperiksa")
 }
 
-fn key(view: &Webview, kind: &str, key: &str, code: &str, vk: i64, mods: i64, text: &str) -> Result<(), &'static str> {
+fn key(view: &View, kind: &str, key: &str, code: &str, vk: i64, mods: i64, text: &str) -> Result<(), &'static str> {
     let params = json!({ "type": kind, "key": key, "code": code, "windowsVirtualKeyCode": vk, "nativeVirtualKeyCode": vk, "modifiers": mods, "text": text, "unmodifiedText": text });
     call(view, "Input.dispatchKeyEvent", params).map(|_| ()).map_err(|()| "halaman tidak bisa diperiksa")
 }
@@ -602,7 +603,7 @@ fn key_allowed(name: &str, mods: i64, vk: i64) -> bool {
     mods & 0b1001 == 0 && (moving || (name.chars().count() == 1 && "afgkbiue".contains(name.to_lowercase().as_str()) && vk == i64::from(name.to_ascii_uppercase().as_bytes()[0])))
 }
 
-fn quick(view: &Webview, kind: &str, action: &Value) -> Result<(), &'static str> {
+fn quick(view: &View, kind: &str, action: &Value) -> Result<(), &'static str> {
     let failed = |()| "halaman tidak bisa diperiksa";
     if !same_site(view, &action["page"]).map_err(failed)? {
         return Err("situs berbeda");
@@ -626,7 +627,7 @@ fn quick(view: &Webview, kind: &str, action: &Value) -> Result<(), &'static str>
     call(view, "Input.dispatchMouseEvent", params).map(|_| ()).map_err(failed)
 }
 
-fn apply(app: &AppHandle, account: &str, view: &Webview, action: &Value) -> Result<(), &'static str> {
+fn apply(app: &AppHandle, account: &str, view: &View, action: &Value) -> Result<(), &'static str> {
     let failed = |()| "halaman tidak bisa diperiksa";
     let kind = action["kind"].as_str().unwrap_or("");
     let mods = action["mods"].as_i64().unwrap_or(0) & 0b1111;

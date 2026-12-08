@@ -10,6 +10,9 @@ use std::time::Duration;
 use tauri::webview::PlatformWebview;
 use rj_core::policy::same_file;
 use tauri::{Url, Webview};
+
+/// A panel as the rest of the app holds it. Off Windows it is the Android panel plugin's view.
+pub type View = Webview;
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
     CallDevToolsProtocolMethodCompletedHandler, CapturePreviewCompletedHandler, DevToolsProtocolEventReceivedEventHandler, DownloadStartingEventHandler, LaunchingExternalUriSchemeEventHandler, NavigationStartingEventHandler,

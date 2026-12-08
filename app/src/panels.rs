@@ -17,9 +17,8 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Mutex, MutexGuard, RwLock, RwLockWriteGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::webview::{NewWindowResponse, PageLoadEvent, WebviewBuilder};
-use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, Url, Webview, WebviewUrl};
-#[cfg(not(windows))]
-use crate::engine::{AddChild, DesktopOnly, RemoveProfile};
+use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, Url, WebviewUrl};
+use crate::engine::View;
 
 pub const SHELL: &str = "shell";
 
@@ -46,6 +45,12 @@ pub struct Panel {
     pub next_element: u32,
     /// Set while an agent acts on this panel and shortly after.
     pub agent_guard: Option<AgentGuard>,
+    /// When the panel was last shown (ms since 1970): on a phone the oldest live one sleeps first.
+    pub last_shown: u64,
+}
+
+pub fn now_ms() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
 }
 
 /// Where a download started by an agent's action may go.
@@ -124,10 +129,13 @@ pub fn notice(app: &AppHandle, message: impl Into<String>) {
     changed(app);
 }
 
-pub fn webview(app: &AppHandle, account: &str) -> Option<Webview> {
+pub fn webview(app: &AppHandle, account: &str) -> Option<View> {
     let shared = app.state::<Shared>();
     let label = lock(&shared.live).panels.get(account).map(|p| p.label.clone())?;
-    app.get_webview(&label)
+    #[cfg(windows)]
+    return app.get_webview(&label);
+    #[cfg(not(windows))]
+    return Some(View::new(app, &label));
 }
 
 fn builder(app: &AppHandle, label: &str, account: &str, name: &str, engine_dir: PathBuf, profile: [u8; 16]) -> WebviewBuilder<tauri::Wry> {
@@ -276,19 +284,16 @@ fn download_end(app: &AppHandle, name: &str, id: u64, ok: bool, why: Option<&str
 }
 
 /// Create the account's panel if it is not live yet. The site loads only after the engine rules are in place.
-pub fn ensure_live(app: &AppHandle, account: &str) -> Result<Webview, String> {
+pub fn ensure_live(app: &AppHandle, account: &str) -> Result<View, String> {
     ensure_live_inner(app, account, true)
 }
 
 /// Create and harden a panel that stays at about:blank for cookie setup.
-pub fn ensure_live_blank(app: &AppHandle, account: &str) -> Result<Webview, String> {
+pub fn ensure_live_blank(app: &AppHandle, account: &str) -> Result<View, String> {
     ensure_live_inner(app, account, false)
 }
 
-fn ensure_live_inner(app: &AppHandle, account: &str, navigate_start: bool) -> Result<Webview, String> {
-    if cfg!(not(windows)) {
-        return Err("Belum tersedia di Android.".into()); // panels need the Android engine (stage 2)
-    }
+fn ensure_live_inner(app: &AppHandle, account: &str, navigate_start: bool) -> Result<View, String> {
     let shared = app.state::<Shared>();
     if let Some(existing) = webview(app, account) {
         // Never hand out a view without its rules, and never create a second one over it.
@@ -299,14 +304,48 @@ fn ensure_live_inner(app: &AppHandle, account: &str, navigate_start: bool) -> Re
     }
     let data = lock(&shared.store).state.account(account)?.clone();
     let start = policy::parse_start_url(&data.start_url)?;
-    let profile = profile_bytes(&data.profile)?;
     // The profile is part of the label: after logout the new panel never collides with the closing one.
     let label = format!("panel-{}-{}", data.id, &data.profile[..8]);
+    let panel = Panel { label: label.clone(), origin: policy::origin(&start), last_shown: now_ms(), ..Panel::default() };
+    lock(&shared.live).panels.insert(account.to_string(), panel);
+    let created = create(app, &label, account, &data, start, navigate_start);
+    if created.is_err() {
+        lock(&shared.live).panels.remove(account);
+    } else {
+        if let Some(panel) = lock(&shared.live).panels.get_mut(account) {
+            panel.ready = true;
+        }
+        changed(app); // the shell's "live" and "visible" states depend on it
+    }
+    created.map_err(|e| format!("Panel tidak bisa dibuka: {e}"))
+}
+
+/// A phone: refused without WebView profiles once one panel is open; else the oldest live ones sleep to make room.
+#[cfg(not(windows))]
+fn create(app: &AppHandle, label: &str, account: &str, data: &rj_core::store::Account, start: Url, navigate_start: bool) -> Result<View, String> {
+    let shared = app.state::<Shared>();
+    let (open, awake): (usize, Vec<(String, u64)>) = {
+        let live = lock(&shared.live);
+        let others = live.panels.iter().filter(|(id, _)| id.as_str() != account);
+        (others.clone().count(), others.filter(|(_, p)| p.ready && !p.asleep).map(|(id, p)| (id.clone(), p.last_shown)).collect())
+    };
+    if let Some(why) = policy::second_panel_refusal(engine::multi_profile(app), open) {
+        return Err(why.into());
+    }
+    for id in policy::oldest_to_sleep(&awake, policy::PHONE_LIVE_MAX - 1) {
+        let _ = sleep(app, &id); // one that will not sleep stays live; the limit is a budget, not a promise
+    }
+    engine::open(app, label, &data.profile, if navigate_start { start.as_str() } else { "about:blank" })
+}
+
+#[cfg(windows)]
+fn create(app: &AppHandle, label: &str, account: &str, data: &rj_core::store::Account, start: Url, navigate_start: bool) -> Result<View, String> {
+    let shared = app.state::<Shared>();
+    let profile = profile_bytes(&data.profile)?;
     let window = app.get_window("main").ok_or("Jendela utama tidak ada.")?;
-    lock(&shared.live).panels.insert(account.to_string(), Panel { label: label.clone(), origin: policy::origin(&start), ..Panel::default() });
-    let created = window
+    window
         .add_child(
-            builder(app, &label, account, &data.label, shared.engine_dir.clone(), profile),
+            builder(app, label, account, &data.label, shared.engine_dir.clone(), profile),
             LogicalPosition::new(-20000.0, 0.0),
             LogicalSize::new(800.0, 600.0),
         )
@@ -338,16 +377,7 @@ fn ensure_live_inner(app: &AppHandle, account: &str, navigate_start: bool) -> Re
                     Err(err)
                 }
             }
-        });
-    if created.is_err() {
-        lock(&shared.live).panels.remove(account);
-    } else {
-        if let Some(panel) = lock(&shared.live).panels.get_mut(account) {
-            panel.ready = true;
-        }
-        changed(app); // the shell's "live" and "visible" states depend on it
-    }
-    created.map_err(|e| format!("Panel tidak bisa dibuka: {e}"))
+        })
 }
 
 /// Keep a grid panel that is not on screen running, outside the window. Each one gets its own spot, so that
@@ -388,13 +418,19 @@ pub fn close(app: &AppHandle, account: &str) -> Result<(), String> {
     view.close().map_err(|e| e.to_string())?;
     lock(&app.state::<Shared>().live).panels.remove(account);
     sync::panel_closed(app, account);
+    #[cfg(not(windows))]
+    let _ = label; // the plugin closes the view before it answers
+    #[cfg(windows)]
     for _ in 0..40 {
         if app.get_webview(&label).is_none() {
             return Ok(());
         }
         std::thread::sleep(Duration::from_millis(50));
     }
-    Err("Panel belum tertutup.".into())
+    #[cfg(windows)]
+    return Err("Panel belum tertutup.".into());
+    #[cfg(not(windows))]
+    Ok(())
 }
 
 // The lifecycle commands below serve both the shell's buttons and the agent's tools. Hold `ops`.
@@ -489,6 +525,7 @@ pub fn delete_many(app: &AppHandle, ids: &[String], drop_sessions: bool) -> Resu
 
 /// True while the profile folder, or the copy Tauri renamed for deletion, still exists.
 /// An unreadable engine folder counts as "still there": never claim a deletion that cannot be checked.
+#[cfg(windows)]
 fn profile_remains(engine_dir: &std::path::Path, profile: &str) -> bool {
     let Ok(entries) = std::fs::read_dir(engine_dir.join("EBWebView")) else { return true };
     let (current, renamed) = (format!("WV2Profile_{profile}"), format!("TauriRemovedProfile_{profile}_"));
@@ -504,42 +541,16 @@ fn profile_remains(engine_dir: &std::path::Path, profile: &str) -> bool {
 /// Delete profiles queued by logout and delete. What cannot be removed now stays queued for the next start.
 pub fn empty_trash(app: &AppHandle) -> Result<(), String> {
     let shared = app.state::<Shared>();
-    // Off Windows no engine profile is ever written to disk, so there is nothing to delete or retry.
-    if cfg!(not(windows)) {
-        lock(&shared.store).change(|s| {
-            s.trash.clear();
-            Ok(())
-        })?;
-        changed(app);
-        return Ok(());
-    }
     let queued = lock(&shared.store).state.trash.clone();
     let mut failure = None;
     for profile in queued {
-        let bytes = profile_bytes(&profile)?;
         let mut result = Ok(());
-        for attempt in 0..10 {
+        // A phone's WebView frees a profile only at restart: asking again within the run changes nothing.
+        let attempts = if cfg!(windows) { 10 } else { 1 };
+        for attempt in 0..attempts {
             // The engine needs a moment to release a profile after its webview closes.
             std::thread::sleep(Duration::from_millis(200 * u64::from(attempt > 0)));
-            // On its own thread: this may be called from an async command, where blocking the runtime panics.
-            let handle = app.clone();
-            result = std::thread::spawn(move || tauri::async_runtime::block_on(handle.remove_profile(bytes)).map_err(|e| e.to_string()))
-                .join()
-                .unwrap_or_else(|_| Err("penghapusan profil berhenti tiba-tiba".into()));
-            // Tauri renames the folder first and reports success even when removing it then fails, so
-            // the disk is the only proof. Keeping the id queued makes the next call retry the renamed folder.
-            if result.is_ok() && profile_remains(&shared.engine_dir, &profile) {
-                result = Err("sebagian file masih ada di disk".into());
-            }
-            // A profile closed just before still shuts down in the engine's browser process, which writes
-            // new files (DIPS, LevelDB folders) under the old path about 80 ms after the deletion.
-            // shortcut: a fixed settle window, not a signal from the engine; raise it if leftovers appear later.
-            if result.is_ok() {
-                std::thread::sleep(Duration::from_millis(500));
-                if profile_remains(&shared.engine_dir, &profile) {
-                    result = Err("mesin menulis ulang file profil setelah dihapus".into());
-                }
-            }
+            result = remove_once(app, &profile);
             if result.is_ok() {
                 break;
             }
@@ -557,4 +568,36 @@ pub fn empty_trash(app: &AppHandle) -> Result<(), String> {
         None => Ok(()),
         Some(err) => Err(format!("Data sesi lama belum terhapus dari disk; akan dicoba lagi saat aplikasi dibuka. ({err})")),
     }
+}
+
+/// A phone: the WebView deletes the profile's cookies, storage and cache itself.
+#[cfg(not(windows))]
+fn remove_once(app: &AppHandle, profile: &str) -> Result<(), String> {
+    engine::remove_profile(app, profile)
+}
+
+#[cfg(windows)]
+fn remove_once(app: &AppHandle, profile: &str) -> Result<(), String> {
+    let shared = app.state::<Shared>();
+    let bytes = profile_bytes(profile)?;
+    // On its own thread: this may be called from an async command, where blocking the runtime panics.
+    let handle = app.clone();
+    let mut result = std::thread::spawn(move || tauri::async_runtime::block_on(handle.remove_profile(bytes)).map_err(|e| e.to_string()))
+        .join()
+        .unwrap_or_else(|_| Err("penghapusan profil berhenti tiba-tiba".into()));
+    // Tauri renames the folder first and reports success even when removing it then fails, so
+    // the disk is the only proof. Keeping the id queued makes the next call retry the renamed folder.
+    if result.is_ok() && profile_remains(&shared.engine_dir, profile) {
+        result = Err("sebagian file masih ada di disk".into());
+    }
+    // A profile closed just before still shuts down in the engine's browser process, which writes
+    // new files (DIPS, LevelDB folders) under the old path about 80 ms after the deletion.
+    // shortcut: a fixed settle window, not a signal from the engine; raise it if leftovers appear later.
+    if result.is_ok() {
+        std::thread::sleep(Duration::from_millis(500));
+        if profile_remains(&shared.engine_dir, profile) {
+            result = Err("mesin menulis ulang file profil setelah dihapus".into());
+        }
+    }
+    result
 }

@@ -1,0 +1,54 @@
+#!/bin/bash
+# Smoke test of the account panels on a phone over USB: one "ok <name>" or "GAGAL <name>: <why>" per check.
+# Needs: one phone in `adb devices` with RJ Tools (debug build) open, node, and this repository.
+cd "$(dirname "$0")/../.."
+fail=0
+ok() { echo "ok $1"; }
+bad() { echo "GAGAL $1: $2"; fail=1; }
+app() { node tests/hp/cdp.mjs 9333 "const invoke = window.__TAURI_INTERNALS__.invoke; $1"; }
+panel() { node tests/hp/cdp.mjs 9333 "$1" "$2"; }
+
+[ "$(adb devices | grep -c 'device$')" = 1 ] || { echo "GAGAL siap: hubungkan tepat satu HP"; exit 1; }
+pid=$(adb shell pidof local.rjtools.app | tr -d '\r')
+[ -n "$pid" ] || { echo "GAGAL siap: buka RJ Tools di HP"; exit 1; }
+adb forward tcp:9333 "localabstract:webview_devtools_remote_$pid" > /dev/null
+adb reverse tcp:8791 tcp:8791 > /dev/null
+curl -s -o /dev/null http://127.0.0.1:8791/app.html || { node tests/server.js 8791 > /dev/null 2>&1 & sleep 1; }
+
+# An account on the local test platform, made once.
+id=$(app "const s = await invoke('get_state'); const a = s.accounts.find(a => a.label === 'Panel uji');
+  return a ? a.id : await invoke('add_account', { site: 'uji-lokal', label: 'Panel uji', address: '', domains: '' });" | tr -d '"')
+show() { app "await invoke('place_panels', { places: { '$id': { x: 0, y: 120, w: 360, h: 480, clip: null } } }); return 1" > /dev/null; sleep 3; }
+
+# buka: placing the account opens its panel on the test page.
+show
+live=$(app "const s = await invoke('get_state'); return s.accounts.find(a => a.id === '$id').live")
+pages=$(node tests/hp/cdp.mjs 9333 list)
+[ "$live" = true ] && [[ "$pages" == *"127.0.0.1:8791/app.html"* ]] && ok buka || bad buka "live=$live pages=$pages"
+
+# latar: after the home screen and back, the panel is still live.
+adb shell input keyevent KEYCODE_HOME; sleep 2
+adb shell am start -n local.rjtools.app/.MainActivity > /dev/null; sleep 2
+live=$(app "const s = await invoke('get_state'); return s.accounts.find(a => a.id === '$id').live")
+[ "$live" = true ] && ok latar || bad latar "live=$live"
+
+# keluar: logout deletes the panel's cookies; the next panel starts without them.
+panel "document.cookie = 'uji=1; max-age=3600'; return document.cookie" "127.0.0.1:8791" > /dev/null
+app "return await invoke('logout_account', { id: '$id' })" > /dev/null
+show
+cookie=$(panel "return document.cookie" "127.0.0.1:8791")
+[[ "$cookie" != *"uji=1"* ]] && ok keluar || bad keluar "cookie=$cookie"
+
+# hapus: deleting an account whose panel is open does not crash the app.
+del=$(app "return await invoke('add_account', { site: 'uji-lokal', label: 'Hapus uji', address: '', domains: '' })" | tr -d '"')
+app "await invoke('place_panels', { places: { '$del': { x: 0, y: 120, w: 360, h: 480, clip: null } } }); return 1" > /dev/null; sleep 2
+app "return await invoke('delete_account', { id: '$del' })" > /dev/null
+[ -n "$(adb shell pidof local.rjtools.app | tr -d '\r')" ] && ok hapus || bad hapus "aplikasi berhenti"
+
+# sisa: profiles the WebView still held are deleted when the app starts again.
+app "await invoke('place_panels', { places: {} }); return 1" > /dev/null
+adb shell am force-stop local.rjtools.app; adb shell am start -n local.rjtools.app/.MainActivity > /dev/null; sleep 5
+pid=$(adb shell pidof local.rjtools.app | tr -d '\r'); adb forward tcp:9333 "localabstract:webview_devtools_remote_$pid" > /dev/null
+pending=$(app "return (await invoke('get_state')).pendingDeletion")
+[ "$pending" = 0 ] && ok sisa || bad sisa "pending=$pending"
+exit $fail

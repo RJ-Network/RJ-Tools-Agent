@@ -9,6 +9,7 @@ use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 
 pub fn run() {
     tauri::Builder::default()
+        .plugin(rj_panels::init())
         .invoke_handler(handlers!())
         .setup(|app| {
             let data = app.path().app_data_dir()?;
@@ -35,6 +36,13 @@ pub fn run() {
             crate::sync::idle(app.handle());
             let clock = app.handle().clone();
             std::thread::spawn(move || commands::run_schedules(clock));
+            // Finish deletions that did not complete last time; off the UI thread, which the panel plugin needs.
+            let trash = app.handle().clone();
+            std::thread::spawn(move || {
+                let shared = trash.state::<crate::panels::Shared>();
+                let _ops = crate::panels::exclusive(&shared.ops);
+                let _ = crate::panels::empty_trash(&trash); // the shell shows the lasting warning from the queue
+            });
             WebviewWindowBuilder::new(app, SHELL, WebviewUrl::App("index.html".into())).build()?;
             Ok(())
         })

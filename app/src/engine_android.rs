@@ -1,8 +1,8 @@
-//! The web engine off Windows. Panels need the Android engine plugin, which comes later; until then every
-//! call here refuses with a message the user can read, and nothing is half done.
+//! The web engine off Windows: the `rj-panels` plugin, one Android WebView per account with its own profile.
+//! What it cannot do yet (DevTools, pictures, input for agents) refuses with a message the user can read.
 
 use std::path::{Path, PathBuf};
-use tauri::Webview;
+use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, Url, Wry};
 
 type R<T> = Result<T, String>;
 
@@ -10,6 +10,70 @@ const NOT_YET: &str = "Belum tersedia di Android.";
 
 fn not_yet<T>() -> R<T> {
     Err(NOT_YET.into())
+}
+
+fn plugin(app: &AppHandle) -> tauri::State<'_, rj_panels::Panels<Wry>> {
+    app.state::<rj_panels::Panels<Wry>>()
+}
+
+/// An account's panel: its label in the plugin. Every call goes to the Android UI thread and waits for it,
+/// so none may come from that thread (the plugin's callbacks into Rust must not call back here).
+#[derive(Clone)]
+pub struct View {
+    app: AppHandle,
+    label: String,
+}
+
+impl View {
+    pub fn new(app: &AppHandle, label: &str) -> View {
+        View { app: app.clone(), label: label.to_string() }
+    }
+    pub fn label(&self) -> &str {
+        &self.label
+    }
+    pub fn hide(&self) -> R<()> {
+        plugin(&self.app).hide(&self.label)
+    }
+    pub fn show(&self) -> R<()> {
+        plugin(&self.app).show(&self.label)
+    }
+    pub fn close(&self) -> R<()> {
+        plugin(&self.app).close(&self.label)
+    }
+    pub fn set_position(&self, at: LogicalPosition<f64>) -> R<()> {
+        plugin(&self.app).move_to(&self.label, at.x, at.y)
+    }
+    pub fn set_size(&self, size: LogicalSize<f64>) -> R<()> {
+        plugin(&self.app).resize(&self.label, size.width, size.height)
+    }
+    pub fn navigate(&self, url: Url) -> R<()> {
+        plugin(&self.app).navigate(&self.label, url.as_str())
+    }
+    pub fn reload(&self) -> R<()> {
+        plugin(&self.app).reload(&self.label)
+    }
+    /// The page's answer to `js` as JSON text.
+    pub fn evaluate(&self, js: &str) -> R<String> {
+        plugin(&self.app).evaluate(&self.label, js)
+    }
+}
+
+/// A new panel, hidden, in the WebView profile named after the account's profile id.
+pub fn open(app: &AppHandle, label: &str, profile: &str, url: &str) -> R<View> {
+    plugin(app).open(label, profile, url).map(|_| View::new(app, label))
+}
+
+pub fn multi_profile(app: &AppHandle) -> bool {
+    plugin(app).multi_profile()
+}
+
+/// Deletes a profile. A profile used in this run is only wiped (cookies, web storage) and stays queued:
+/// the WebView frees it at the next start.
+pub fn remove_profile(app: &AppHandle, profile: &str) -> R<()> {
+    match plugin(app).remove_profile(profile)? {
+        true => Ok(()),
+        false => Err("cookie dan penyimpanan sudah dihapus; foldernya dihapus saat aplikasi dibuka lagi".into()),
+    }
 }
 
 /// What the app decided about a new download (same shape as on Windows).
@@ -24,99 +88,49 @@ pub fn startup_folders() -> Option<Vec<PathBuf>> {
     Some(vec![])
 }
 
-pub fn harden(_w: &Webview, _site_panel: bool) -> R<()> {
-    not_yet()
+/// The plugin sets the panel's rules (no file access, no mixed content) when it makes the view.
+pub fn harden(_w: &View, _site_panel: bool) -> R<()> {
+    Ok(())
 }
 
 pub fn watch_downloads(
-    _w: &Webview,
+    _w: &View,
     _start: impl Fn(&str, &Path) -> Option<Accepted> + Send + 'static,
     _end: impl Fn(u64, bool, Option<&'static str>) + Send + 'static,
 ) -> R<()> {
+    Ok(()) // downloads reach Rust through the plugin's own listener
+}
+
+pub fn stop_downloads(_w: &View) -> R<()> {
+    Ok(()) // the system download manager finishes what it started; nothing runs inside the view
+}
+
+pub fn cancel_download(_w: &View, _pick: impl FnOnce() -> Option<u64> + Send + 'static) -> R<()> {
     not_yet()
 }
 
-pub fn stop_downloads(_w: &Webview) -> R<()> {
+pub fn devtools(_w: &View, _method: &'static str, _params: serde_json::Value) -> R<serde_json::Value> {
     not_yet()
 }
 
-pub fn cancel_download(_w: &Webview, _pick: impl FnOnce() -> Option<u64> + Send + 'static) -> R<()> {
+pub fn on_devtools_event(_w: &View, _event: &'static str, _f: impl Fn(serde_json::Value) + Send + 'static) -> R<()> {
     not_yet()
 }
 
-pub fn devtools(_w: &Webview, _method: &'static str, _params: serde_json::Value) -> R<serde_json::Value> {
+/// Pauses the view: its page stops running until `resume`.
+pub fn try_suspend(w: &View) -> R<bool> {
+    plugin(&w.app).pause(&w.label).map(|_| true)
+}
+
+/// A phone shows one panel whole; there is nothing to cut.
+pub fn clip(_w: &View, _part: Option<[i32; 4]>) -> R<()> {
+    Ok(())
+}
+
+pub fn resume(w: &View) -> R<()> {
+    plugin(&w.app).resume(&w.label)
+}
+
+pub fn capture_png(_w: &View) -> R<Vec<u8>> {
     not_yet()
 }
-
-pub fn on_devtools_event(_w: &Webview, _event: &'static str, _f: impl Fn(serde_json::Value) + Send + 'static) -> R<()> {
-    not_yet()
-}
-
-pub fn try_suspend(_w: &Webview) -> R<bool> {
-    not_yet()
-}
-
-pub fn clip(_w: &Webview, _part: Option<[i32; 4]>) -> R<()> {
-    not_yet()
-}
-
-pub fn resume(_w: &Webview) -> R<()> {
-    not_yet()
-}
-
-#[cfg(feature = "e2e")]
-pub fn is_suspended(_w: &Webview) -> R<bool> {
-    not_yet()
-}
-
-#[cfg(feature = "e2e")]
-pub fn describe(_w: &Webview) -> R<serde_json::Value> {
-    not_yet()
-}
-
-pub fn capture_png(_w: &Webview) -> R<Vec<u8>> {
-    not_yet()
-}
-
-/// The panel placement calls Tauri has on desktop only. Here they refuse, so the panel code is the same on
-/// every platform and a panel is never half made. shortcut: refuses everything, until the Android engine.
-pub trait DesktopOnly {
-    fn hide(&self) -> R<()> {
-        not_yet()
-    }
-    fn show(&self) -> R<()> {
-        not_yet()
-    }
-    fn close(&self) -> R<()> {
-        not_yet()
-    }
-    fn set_position(&self, _at: tauri::LogicalPosition<f64>) -> R<()> {
-        not_yet()
-    }
-    fn set_size(&self, _size: tauri::LogicalSize<f64>) -> R<()> {
-        not_yet()
-    }
-}
-
-impl<Rt: tauri::Runtime> DesktopOnly for tauri::Webview<Rt> {}
-
-pub trait AddChild {
-    fn add_child<Rt: tauri::Runtime>(
-        &self,
-        _builder: tauri::webview::WebviewBuilder<Rt>,
-        _at: tauri::LogicalPosition<f64>,
-        _size: tauri::LogicalSize<f64>,
-    ) -> R<Webview> {
-        not_yet()
-    }
-}
-
-impl<Rt: tauri::Runtime> AddChild for tauri::Window<Rt> {}
-
-pub trait RemoveProfile {
-    async fn remove_profile(&self, _profile: [u8; 16]) -> R<()> {
-        not_yet()
-    }
-}
-
-impl<Rt: tauri::Runtime> RemoveProfile for tauri::AppHandle<Rt> {}

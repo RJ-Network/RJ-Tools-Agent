@@ -2,6 +2,7 @@ package local.rjtools.panels
 
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.util.Log
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
@@ -22,7 +23,8 @@ import kotlin.math.roundToInt
 
 @InvokeArg class OpenArgs { lateinit var label: String; lateinit var profile: String; lateinit var url: String }
 @InvokeArg class LabelArgs { lateinit var label: String }
-@InvokeArg class ShowArgs { lateinit var label: String; var x: Double = 0.0; var y: Double = 0.0; var w: Double = 0.0; var h: Double = 0.0 }
+@InvokeArg class MoveArgs { lateinit var label: String; var x: Double = 0.0; var y: Double = 0.0 }
+@InvokeArg class SizeArgs { lateinit var label: String; var w: Double = 1.0; var h: Double = 1.0 }
 @InvokeArg class UrlArgs { lateinit var label: String; lateinit var url: String }
 @InvokeArg class EvalArgs { lateinit var label: String; lateinit var js: String }
 @InvokeArg class ProfileArgs { lateinit var profile: String }
@@ -39,7 +41,7 @@ class PanelsPlugin(private val activity: Activity) : Plugin(activity) {
 
     // Commands arrive on Rust's thread; views may only be touched on the UI thread.
     private fun onUi(invoke: Invoke, work: () -> JSObject?) = activity.runOnUiThread {
-        try { invoke.resolve(work()) } catch (e: Exception) { invoke.reject(e.message ?: e.toString()) }
+        try { invoke.resolve(work()) } catch (e: Exception) { Log.w("rj-panels", e); invoke.reject(e.message ?: e.toString()) }
     }
 
     private fun panel(label: String) = panels[label] ?: throw IllegalStateException("Panel tidak ada.")
@@ -74,25 +76,50 @@ class PanelsPlugin(private val activity: Activity) : Plugin(activity) {
         }
     }
 
+    /** Where Rust put each panel, in CSS pixels of the app's page: x, y, width, height. */
+    private val boxes = HashMap<String, DoubleArray>()
+
+    private fun place(label: String) {
+        val view = panel(label)
+        val b = boxes.getOrPut(label) { doubleArrayOf(0.0, 0.0, 1.0, 1.0) }
+        // The page starts where the app's WebView does; a CSS pixel is `density` device pixels.
+        val d = activity.resources.displayMetrics.density
+        val page = IntArray(2)
+        val base = IntArray(2)
+        (ui ?: content()).getLocationInWindow(page)
+        content().getLocationInWindow(base)
+        val box = FrameLayout.LayoutParams((b[2] * d).roundToInt(), (b[3] * d).roundToInt())
+        box.leftMargin = page[0] - base[0] + (b[0] * d).roundToInt()
+        box.topMargin = page[1] - base[1] + (b[1] * d).roundToInt()
+        view.layoutParams = box
+    }
+
     @Command
-    fun show(invoke: Invoke) {
-        val a = invoke.parseArgs(ShowArgs::class.java)
+    fun move(invoke: Invoke) {
+        val a = invoke.parseArgs(MoveArgs::class.java)
         onUi(invoke) {
-            val view = panel(a.label)
-            // The box is in CSS pixels of the app's page; the page starts where the app's WebView does.
-            val d = activity.resources.displayMetrics.density
-            val page = IntArray(2)
-            val base = IntArray(2)
-            (ui ?: content()).getLocationInWindow(page)
-            content().getLocationInWindow(base)
-            val box = FrameLayout.LayoutParams((a.w * d).roundToInt(), (a.h * d).roundToInt())
-            box.leftMargin = page[0] - base[0] + (a.x * d).roundToInt()
-            box.topMargin = page[1] - base[1] + (a.y * d).roundToInt()
-            view.layoutParams = box
-            view.visibility = View.VISIBLE
-            shown.add(a.label)
+            val b = boxes.getOrPut(a.label) { doubleArrayOf(0.0, 0.0, 1.0, 1.0) }
+            b[0] = a.x; b[1] = a.y
+            place(a.label)
             null
         }
+    }
+
+    @Command
+    fun resize(invoke: Invoke) {
+        val a = invoke.parseArgs(SizeArgs::class.java)
+        onUi(invoke) {
+            val b = boxes.getOrPut(a.label) { doubleArrayOf(0.0, 0.0, 1.0, 1.0) }
+            b[2] = a.w; b[3] = a.h
+            place(a.label)
+            null
+        }
+    }
+
+    @Command
+    fun show(invoke: Invoke) {
+        val a = invoke.parseArgs(LabelArgs::class.java)
+        onUi(invoke) { panel(a.label).visibility = View.VISIBLE; shown.add(a.label); null }
     }
 
     @Command
@@ -107,6 +134,7 @@ class PanelsPlugin(private val activity: Activity) : Plugin(activity) {
         onUi(invoke) {
             panels.remove(a.label)?.let { content().removeView(it); it.destroy() }
             shown.remove(a.label)
+            boxes.remove(a.label)
             null
         }
     }
@@ -147,19 +175,34 @@ class PanelsPlugin(private val activity: Activity) : Plugin(activity) {
         }
     }
 
+    /**
+     * Deletes a profile when the WebView lets it go. One that was loaded in this run stays "in use" until the
+     * app restarts, so its cookies and web storage are wiped now and `deleted: false` keeps it queued.
+     */
     @Command
     fun removeProfile(invoke: Invoke) {
         val a = invoke.parseArgs(ProfileArgs::class.java)
         onUi(invoke) {
+            var deleted = true
             if (multi()) {
                 val store = ProfileStore.getInstance()
-                if (store.getProfile(a.profile) != null) store.deleteProfile(a.profile)
+                // Not getProfile first: that loads the profile, and a loaded one counts as in use.
+                if (store.allProfileNames.contains(a.profile)) {
+                    try {
+                        store.deleteProfile(a.profile)
+                    } catch (e: IllegalStateException) {
+                        val profile = store.getProfile(a.profile)!!
+                        profile.cookieManager.removeAllCookies(null)
+                        profile.webStorage.deleteAllData()
+                        deleted = false
+                    }
+                }
             } else {
                 // shortcut: without profiles the one panel shares the default store; only its cookies are cleared,
                 // because wiping web storage would wipe the app's own page too. Upgrade: none, phones get MULTI_PROFILE.
                 CookieManager.getInstance().removeAllCookies(null)
             }
-            null
+            JSObject().apply { put("value", deleted) }
         }
     }
 
