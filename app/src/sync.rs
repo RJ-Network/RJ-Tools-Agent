@@ -5,14 +5,15 @@
 //! call it (web messages stay off). The state lock is never held while calling into a webview.
 
 use crate::panels::{self, lock, Shared};
-use crate::webview2;
+use crate::engine;
 use rj_core::policy;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Manager, Webview};
+use tauri::{AppHandle, Manager};
+use crate::engine::View;
 
 const WORLD: &str = "rj-mirror";
 const BINDING: &str = "rjMirrorSend";
@@ -66,6 +67,10 @@ struct State {
     chosen: Option<(Vec<String>, Instant)>,
     /// The one file box is open now.
     choosing: bool,
+    /// Skrip rekaman being recorded: the panel and its steps so far. Memory only until the user saves it.
+    recording: Option<(String, Vec<Value>)>,
+    /// Bumped by "Hentikan pemutaran": every playback of an older value stops before its next step.
+    playback: u64,
 }
 
 pub struct Sync {
@@ -80,12 +85,23 @@ pub fn start(app: &AppHandle) {
     std::thread::spawn(move || worker(app, actions));
 }
 
+/// Off Windows: only the state the shell reads (off, no accounts). Without panels there is nothing to mirror,
+/// so no worker runs; what is queued is dropped.
+#[cfg(not(windows))]
+pub fn idle(app: &AppHandle) {
+    let (queue, _) = channel();
+    app.manage(Sync { state: Mutex::default(), queue });
+}
+
 fn with<T>(app: &AppHandle, f: impl FnOnce(&mut State) -> T) -> T {
     f(&mut lock(&app.state::<Sync>().state))
 }
 
 pub fn view(app: &AppHandle) -> Value {
-    with(app, |s| json!({ "enabled": s.enabled, "paused": s.paused, "accounts": s.accounts, "leader": s.leader }))
+    with(app, |s| {
+        let recording = s.recording.as_ref().map(|(account, steps)| json!({ "account": account, "steps": steps.len() }));
+        json!({ "enabled": s.enabled, "paused": s.paused, "accounts": s.accounts, "leader": s.leader, "recording": recording })
+    })
 }
 
 pub fn set(app: &AppHandle, accounts: Vec<String>, enabled: bool, paused: bool) -> Result<(), String> {
@@ -103,6 +119,9 @@ pub fn set(app: &AppHandle, accounts: Vec<String>, enabled: bool, paused: bool) 
                 wanted.push(id);
             }
         }
+    }
+    if with(app, |s| s.recording.is_some()) {
+        return Err("Selesaikan atau batalkan rekaman dulu, lalu nyalakan Kendali Bersama.".into());
     }
     if wanted.len() < 2 {
         off(app);
@@ -149,6 +168,9 @@ pub fn off(app: &AppHandle) {
 
 /// The account is being logged out or deleted.
 pub fn account_removed(app: &AppHandle, account: &str) {
+    if with(app, |s| s.recording.as_ref().is_some_and(|(a, _)| a == account)) {
+        record_stop(app);
+    }
     if with(app, |s| s.accounts.iter().any(|a| a == account)) {
         off(app);
     }
@@ -197,7 +219,8 @@ fn reconcile(app: &AppHandle) {
     let _one = ONE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let (wanted, stale): (Vec<String>, Vec<String>) = with(app, |s| {
         let hooked = |id: &String| s.hooks.get(id).is_some_and(|h| h.on);
-        let selected = if s.enabled { s.accounts.clone() } else { vec![] };
+        let mut selected = if s.enabled { s.accounts.clone() } else { vec![] };
+        selected.extend(s.recording.as_ref().map(|(account, _)| account.clone()));
         (selected.iter().filter(|id| !hooked(id)).cloned().collect(), s.hooks.keys().filter(|id| hooked(id) && !selected.contains(id)).cloned().collect())
     });
     for id in stale {
@@ -212,16 +235,16 @@ fn reconcile(app: &AppHandle) {
     }
 }
 
-fn call(view: &Webview, method: &'static str, params: Value) -> Result<Value, ()> {
+fn call(view: &View, method: &'static str, params: Value) -> Result<Value, ()> {
     // The engine's error text is dropped: the parameters may hold typed text.
-    webview2::devtools(view, method, params).map_err(|_| ())
+    engine::devtools(view, method, params).map_err(|_| ())
 }
 
 fn hook(app: &AppHandle, account: &str) -> Result<(), ()> {
     let view = panels::webview(app, account).ok_or(())?;
     if !with(app, |s| s.hooks.entry(account.to_string()).or_default().subscribed) {
         let (handle, id) = (app.clone(), account.to_string());
-        webview2::on_devtools_event(&view, "Runtime.executionContextCreated", move |event| {
+        engine::on_devtools_event(&view, "Runtime.executionContextCreated", move |event| {
             let context = &event["context"];
             if context["name"] == WORLD {
                 if let Some(context) = context["id"].as_i64() {
@@ -232,9 +255,9 @@ fn hook(app: &AppHandle, account: &str) -> Result<(), ()> {
         .map_err(|_| ())?;
         let (handle, id) = (app.clone(), account.to_string());
         // Runs on the UI thread in protocol order: the echo of an input call arrives before its reply.
-        webview2::on_devtools_event(&view, "Runtime.bindingCalled", move |event| captured(&handle, &id, &event)).map_err(|_| ())?;
+        engine::on_devtools_event(&view, "Runtime.bindingCalled", move |event| captured(&handle, &id, &event)).map_err(|_| ())?;
         let (handle, id) = (app.clone(), account.to_string());
-        webview2::on_devtools_event(&view, "Page.fileChooserOpened", move |event| chooser_opened(&handle, &id, &event)).map_err(|_| ())?;
+        engine::on_devtools_event(&view, "Page.fileChooserOpened", move |event| chooser_opened(&handle, &id, &event)).map_err(|_| ())?;
         with(app, |s| s.hooks.entry(account.to_string()).or_default().subscribed = true);
     }
     call(&view, "Page.enable", json!({}))?;
@@ -309,8 +332,16 @@ fn chooser_opened(app: &AppHandle, account: &str, event: &Value) {
 
 /// The user's file box: shown once, then its files go into the input that asked and into the waiting followers'.
 fn choose(app: &AppHandle, account: &str, node: i64, multiple: bool) {
-    let owner = app.get_window("main").and_then(|window| window.hwnd().ok()).unwrap_or_default();
-    let files: Option<Vec<String>> = webview2::open_files(owner, multiple).map(|paths| paths.iter().map(|p| p.to_string_lossy().into_owned()).collect());
+    #[cfg(windows)]
+    let files: Option<Vec<String>> = {
+        let owner = app.get_window("main").and_then(|window| window.hwnd().ok()).unwrap_or_default();
+        engine::open_files(owner, multiple).map(|paths| paths.iter().map(|p| p.to_string_lossy().into_owned()).collect())
+    };
+    #[cfg(not(windows))]
+    let files: Option<Vec<String>> = {
+        let _ = multiple;
+        None // no file box yet: the same as the user cancelling
+    };
     let waiting: Vec<(String, i64)> = with(app, |s| {
         s.choosing = false;
         s.chosen = files.clone().map(|files| (files, Instant::now()));
@@ -339,11 +370,16 @@ fn captured(app: &AppHandle, account: &str, event: &Value) {
     let Some(message) = event["payload"].as_str().filter(|p| p.len() <= 32_768).and_then(|p| serde_json::from_str::<Value>(p).ok()) else { return };
     enum Verdict {
         Ignore,
+        Recorded,
         User(u64),
     }
     let agent = agent_busy(app, account);
     let verdict = with(app, |s| {
         let ours = event["executionContextId"].as_i64().is_some_and(|c| s.hooks.get(account).is_some_and(|h| h.worlds.contains(&c)));
+        if let Some((_, steps)) = s.recording.as_mut().filter(|(a, _)| ours && a == account && !agent && !s.applying.contains_key(account)) {
+            record(steps, message.clone());
+            return Verdict::Recorded;
+        }
         if !ours || !s.enabled || !s.accounts.iter().any(|a| a == account) {
             return Verdict::Ignore;
         }
@@ -358,10 +394,127 @@ fn captured(app: &AppHandle, account: &str, event: &Value) {
     });
     match verdict {
         Verdict::Ignore => {}
+        Verdict::Recorded => panels::changed(app), // the step count on screen
         Verdict::User(round) => {
             let _ = app.state::<Sync>().queue.send((round, account.to_string(), message));
         }
     }
+}
+
+/// Steps one recording may hold.
+const MAX_STEPS: usize = 500;
+/// How long playback waits for a step's element: a click before it may have started loading a page.
+const STEP_WAIT: Duration = Duration::from_secs(10);
+/// What may still change by itself while a page loads: worth another look. Anything else ends the playback.
+const TRANSIENT: [&str; 6] = ["elemen tidak ditemukan", "halaman tidak bisa diperiksa", "elemen tidak terlihat", "situs berbeda", "elemen tertutup", "elemen nonaktif"];
+
+/// One captured action joins the recording. Hover is not kept; a run of typing in one field or of wheel turns is one step.
+fn record(steps: &mut Vec<Value>, message: Value) {
+    let kind = message["kind"].as_str().unwrap_or("");
+    if kind == "move" || kind.is_empty() {
+        return;
+    }
+    if let Some(last) = steps.last_mut() {
+        if kind == "fill" && last["kind"] == "fill" && last["target"] == message["target"] {
+            *last = message;
+            return;
+        }
+        if kind == "wheel" && last["kind"] == "wheel" {
+            for axis in ["dx", "dy"] {
+                last[axis] = json!(last[axis].as_f64().unwrap_or(0.0) + message[axis].as_f64().unwrap_or(0.0));
+            }
+            return;
+        }
+    }
+    if steps.len() < MAX_STEPS {
+        steps.push(message);
+    }
+}
+
+/// Start recording in one open, awake panel. Not while shared control runs: both would read the same capture.
+pub fn record_start(app: &AppHandle, account: &str) -> Result<(), String> {
+    if !matches!(panel_state(app, account), Panel::Awake) {
+        return Err("Panel itu belum terbuka atau sedang ditidurkan.".into());
+    }
+    if agent_busy(app, account) {
+        return Err("Panel sedang dipakai agent; coba lagi.".into());
+    }
+    with(app, |s| {
+        if s.enabled {
+            return Err("Matikan Kendali Bersama dulu, lalu mulai merekam.".to_string());
+        }
+        if s.recording.is_some() {
+            return Err("Masih ada rekaman yang berjalan. Selesaikan atau batalkan dulu.".to_string());
+        }
+        s.recording = Some((account.to_string(), vec![]));
+        Ok(())
+    })?;
+    reconcile(app);
+    panels::changed(app);
+    Ok(())
+}
+
+/// End the recording and hand back its steps (None when nothing was recording). The capture leaves the panel.
+pub fn record_stop(app: &AppHandle) -> Option<Vec<Value>> {
+    let steps = with(app, |s| s.recording.take()).map(|(_, steps)| steps);
+    let app = app.clone();
+    std::thread::spawn(move || {
+        reconcile(&app);
+        panels::changed(&app);
+    });
+    steps
+}
+
+/// Play a recording in each panel (each with its own steps: a Bahan kumpulan types another line per panel),
+/// each on its own thread. Returns at once; every panel reports in a notice, and its thread says whether it finished.
+pub fn play(app: &AppHandle, name: &str, runs: Vec<(String, Vec<Value>)>) -> Vec<std::thread::JoinHandle<bool>> {
+    let generation = with(app, |s| s.playback);
+    runs.into_iter()
+        .map(|(account, steps)| {
+            let (app, name) = (app.clone(), name.to_string());
+            std::thread::spawn(move || {
+                let label = lock(&app.state::<Shared>().store).state.account(&account).map(|a| a.label.clone()).unwrap_or_default();
+                let outcome = play_in(&app, &account, &steps, generation);
+                let finished = outcome.is_ok();
+                panels::notice(&app, match outcome {
+                    Ok(()) => format!("Rekaman \"{name}\" selesai di \"{label}\": {} langkah.", steps.len()),
+                    Err((at, why)) => format!("Rekaman \"{name}\" berhenti di \"{label}\" pada langkah {at} dari {}: {why}.", steps.len()),
+                });
+                finished
+            })
+        })
+        .collect()
+}
+
+pub fn play_stop(app: &AppHandle) {
+    with(app, |s| s.playback += 1);
+}
+
+fn play_in(app: &AppHandle, account: &str, steps: &[Value], generation: u64) -> Result<(), (usize, &'static str)> {
+    if !matches!(panel_state(app, account), Panel::Awake) {
+        return Err((1, "panel belum terbuka atau ditidurkan"));
+    }
+    // Held for the whole run: no agent command starts in this panel while it plays.
+    let shared = app.state::<Shared>();
+    let (Some(_hold), Some(view)) = (shared.gate.reserve(account), panels::webview(app, account)) else { return Err((1, "panel sedang dipakai agent")) };
+    for (i, step) in steps.iter().enumerate() {
+        let deadline = Instant::now() + STEP_WAIT;
+        loop {
+            if with(app, |s| s.playback != generation) {
+                return Err((i + 1, "dihentikan"));
+            }
+            with(app, |s| s.applying.insert(account.to_string(), step.clone()));
+            let done = apply(app, account, &view, step);
+            with(app, |s| s.applying.remove(account));
+            match done {
+                Ok(()) => break,
+                Err(why) if TRANSIENT.contains(&why) && Instant::now() < deadline => std::thread::sleep(Duration::from_millis(300)),
+                Err(why) => return Err((i + 1, why)),
+            }
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    Ok(())
 }
 
 /// Selected followers that may receive an action from `leader` now. Empty while off, paused or maximized.
@@ -377,7 +530,7 @@ fn followers(app: &AppHandle, round: u64, leader: &str) -> Vec<String> {
     })
 }
 
-fn evaluate(view: &Webview, context: i64, expression: String) -> Result<Value, ()> {
+fn evaluate(view: &View, context: i64, expression: String) -> Result<Value, ()> {
     let out = call(view, "Runtime.evaluate", json!({ "expression": expression, "contextId": context, "returnByValue": true, "awaitPromise": true }))?;
     if out.get("exceptionDetails").is_some() {
         return Err(());
@@ -385,7 +538,7 @@ fn evaluate(view: &Webview, context: i64, expression: String) -> Result<Value, (
     Ok(out["result"]["value"].clone())
 }
 
-fn world(view: &Webview) -> Result<i64, ()> {
+fn world(view: &View) -> Result<i64, ()> {
     let tree = call(view, "Page.getFrameTree", json!({}))?;
     let made = call(view, "Page.createIsolatedWorld", json!({ "frameId": tree["frameTree"]["frame"]["id"], "worldName": "rj-apply" }))?;
     made["executionContextId"].as_i64().ok_or(())
@@ -403,7 +556,7 @@ const REASONS: [&str; 20] = [
 ];
 
 /// The site the follower shows now must be the leader's: hover and wheel never run script in the page.
-fn same_site(view: &Webview, page: &Value) -> Result<bool, ()> {
+fn same_site(view: &View, page: &Value) -> Result<bool, ()> {
     let tree = call(view, "Page.getFrameTree", json!({}))?;
     let now = tauri::Url::parse(tree["frameTree"]["frame"]["url"].as_str().ok_or(())?).map_err(|_| ())?;
     let then = tauri::Url::parse(page.as_str().ok_or(())?).map_err(|_| ())?;
@@ -411,7 +564,7 @@ fn same_site(view: &Webview, page: &Value) -> Result<bool, ()> {
 }
 
 /// Size of what the follower shows, in CSS pixels: a leader's position is only ever a fraction of it.
-fn viewport(view: &Webview) -> Result<(f64, f64), ()> {
+fn viewport(view: &View) -> Result<(f64, f64), ()> {
     let metrics = call(view, "Page.getLayoutMetrics", json!({}))?;
     let size = &metrics["cssVisualViewport"];
     match (size["clientWidth"].as_f64(), size["clientHeight"].as_f64()) {
@@ -424,14 +577,14 @@ fn fraction(value: &Value) -> Result<f64, &'static str> {
     value.as_f64().filter(|f| f.is_finite() && (0.0..1.0).contains(f)).ok_or("elemen tidak terlihat")
 }
 
-fn mouse(view: &Webview, kind: &str, at: &Value, button: &str, pressed: u32, clicks: u32, mods: i64) -> Result<(), &'static str> {
+fn mouse(view: &View, kind: &str, at: &Value, button: &str, pressed: u32, clicks: u32, mods: i64) -> Result<(), &'static str> {
     let (x, y) = (at["x"].as_f64().ok_or("elemen tidak terlihat")?, at["y"].as_f64().ok_or("elemen tidak terlihat")?);
     call(view, "Input.dispatchMouseEvent", json!({ "type": kind, "x": x, "y": y, "button": button, "buttons": pressed, "clickCount": clicks, "modifiers": mods }))
         .map(|_| ())
         .map_err(|()| "halaman tidak bisa diperiksa")
 }
 
-fn key(view: &Webview, kind: &str, key: &str, code: &str, vk: i64, mods: i64, text: &str) -> Result<(), &'static str> {
+fn key(view: &View, kind: &str, key: &str, code: &str, vk: i64, mods: i64, text: &str) -> Result<(), &'static str> {
     let params = json!({ "type": kind, "key": key, "code": code, "windowsVirtualKeyCode": vk, "nativeVirtualKeyCode": vk, "modifiers": mods, "text": text, "unmodifiedText": text });
     call(view, "Input.dispatchKeyEvent", params).map(|_| ()).map_err(|()| "halaman tidak bisa diperiksa")
 }
@@ -450,7 +603,7 @@ fn key_allowed(name: &str, mods: i64, vk: i64) -> bool {
     mods & 0b1001 == 0 && (moving || (name.chars().count() == 1 && "afgkbiue".contains(name.to_lowercase().as_str()) && vk == i64::from(name.to_ascii_uppercase().as_bytes()[0])))
 }
 
-fn quick(view: &Webview, kind: &str, action: &Value) -> Result<(), &'static str> {
+fn quick(view: &View, kind: &str, action: &Value) -> Result<(), &'static str> {
     let failed = |()| "halaman tidak bisa diperiksa";
     if !same_site(view, &action["page"]).map_err(failed)? {
         return Err("situs berbeda");
@@ -474,7 +627,7 @@ fn quick(view: &Webview, kind: &str, action: &Value) -> Result<(), &'static str>
     call(view, "Input.dispatchMouseEvent", params).map(|_| ()).map_err(failed)
 }
 
-fn apply(app: &AppHandle, account: &str, view: &Webview, action: &Value) -> Result<(), &'static str> {
+fn apply(app: &AppHandle, account: &str, view: &View, action: &Value) -> Result<(), &'static str> {
     let failed = |()| "halaman tidak bisa diperiksa";
     let kind = action["kind"].as_str().unwrap_or("");
     let mods = action["mods"].as_i64().unwrap_or(0) & 0b1111;
@@ -736,6 +889,18 @@ mod tests {
 
     fn item(from: &str, value: Value) -> Queued {
         (1, from.into(), value)
+    }
+
+    #[test]
+    fn a_recording_keeps_the_last_text_of_a_field_and_drops_hover() {
+        let mut steps = vec![];
+        let fill = |v: &str| json!({ "kind": "fill", "target": { "name": "q" }, "value": v });
+        for m in [json!({ "kind": "move" }), fill("a"), fill("ab"), json!({ "kind": "wheel", "dx": 0.0, "dy": 3.0 }), json!({ "kind": "wheel", "dx": 0.0, "dy": 4.0 }), json!({ "kind": "click" }), fill("c")] {
+            record(&mut steps, m);
+        }
+        let kinds: Vec<&str> = steps.iter().map(|s| s["kind"].as_str().unwrap()).collect();
+        assert_eq!(kinds, ["fill", "wheel", "click", "fill"]);
+        assert_eq!((steps[0]["value"].as_str(), steps[1]["dy"].as_f64()), (Some("ab"), Some(7.0)));
     }
 
     #[test]

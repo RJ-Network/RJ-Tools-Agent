@@ -12,19 +12,37 @@
 !/Halaman uji.cmd
 
 !/core/Cargo.toml
+!/core/src/agent_llm/anthropic.rs
+!/core/src/agent_llm/mod.rs
+!/core/src/agent_llm/openai.rs
+!/core/src/agent_llm/tests.rs
 !/core/src/agentlog.rs
+!/core/src/csv.rs
 !/core/src/downloads.rs
 !/core/src/gate.rs
 !/core/src/gate_tests.rs
 !/core/src/lib.rs
+!/core/src/mcp/batch.rs
+!/core/src/mcp/mod.rs
+!/core/src/mcp/tools.snapshot.json
 !/core/src/policy.rs
 !/core/src/protocol.rs
 !/core/src/sites.rs
 !/core/src/store.rs
 
 !/adapters/mcp/Cargo.toml
-!/adapters/mcp/src/batch.rs
 !/adapters/mcp/src/main.rs
+
+!/tests/hp/cdp.mjs
+!/tests/hp/panel.sh
+
+!/plugins/rj-panels/Cargo.toml
+!/plugins/rj-panels/build.rs
+!/plugins/rj-panels/src/lib.rs
+!/plugins/rj-panels/android/build.gradle.kts
+!/plugins/rj-panels/android/src/main/AndroidManifest.xml
+!/plugins/rj-panels/android/src/main/java/local/rjtools/panels/PanelsPlugin.kt
+!/plugins/rj-panels/android/src/main/java/local/rjtools/panels/Native.kt
 
 !/app/Cargo.toml
 !/app/build.rs
@@ -32,14 +50,21 @@
 !/app/capabilities/shell.json
 !/app/icons/icon.ico
 !/app/src/agent.rs
+!/app/src/android_jni.rs
 !/app/src/commands.rs
 !/app/src/cookie_import.rs
 !/app/src/e2e.rs
+!/app/src/engine_android.rs
+!/app/src/lib.rs
 !/app/src/main.rs
+!/app/src/mobile.rs
 !/app/src/panels.rs
 !/app/src/pipe.rs
 !/app/src/secret.rs
+!/app/src/secret_android.rs
 !/app/src/settings.rs
+!/app/src/llm_http.rs
+!/app/src/builtin.rs
 !/app/src/accounts_io.rs
 !/app/src/sync.rs
 !/app/src/sync_apply.js
@@ -55,6 +80,8 @@
 !/app/web/src/app.css
 !/app/web/src/main.jsx
 !/app/web/src/controller.js
+!/app/web/src/chat.js
+!/app/web/src/help.js
 !/app/web/src/Manager.jsx
 !/app/web/src/demo/Icons.tsx
 !/app/web/src/demo/base.css
@@ -69,9 +96,13 @@
 !/tests/server.js
 !/tests/ui/grid.test.mjs
 !/tests/ui/sync-capture.test.mjs
+!/tests/ui/chat.test.mjs
+!/tests/ui/help.test.mjs
 !/tests/pages/agent.html
 !/tests/pages/app-attack.html
 !/tests/pages/app.html
+!/tests/pages/hp-links.html
+!/tests/pages/hp-tabel.html
 !/tests/pages/attack.html
 !/tests/pages/panel.html
 !/tests/e2e/ports.ps1
@@ -80,6 +111,11 @@
 !/tests/e2e/grid-win.ps1
 !/tests/e2e/concurrent.mjs
 !/tests/e2e/snapshot-pointer.mjs
+!/tests/e2e/recording.mjs
+!/tests/e2e/tasks.mjs
+!/tests/e2e/agent.mjs
+!/tests/e2e/fake-llm.mjs
+!/tests/e2e/data.mjs
 
 # Never, even if a line above is added by mistake. Later lines win.
 /spike/
@@ -104,5 +140,6 @@ node_modules/
 *.pem
 .env
 .env.*
-# Exception to the *.woff2 rule above: the Urbanist font (SIL OFL, redistributable) that app.css loads.
-!/app/web/src/urbanist-latin.woff2
+# Exception to the *.woff2 rule above: the Inter font (SIL OFL, redistributable) that app.css loads.
+!/app/web/src/inter-latin.woff2
+!/app/icons/icon.png

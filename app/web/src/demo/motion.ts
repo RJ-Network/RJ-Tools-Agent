@@ -284,7 +284,8 @@ export function pressPop(e) {
       scale: 1,
       duration: 0.55,
       ease: `back.out(3)`,
-      overwrite: true,
+      // Only the scale: overwrite true would also stop the entrance fade of a button pressed while it runs, leaving it invisible.
+      overwrite: `auto`,
     },
   );
 }

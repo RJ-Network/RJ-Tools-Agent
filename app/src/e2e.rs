@@ -2,7 +2,7 @@
 //! Used by tests/e2e/run.mjs to click the real UI and to inspect panels on local test pages.
 
 use crate::panels::{self, lock, Shared, SHELL};
-use crate::webview2::{self, devtools};
+use crate::engine::{self, devtools};
 use serde_json::{json, Value};
 use std::io::{BufRead, Write};
 use tauri::{AppHandle, Manager, Webview};
@@ -65,12 +65,12 @@ pub fn serve(app: AppHandle) {
         let result: Result<Value, String> = match request["op"].as_str().unwrap_or("") {
             "eval" => target(&app, &name).and_then(|v| evaluate(&v, request["expr"].as_str().unwrap_or(""))),
             "info" => target(&app, &name).and_then(|view| {
-                let mut info = webview2::describe(&view)?;
+                let mut info = engine::describe(&view)?;
                 let scale = view.window().scale_factor().map_err(|e| e.to_string())?;
                 let (position, size) = (view.position().map_err(|e| e.to_string())?, view.size().map_err(|e| e.to_string())?);
                 info["rect"] = json!([position.x as f64 / scale, position.y as f64 / scale, size.width as f64 / scale, size.height as f64 / scale]);
                 if info["visible"] == false {
-                    info["suspended"] = json!(webview2::is_suspended(&view)?);
+                    info["suspended"] = json!(engine::is_suspended(&view)?);
                 }
                 Ok(info)
             }),
@@ -92,7 +92,7 @@ pub fn serve(app: AppHandle) {
             "labels" => Ok(json!(app.webviews().keys().cloned().collect::<Vec<_>>())),
             "live" => Ok(json!(lock(&app.state::<Shared>().live).panels.keys().cloned().collect::<Vec<_>>())),
             // Windows' own answer, without the test stand-in.
-            "startup" => Ok(json!(webview2::startup_folders())),
+            "startup" => Ok(json!(engine::startup_folders())),
             "resize" => app.get_window("main").ok_or("no window".to_string()).and_then(|w| {
                 w.set_size(tauri::LogicalSize::new(request["w"].as_f64().unwrap_or(1280.0), request["h"].as_f64().unwrap_or(820.0))).map_err(|e| e.to_string()).map(|_| Value::Null)
             }),

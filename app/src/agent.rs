@@ -4,7 +4,7 @@
 
 use crate::commands;
 use crate::panels::{self, lock, AgentGuard, Shared};
-use crate::webview2;
+use crate::engine;
 use base64::Engine;
 use rj_core::agentlog::Entry;
 use rj_core::gate::{Action, Denial, Host, Manage, Page, Presence, Reason};
@@ -14,7 +14,8 @@ use rj_core::store::State;
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use tauri::{AppHandle, LogicalPosition, Manager, Webview};
+use tauri::{AppHandle, LogicalPosition, Manager};
+use crate::engine::View;
 
 /// How long after an agent action a download of that panel still counts as caused by the agent.
 /// shortcut: a page that waits longer than this saves into the normal download folder like any page.
@@ -145,11 +146,20 @@ fn manage(app: &AppHandle, shared: &Shared, id: &str, command: &Manage) -> Resul
         Manage::RenameCategory { category, name } => lock(&shared.store).change(|s| s.rename_category(category, name)).map(|_| done)?,
         Manage::DeleteCategory { category } => lock(&shared.store).change(|s| s.delete_category(category)).map(|_| done)?,
         Manage::SetCategory { category } => lock(&shared.store).change(|s| s.set_account_category(id, category.as_deref())).map(|_| done)?,
+        Manage::TakeTask { agent } => json!({ "task": lock(&shared.store).change(|s| Ok::<_, String>(s.take_task(agent, now())))? }),
+        Manage::ListMaterials => json!({ "materials": lock(&shared.store).state.materials.iter()
+            .map(|m| json!({ "material": m.id, "name": m.name, "kind": m.kind })).collect::<Vec<_>>() }),
+        Manage::GetMaterial { material } => {
+            let store = lock(&shared.store);
+            let m = store.state.material(material)?;
+            json!({ "name": m.name, "kind": m.kind, (if m.kind == "file" { "path" } else { "text" }): m.value })
+        }
+        Manage::FinishTask { task, ok, result, agent } => lock(&shared.store).change(|s| s.finish_task(task, agent, *ok, result, now())).map(|_| done)?,
     })
 }
 
 /// Also asked after the gate's checks: the panel may have been closed and re-created since.
-fn view(app: &AppHandle, account: &str) -> Result<Webview, Denial> {
+fn view(app: &AppHandle, account: &str) -> Result<View, Denial> {
     let ready = lock(&app.state::<Shared>().live).panels.get(account).is_some_and(|p| p.ready);
     panels::webview(app, account).filter(|_| ready).ok_or_else(|| Denial::failed("Panel sudah ditutup."))
 }
@@ -157,18 +167,18 @@ fn view(app: &AppHandle, account: &str) -> Result<Webview, Denial> {
 /// A JavaScript world of our own in the panel's document: it shares the DOM but not the page's script,
 /// so a page cannot change what the app's checks see by replacing built-in functions.
 struct World<'a> {
-    view: &'a Webview,
+    view: &'a View,
     context: i64,
 }
 
 const STALE: &str = "Id elemen sudah tidak berlaku. Ambil snapshot lagi.";
 
-fn devtools(view: &Webview, method: &'static str, params: Value) -> Result<Value, Denial> {
-    webview2::devtools(view, method, params).map_err(|e| Denial::failed(format!("Mesin web: {e}")))
+fn devtools(view: &View, method: &'static str, params: Value) -> Result<Value, Denial> {
+    engine::devtools(view, method, params).map_err(|e| Denial::failed(format!("Mesin web: {e}")))
 }
 
 impl<'a> World<'a> {
-    fn open(view: &'a Webview) -> Result<World<'a>, Denial> {
+    fn open(view: &'a View) -> Result<World<'a>, Denial> {
         let tree = devtools(view, "Page.getFrameTree", json!({}))?;
         let made = devtools(view, "Page.createIsolatedWorld", json!({ "frameId": tree["frameTree"]["frame"]["id"], "worldName": "rj-agent" }))?;
         let context = made["executionContextId"].as_i64().ok_or_else(|| Denial::failed("Halaman belum siap."))?;
@@ -185,6 +195,24 @@ impl<'a> World<'a> {
 
     fn eval(&self, expression: &str) -> Result<Value, Denial> {
         Ok(self.raw(expression, true)?["value"].clone())
+    }
+}
+
+/// Data: the text of every table on a panel's page, read in our own world. Capped so a huge page cannot stall the app.
+pub fn read_tables(app: &AppHandle, account: &str) -> Result<Vec<Vec<Vec<String>>>, String> {
+    const TABLES: &str = r#"[...document.querySelectorAll('table')].slice(0, 20)
+  .map(t => [...t.rows].slice(0, 5000).map(r => [...r.cells].slice(0, 100).map(c => c.innerText.replace(/\s+/g, ' ').trim().slice(0, 2000))))
+  .filter(rows => rows.some(cells => cells.length))"#;
+    let view = view(app, account).map_err(|d| d.message)?;
+    #[cfg(target_os = "android")]
+    {
+        // shortcut: tanpa dunia terisolasi di Android, skrip halaman bisa mengubah prototipe; pindah ke addDocumentStartJavaScript di tahap 3
+        serde_json::from_str(&view.evaluate(TABLES)?).map_err(|e| e.to_string())
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let world = World::open(&view).map_err(|d| d.message)?;
+        serde_json::from_value(world.eval(TABLES).map_err(|d| d.message)?).map_err(|e| e.to_string())
     }
 }
 
@@ -298,7 +326,7 @@ fn with_element(id: &str, body: &str) -> String {
 
 /// The world of the last snapshot of this panel. It dies with its document, so an old id never
 /// reaches an element of another page.
-fn snapshot_world<'a>(app: &AppHandle, account: &str, view: &'a Webview) -> Result<World<'a>, Denial> {
+fn snapshot_world<'a>(app: &AppHandle, account: &str, view: &'a View) -> Result<World<'a>, Denial> {
     let context = lock(&app.state::<Shared>().live).panels.get(account).and_then(|p| p.snapshot_context);
     context.map(|context| World { view, context }).ok_or_else(|| Denial::failed(STALE))
 }
@@ -316,7 +344,7 @@ fn on_element(world: &World, id: &str, body: &str) -> Result<Value, Denial> {
 }
 
 /// A real click at the element's centre, refused when something else would receive it.
-fn click(app: &AppHandle, account: &str, view: &Webview, id: &str) -> Result<(), Denial> {
+fn click(app: &AppHandle, account: &str, view: &View, id: &str) -> Result<(), Denial> {
     let at = on_element(&snapshot_world(app, account, view)?, id, CLICK_TARGET)?;
     for kind in ["mousePressed", "mouseReleased"] {
         devtools(view, "Input.dispatchMouseEvent", json!({ "type": kind, "x": at["x"], "y": at["y"], "button": "left", "clickCount": 1 }))?;
@@ -324,7 +352,7 @@ fn click(app: &AppHandle, account: &str, view: &Webview, id: &str) -> Result<(),
     Ok(())
 }
 
-fn press(view: &Webview, key: &str) -> Result<(), Denial> {
+fn press(view: &View, key: &str) -> Result<(), Denial> {
     let (name, number, text): (&str, u32, &str) = match key {
         "Enter" => ("Enter", 13, "\r"),
         "Tab" => ("Tab", 9, ""),
@@ -362,7 +390,7 @@ fn pause(cancelled: &dyn Fn() -> bool) -> Result<(), Denial> {
 
 /// PNG of a panel. The engine cannot capture a hidden panel, so a hidden one is shown far outside the
 /// window just for the capture (spike S3): the user sees nothing change.
-fn screenshot(app: &AppHandle, account: &str, view: &Webview, max_edge: Option<u32>) -> Result<Value, Denial> {
+fn screenshot(app: &AppHandle, account: &str, view: &View, max_edge: Option<u32>) -> Result<Value, Denial> {
     let shared = app.state::<Shared>();
     // The shell must not move this panel meanwhile. Shared: other panels may be captured at the same time.
     let _ops = shared.ops.read().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -373,7 +401,7 @@ fn screenshot(app: &AppHandle, account: &str, view: &Webview, max_edge: Option<u
         if let Some(jpeg) = max_edge.and_then(|edge| small_jpeg(view, edge).ok()) {
             return Ok(json!({ "jpeg_base64": jpeg }));
         }
-        webview2::capture_png(view).map(|png| json!({ "png_base64": base64::engine::general_purpose::STANDARD.encode(png) }))
+        engine::capture_png(view).map(|png| json!({ "png_base64": base64::engine::general_purpose::STANDARD.encode(png) }))
     };
     let picture = if visible {
         capture()
@@ -387,25 +415,25 @@ fn screenshot(app: &AppHandle, account: &str, view: &Webview, max_edge: Option<u
 }
 
 /// The visible part of the page as base64 JPEG, scaled by the engine so its long side is at most `edge` pixels.
-fn small_jpeg(view: &Webview, edge: u32) -> Result<String, String> {
-    let metrics = webview2::devtools(view, "Page.getLayoutMetrics", json!({}))?;
+fn small_jpeg(view: &View, edge: u32) -> Result<String, String> {
+    let metrics = engine::devtools(view, "Page.getLayoutMetrics", json!({}))?;
     let css = &metrics["cssVisualViewport"];
     let number = |v: &Value| v.as_f64().filter(|n| n.is_finite()).ok_or_else(|| "ukuran halaman tidak diketahui".to_string());
     let (width, height) = (number(&css["clientWidth"])?, number(&css["clientHeight"])?);
     let ratio = number(&metrics["visualViewport"]["clientWidth"])? / width; // device pixels per CSS pixel
     let scale = (f64::from(edge) / (width.max(height) * ratio)).min(1.0);
     let clip = json!({ "x": number(&css["pageX"])?, "y": number(&css["pageY"])?, "width": width, "height": height, "scale": scale });
-    let out = webview2::devtools(view, "Page.captureScreenshot", json!({ "format": "jpeg", "quality": 80, "clip": clip }))?;
+    let out = engine::devtools(view, "Page.captureScreenshot", json!({ "format": "jpeg", "quality": 80, "clip": clip }))?;
     out["data"].as_str().map(str::to_string).ok_or_else(|| "gambar kosong".to_string())
 }
 
 /// Click, then wait for the one download it causes. It lands in the granted folder (see `AgentGuard`).
 /// A call that ends without the finished file (Stop, withdrawn permission, timeout) cancels the transfer.
-fn download(app: &AppHandle, account: &str, view: &Webview, element: &str, cancelled: &dyn Fn() -> bool) -> Result<Value, Denial> {
+fn download(app: &AppHandle, account: &str, view: &View, element: &str, cancelled: &dyn Fn() -> bool) -> Result<Value, Denial> {
     let mut result = click(app, account, view, element).and_then(|_| await_download(app, account, cancelled));
     if let Err(denial) = &mut result {
         let (handle, id) = (app.clone(), account.to_string());
-        let aborted = webview2::cancel_download(view, move || {
+        let aborted = engine::cancel_download(view, move || {
             let shared = handle.state::<Shared>();
             let mut live = lock(&shared.live);
             let guard = live.panels.get_mut(&id)?.agent_guard.as_mut()?;
@@ -438,7 +466,7 @@ fn await_download(app: &AppHandle, account: &str, cancelled: &dyn Fn() -> bool) 
     }
 }
 
-fn perform(app: &AppHandle, account: &str, view: &Webview, action: &Action, cancelled: &dyn Fn() -> bool) -> Result<Value, Denial> {
+fn perform(app: &AppHandle, account: &str, view: &View, action: &Action, cancelled: &dyn Fn() -> bool) -> Result<Value, Denial> {
     let done = json!({ "done": true });
     Ok(match action {
         Action::Snapshot => {

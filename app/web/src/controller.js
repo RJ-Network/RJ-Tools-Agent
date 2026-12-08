@@ -3,7 +3,8 @@
 import * as G from '../../ui/grid.js';
 import { gsap } from 'gsap';
 import { Flip } from 'gsap/Flip';
-import { dealCards, shake } from './demo/motion';
+import { dealCards, motionDur, shake } from './demo/motion';
+import { helpSection } from './help.js';
 
 // Theme values, copied as they are: the exit from components/kit.tsx (PageSwap), the toast exit from
 // components/Overlays.tsx, and the card board's FLIP and drag from pages/Prescriptions.tsx.
@@ -24,8 +25,12 @@ export const ui = {
   tooSmall: new Set(),
   placed: new Set(), // panels the app has already put on screen: they are never "loading" again until closed
   tab: 'accounts',
+  taskView: 'antrean', // Tugas: antrean, jadwal or riwayat
+  matView: 'semua',    // Bahan: semua, teks, file or kumpulan
+  pick: {},            // the item open in a list-and-detail room, by room: { sites, scripts, data }
   openRow: null,
   category: 'all',   // the sidebar filter: 'all', 'uncategorized', or a category id
+  chat: false,       // the Obrolan agent panel is open
   menu: null,        // the open menu: { kind: 'card' | 'context' | 'category' | 'layouts', id?, anchor?, x?, y?, key }
   selected: new Set(), // ids of the selected grid panels
   search: '',
@@ -39,7 +44,14 @@ export const ui = {
   // The full-screen account manager. `sel` and `shown` hold ids only: a revealed password is kept just while shown.
   mgr: { open: false, view: 'list', search: '', platform: '', category: '', sort: 'name', sel: new Set(), shown: {} },
   submitting: false,
+  // Phone (HP 02): the account whose panel fills the screen, its ⋯ sheet, and a hold that keeps the native
+  // panel hidden while the screen moves (it cannot move with the HTML).
+  hpPanel: null,
+  hpSheet: false,
+  hpHold: false,
 };
+
+export const PHONE = /Android/i.test(navigator.userAgent);
 
 /** Set by <App>: re-render synchronously, so the DOM can be measured on the next line. */
 let paint = () => {};
@@ -165,6 +177,7 @@ let rendered = '';
 
 function render() {
   rendered = signature(ui.state);
+  if (ui.hpPanel && !hpList().includes(ui.hpPanel)) closePanelScreen();
   // Any change of the layout glides, also one that comes from a closed dialog or from an agent.
   if (!ui.frozen && !motion && ui.grid && drawnLayout !== layoutKey(ui.state.view) && startGlide()) return paint();
   paint();
@@ -184,7 +197,15 @@ function place() {
     await settling;
     const places = {};
     const tooSmall = new Set();
-    if (!ui.frozen) {
+    // Every tool but Akun is a room that covers the grid: an empty list hides the native panels.
+    if (PHONE) {
+      // One panel at a time, in the screen's body; none under the ⋯ sheet or while the screen moves.
+      const a = account(ui.hpPanel), body = document.querySelector('#hp-panel .body');
+      if (!ui.frozen && !ui.hpHold && !ui.hpSheet && ui.tab === 'accounts' && a && !a.asleep && body && hpList().includes(a.id)) {
+        const r = body.getBoundingClientRect();
+        places[a.id] = { x: r.x, y: r.y, w: r.width, h: r.height, clip: null };
+      }
+    } else if (!ui.frozen && ui.tab === 'accounts') {
       const wanted = new Set(G.shownIds(ui.state.view));
       // The grid scrolls but a native panel does not clip itself: each one is cut to the grid's visible box.
       const grid = $('grid'), box = grid.getBoundingClientRect();
@@ -205,6 +226,40 @@ function place() {
     if (fresh.length) update({ placed: new Set([...ui.placed, ...fresh]) });
   }).catch(problem);
   return queue;
+}
+
+// ---------- phone panel screen (HP 02) ----------
+/** The panels the phone screen steps through: the ones in the view, in its order. */
+export const hpList = () => G.shownIds(ui.state?.view ?? { panels: [] });
+
+/** The screen gets a history entry, so Android's Back (which goes back in the app's page) closes it. */
+function openPanelScreen(id) {
+  if (!ui.hpPanel) history.pushState({ hp: true }, '');
+  update({ hpPanel: id, hpHold: true, hpSheet: false, openRow: null }); // <PanelScreen> releases the hold when it is in
+}
+export function closePanelScreen() {
+  if (history.state?.hp) history.back(); else onPanelBack();
+}
+function onPanelBack() {
+  if (!ui.hpPanel) return;
+  update({ hpPanel: null, hpSheet: false, hpHold: false });
+  place();
+}
+/** Called by <PanelScreen> once its entrance or a sheet's exit is over: the native panel may show again. */
+export function releasePanel(patch = {}) {
+  update({ hpHold: false, ...patch });
+  return place();
+}
+/** Swipe: the head and body slide out, the next live panel slides in from the other side. */
+export async function stepPanel(dir) {
+  const list = hpList(), i = list.indexOf(ui.hpPanel);
+  if (list.length < 2 || i < 0 || ui.hpHold) return;
+  update({ hpHold: true });
+  await place();
+  await gsap.to('#hp-panel .hp__swap', { x: -40 * dir, opacity: 0, duration: motionDur(0.16), ease: 'power2.in' });
+  update({ hpPanel: list[(i + dir + list.length) % list.length] });
+  await gsap.fromTo('#hp-panel .hp__swap', { x: 40 * dir, opacity: 0 }, { x: 0, opacity: 1, duration: motionDur(0.32), ease: 'expo.out', clearProps: 'transform,opacity' });
+  await releasePanel();
 }
 
 /** Scrolling moves every card: place again at most once per frame and keep at most one call waiting. */
@@ -475,7 +530,18 @@ export async function dialogClosed() {
   await refresh(true);
 }
 
+/** Bantuan: Tentang RJ Tools and Cara penggunaan in the shared dialog, so the panels hide behind it as for any dialog. */
+function openHelp(tab, section) {
+  return ask({ title: 'Bantuan', ok: 'Tutup', info: true, wide: true, fields: [{ name: 'help', type: 'help', tab, section }], submit: async () => {} });
+}
+
 // ---------- account manager ----------
+const PILL = { aktif: ['Aktif', 'good'], tidur: ['Ditidurkan', 'plain'], memuat: ['Memuat', 'warn'], agent: ['Dipakai agent', 'info'], perlu: ['Perlu Anda', 'warn'], dihentikan: ['Dihentikan', 'bad'] };
+/** An account's state as [text, tone, key], the same words on its card and in Kelola akun. */
+export function pill(a) {
+  const key = a.agent.stopped ? 'dihentikan' : a.asleep ? 'tidur' : !a.live ? 'memuat' : a.agent.busy ? 'agent' : a.agent.needsUser ? 'perlu' : 'aktif';
+  return [...PILL[key], key];
+}
 const MGR_ROW = 40;
 export { MGR_ROW };
 export function categoryName(id) { return ui.state?.categories.find(c => c.id === id)?.name ?? ''; }
@@ -631,18 +697,50 @@ const mgrActions = {
 };
 
 // ---------- platforms ----------
-function siteDialog(site) {
+/** The Platform room's form. `id` null adds one; the new one is then the open item. */
+export async function saveSite(id, v) {
+  const records = { loginDomains: v.loginDomains, termsUrl: v.termsUrl, checkedOn: v.checkedOn, uploadFolders: v.uploadFolders, agentMax: v.agentMax };
+  const saved = await invoke('save_site', { id, name: v.name, address: v.address, domains: v.domains, records });
+  say(`Platform "${v.name.trim()}" disimpan.`);
+  await refresh();
+  update({ pick: { ...ui.pick, sites: saved } });
+}
+
+/** Skrip room: let a typing step type a Bahan, or what was recorded again. */
+export async function bindStep(id, index, material) {
+  await invoke('bind_step', { id, index, material: material || null });
+  say(material ? 'Langkah ini sekarang mengetik Bahan.' : 'Langkah ini kembali mengetik teks rekaman.');
+  await refresh();
+}
+
+/** The accounts a dialog of checkboxes (`acc:<id>`) names. */
+const checkedAccounts = values => Object.keys(values).filter(k => k.startsWith('acc:')).map(k => k.slice(4));
+const accountChecks = () => ui.state.accounts.map(a => ({ name: `acc:${a.id}`, label: a.label, type: 'check' }));
+/** When a schedule runs: shared by every kind. */
+const REPEAT_FIELDS = () => [
+  { name: 'time', label: 'Jam (JJ:MM)', max: 5, placeholder: '08:00' },
+  { name: 'repeat', label: 'Ulang', options: [{ value: 'harian', label: 'Tiap hari' }, { value: 'mingguan', label: 'Tiap minggu, pada hari di bawah' }, { value: 'jam', label: 'Tiap beberapa jam, mulai jam di atas' }], value: 'harian' },
+  { name: 'day', label: 'Hari (untuk tiap minggu)', options: DAYS.map((label, i) => ({ value: String(i), label })), value: '1' },
+  { name: 'every', label: 'Tiap berapa jam (untuk tiap beberapa jam)', max: 2, value: '6' },
+];
+export const DAYS = ['Minggu', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];
+async function addSchedule(kind, target, accounts, v) {
+  await invoke('add_schedule', { kind, target, accounts, time: v.time, repeat: v.repeat, day: Number(v.day), every: Number(v.every) || 0 });
+  say('Jadwal disimpan.');
+  await refresh();
+}
+function runDialog(kind, target) {
+  const rec = kind === 'rekaman';
+  const list = rec ? ui.state.recordings : ui.state.tables;
+  if (!list.length) throw new Error(rec ? 'Belum ada skrip rekaman. Rekam dulu di Skrip.' : 'Belum ada tabel. Tambah tabel dulu di Data.');
   return ask({
-    title: site ? `Ubah platform: ${site.name}` : 'Tambah platform', ok: 'Simpan',
-    text: 'Akun baru dari platform ini langsung memakai alamat dan domain di sini; tidak perlu mengisinya lagi. Akun yang sudah ada tidak berubah alamat atau domainnya.',
-    fields: [
-      { name: 'name', label: 'Nama platform', value: site?.name ?? '', max: 60 },
-      { name: 'address', label: 'Alamat awal', value: site?.startUrl ?? '', placeholder: 'https://contoh.com' },
-      { name: 'domains', label: 'Daftar domain (opsional, pisahkan dengan koma)', value: site?.domains?.join(', ') ?? '' },
-    ],
+    title: rec ? 'Jalankan skrip rekaman' : 'Ambil tabel Data', ok: 'Jalankan',
+    text: rec ? 'Langsung diputar di akun yang dicentang. Panelnya harus terbuka dan aktif. Hasilnya tercatat di Tugas.' : 'Tabel diambil ulang dari halaman akunnya sekarang. Hasilnya tercatat di Tugas.',
+    fields: [{ name: 'target', label: rec ? 'Skrip rekaman' : 'Tabel', options: list.map(x => ({ value: x.id, label: x.name })), value: target ?? list[0].id }, ...(rec ? accountChecks() : [])],
     submit: async v => {
-      await invoke('save_site', { id: site?.id ?? null, name: v.name, address: v.address, domains: v.domains });
-      say(`Platform "${v.name.trim()}" disimpan.`);
+      await invoke('add_task', { title: '', account: null, run: { kind, target: v.target, accounts: rec ? checkedAccounts(v) : [] } });
+      say('Tugas berjalan. Lihat statusnya di Antrean.');
+      await refresh();
     },
   });
 }
@@ -668,14 +766,48 @@ async function scriptDialog(script) {
 }
 
 /** One panel only: the one selected (exactly one), else the only one shown. The backend checks it again. */
-async function runScript(id) {
-  const open = G.shownIds(ui.state.view).filter(x => account(x)?.live);
+/** Open panels in the grid: the ones the user picked, else all of them. `picked` says which it was. */
+function targetPanels() {
+  const open = G.shownIds(ui.state.view).filter(x => account(x)?.live && !account(x).asleep);
   const picked = open.filter(x => ui.selected.has(x));
-  const targets = picked.length ? picked : open;
+  return { picked: picked.length > 0, targets: picked.length ? picked : open };
+}
+
+// ---------- Skrip rekaman ----------
+async function recordStart() {
+  await showTab('accounts');
+  const { targets } = targetPanels();
+  if (targets.length !== 1) throw new Error('Pilih satu panel dulu (menu panel, Pilih panel), lalu tekan Rekam. Rekaman diambil dari satu panel.');
+  const target = account(targets[0]);
+  await invoke('record_start', { account: target.id });
+  say(`Merekam di "${target.label}". Lakukan langkahnya di panel itu, lalu tekan Selesai di bawah.`);
+  await refresh();
+}
+function recordSave() {
+  return ask({
+    title: 'Simpan rekaman', ok: 'Simpan',
+    text: 'Rekaman bisa berisi teks yang Anda ketik di panel. Disimpan terenkripsi untuk akun Windows ini, tidak dikirim ke mana pun, dan tidak bisa dilihat atau dijalankan agent. Kolom password tidak ikut terekam.',
+    fields: [{ name: 'name', label: 'Nama rekaman', max: 40, placeholder: 'mis. Isi form harian' }],
+    submit: async v => { await invoke('record_stop', { name: v.name }); say(`Rekaman "${v.name.trim()}" disimpan.`); },
+  });
+}
+async function recordPlay(id) {
+  await showTab('accounts');
+  const r = ui.state.recordings.find(x => x.id === id);
+  const { picked, targets } = targetPanels();
+  if (!targets.length) throw new Error('Tidak ada panel terbuka untuk memutar rekaman.');
+  const names = targets.map(x => `"${account(x).label}"`).join(', ');
+  const run = async () => { await invoke('play_recording', { id, accounts: targets }); say(`Rekaman "${r.name}" diputar di ${targets.length} panel. Hasilnya muncul sebagai pesan.`); };
+  if (picked) return run();
+  return ask({ title: `Putar "${r.name}" di ${targets.length} panel?`, ok: 'Putar', text: `Tidak ada panel yang dipilih, jadi rekaman diputar di semua panel yang tampil: ${names}. Setiap langkah dijalankan sebagai Anda di akun itu.`, submit: run });
+}
+
+async function runScript(id) {
+  const { picked, targets } = targetPanels();
   if (targets.length !== 1) throw new Error('Pilih satu panel dulu (menu panel, Pilih panel), lalu tekan tombol skrip. Skrip hanya jalan di satu panel.');
   const script = ui.state.scripts.find(x => x.id === id), target = account(targets[0]);
   const run = async () => { await invoke('run_script', { id, account: target.id }); say(`Skrip "${script.name}" dijalankan di "${target.label}".`); };
-  if (picked.length) return run(); // the user picked this panel themselves
+  if (picked) return run(); // the user picked this panel themselves
   // Nothing picked: the only panel shown is the target. Name it first, so a click never runs on a panel by surprise.
   return ask({
     title: `Jalankan "${script.name}" di "${target.label}"?`, ok: 'Jalankan',
@@ -685,8 +817,8 @@ async function runScript(id) {
 }
 
 const selectedCategoryValue = () => (ui.category === 'all' || ui.category === 'uncategorized') ? '' : ui.category;
-function addDialog() {
-  if (!ui.state.sites.length) { update({ tab: 'sites' }); return problem('Belum ada platform. Tambah dulu di tab Platform, lalu tambah akun.'); }
+async function addDialog() {
+  if (!ui.state.sites.length) { await showTab('sites'); return problem('Belum ada platform. Tambah dulu di tab Platform, lalu tambah akun.'); }
   return ask({
     title: 'Tambah akun', ok: 'Tambah',
     text: 'Sesi tiap akun terpisah. Username dan password bersifat opsional; password disimpan terenkripsi di PC ini (Windows DPAPI) dan tidak dikirim lewat MCP/agent RJ Tools, log, atau panel lain, tetapi program atau agent lain yang berjalan sebagai pengguna Windows yang sama bisa membuka data terenkripsi itu. Tidak ada isi otomatis ke halaman: login tetap Anda ketik sendiri di panel. Kode (OTP) tidak disimpan.',
@@ -727,8 +859,25 @@ function cookieDialog(a) {
   });
 }
 
+// ---------- Obrolan agent ----------
+function applyChat(open) {
+  document.body.classList.toggle('chat-open', open);
+  update({ chat: open });
+}
+/** The grid narrows when the panel opens: the native panels wait behind still pictures meanwhile. */
+async function toggleChat() {
+  if (asking || drag || marquee?.active || motion) return;
+  const open = !ui.chat;
+  if (PHONE) return applyChat(open); // a sheet over the screen, nothing moves under it
+  localStorage.setItem('rj-chat', open ? 'buka' : 'tutup');
+  await freeze();
+  applyChat(open);
+  await unfreeze();
+}
+
 // ---------- sidebar ----------
 function applyRail(mini) {
+  mini &&= document.documentElement.dataset.device !== 'hp'; // a phone has no sidebar to fold
   document.body.classList.toggle('rail-mini', mini);
   update({ mini });
 }
@@ -745,9 +894,22 @@ async function toggleRail() {
   await unfreeze();
 }
 
-function showTab(name) {
-  update({ tab: name });
+/** The dock's tools, in order (Ctrl+1 to Ctrl+8). */
+export const TOOLS = ['accounts', 'sites', 'scripts', 'tasks', 'materials', 'data', 'downloads', 'agents'];
+
+/** Switch tools. Into a room the panels are hidden before the room is drawn, or they would float over it
+ *  for a frame; back to Akun the grid is drawn first and the panels placed on it. */
+export async function showTab(name) {
+  if (name === ui.tab) return;
+  const room = name !== 'accounts';
   if (name === 'agents') loadLog().catch(problem);
+  if (room) { ui.tab = name; await place(); }
+  document.body.toggleAttribute('data-room', room);
+  update({ tab: name });
+  if (room) return gsap.fromTo('.side', { opacity: 0, y: 10 }, { opacity: 1, y: 0, duration: motionDur(0.35), ease: 'power3.out', clearProps: 'transform,opacity' });
+  gsap.fromTo('#grid', { opacity: 0 }, { opacity: 1, duration: motionDur(0.3), ease: 'power2.out', clearProps: 'opacity' });
+  renderGrid();
+  await place();
 }
 
 // ---------- multi-select & sync ----------
@@ -877,13 +1039,21 @@ const actions = {
   'stop-all': async () => { await invoke('stop_agents', { account: null }); say('Semua agent dihentikan.'); await refresh(); },
   'resume-all': async () => { await invoke('resume_agents', { account: null }); say('Semua agent dilanjutkan.'); await refresh(); },
   'load-log': loadLog,
+  // From a room (Perlu Anda, palette): back to Akun with this account's panel in the grid.
+  goto: async a => {
+    await showTab('accounts');
+    if (!G.shownIds(ui.state.view).includes(a.id)) await actions.show(a);
+    document.querySelector(`#grid .card[data-account="${a.id}"] .title`)?.focus();
+  },
   rail: toggleRail,
   search: async () => {
-    if (ui.tab !== 'accounts') showTab('accounts');
+    await showTab('accounts');
     if (ui.mini) await toggleRail();
     $('search').focus();
   },
   row: async (_, id) => {
+    // On the PC the actions open as a menu beside the row, as in the FigCraft Akun screen; the phone keeps the open row of HP 01.
+    if (!PHONE) return toggleMenu({ kind: 'row', id, anchor: `#accounts li[data-account="${id}"] .sitem` });
     update({ openRow: ui.openRow === id ? null : id });
     // In the narrow sidebar a row has no room for actions: open the sidebar first.
     if (ui.mini) { update({ openRow: id }); await toggleRail(); }
@@ -897,8 +1067,99 @@ const actions = {
     const preset = `custom:${id}`;
     if (G.isPreset(preset)) await setView(G.withPreset(ui.state.view, preset), { glide: true });
   },
-  'site-add': () => siteDialog(null),
-  'site-edit': (_, id) => siteDialog(ui.state.sites.find(s => s.id === id)),
+  'site-add': () => update({ pick: { ...ui.pick, sites: 'baru' } }),
+  'set-ui': (_, id, d) => update({ [d.key]: id }),
+  pick: (_, id, d) => update({ pick: { ...ui.pick, [d.room]: id } }),
+  palette: () => toggleMenu({ kind: 'palette' }),
+  chat: () => toggleChat(),
+  'chat-menu': () => toggleMenu({ kind: 'chat-menu', anchor: '#chat-more' }),
+  'chat-send': async () => {
+    const box = $('chat-input');
+    if (!box?.value.trim()) return;
+    await invoke('chat_send', { text: box.value });
+    box.value = '';
+    box.style.height = '';
+    await refresh();
+  },
+  'chat-stop': async () => { await invoke('chat_stop'); say('Agent bawaan berhenti sebelum langkah berikutnya.'); },
+  'chat-clear': async () => { await invoke('chat_clear'); await refresh(); },
+  'agent-settings': () => {
+    const a = ui.state?.agentSettings ?? {};
+    return ask({
+      title: 'Pengaturan agent', ok: 'Simpan',
+      text: 'Setiap perintah memakai kuota API berbayar dari akun penyedia Anda. API key disimpan terenkripsi di PC ini dan tidak pernah ditampilkan lagi.',
+      fields: [
+        { name: 'provider', label: 'Penyedia', value: a.provider ?? 'anthropic', options: [{ value: 'anthropic', label: 'Anthropic' }, { value: 'openai', label: 'Kompatibel OpenAI' }] },
+        { name: 'baseUrl', label: 'Alamat dasar (kosong: alamat bawaan penyedia)', value: a.baseUrl ?? '', placeholder: 'https://api.contoh.com/v1', max: 500 },
+        { name: 'model', label: 'Model', value: a.model ?? '', max: 200 },
+        { name: 'maxSteps', label: 'Batas langkah', value: String(a.maxSteps ?? 40), max: 3 },
+        { name: 'apiKey', label: a.keySet ? 'API key baru (kosong = tetap)' : 'API key', type: 'password', max: 500 },
+        ...(a.keySet ? [{ name: 'clearKey', label: 'Hapus API key', type: 'check' }] : []),
+      ],
+      submit: async v => {
+        await invoke('set_agent_settings', { provider: v.provider, baseUrl: v.baseUrl, model: v.model, maxSteps: Number(v.maxSteps), apiKey: v.apiKey || null, clearKey: v.clearKey === 'on' });
+        await refresh();
+        say('Pengaturan agent disimpan.');
+      },
+    });
+  },
+  needs: () => toggleMenu({ kind: 'needs', anchor: '#needs-btn' }),
+  'task-menu': () => toggleMenu({ kind: 'add-task', anchor: '#task-add' }),
+  'schedule-menu': () => toggleMenu({ kind: 'add-schedule', anchor: '#schedule-add' }),
+  'task-recording': (_, id) => runDialog('rekaman', id),
+  'task-data': (_, id) => runDialog('data', id),
+  'schedule-data': () => {
+    if (!ui.state.tables.length) throw new Error('Belum ada tabel. Tambah tabel dulu di Data.');
+    return ask({
+      title: 'Jadwalkan tabel Data', ok: 'Simpan', text: 'Tabel diambil ulang dari halaman akunnya pada jam ini. Panelnya harus terbuka saat itu.',
+      fields: [{ name: 'target', label: 'Tabel', options: ui.state.tables.map(t => ({ value: t.id, label: t.name })), value: ui.state.tables[0].id }, ...REPEAT_FIELDS()],
+      submit: v => addSchedule('data', v.target, [], v),
+    });
+  },
+  'schedule-toggle': async (_, id) => { const paused = await invoke('toggle_schedule', { id }); say(paused ? 'Jadwal dijeda.' : 'Jadwal aktif lagi.'); await refresh(); },
+  'material-add': () => ask({
+    title: 'Tambah bahan', ok: 'Simpan',
+    text: 'Teks: satu isian. Kumpulan: satu isian per baris, tiap akun mendapat baris berikutnya saat skrip mengetiknya. File: path lengkap file di PC ini (file tidak disalin). Jangan simpan kata sandi atau kode di sini.',
+    fields: [
+      { name: 'name', label: 'Nama', max: 60 },
+      { name: 'kind', label: 'Jenis', options: [{ value: 'teks', label: 'Teks' }, { value: 'kumpulan', label: 'Kumpulan' }, { value: 'file', label: 'File' }], value: 'teks' },
+      { name: 'value', label: 'Isi', type: 'code', value: '', placeholder: 'Teks, baris-baris kumpulan, atau C:\\Users\\Anda\\Pictures\\logo.png' },
+    ],
+    submit: async v => { await invoke('add_material', { name: v.name, kind: v.kind, value: v.value }); say('Bahan disimpan.'); await refresh(); },
+  }),
+  'material-import': async () => {
+    const added = await invoke('import_materials');
+    if (added) say(`${added} file dicatat di Bahan.`);
+    await refresh();
+  },
+  'table-add': () => ask({
+    title: 'Tambah tabel', ok: 'Ambil',
+    text: 'Tabel diambil dari halaman yang sedang terbuka di panel akun itu, lalu disimpan dengan nama ini. Ambil ulang kapan saja, atau jadwalkan di Tugas.',
+    fields: [
+      { name: 'name', label: 'Nama tabel', max: 60, placeholder: 'mis. Daftar pesanan' },
+      { name: 'account', label: 'Akun', options: ui.state.accounts.filter(a => a.live && !a.asleep).map(a => ({ value: a.id, label: a.label })), value: '' },
+      { name: 'index', label: 'Tabel ke- (urutan di halaman)', max: 2, value: '1' },
+    ],
+    submit: async v => {
+      if (!v.account) throw new Error('Buka dulu panel akun yang berisi tabelnya.');
+      const rows = await invoke('add_table', { name: v.name, account: v.account, index: Number(v.index) || 0 });
+      await refresh();
+      update({ pick: { ...ui.pick, data: ui.state.tables.at(-1)?.id } });
+      say(`${rows} baris diambil.`);
+    },
+  }),
+  'table-fetch': async (_, id) => { const rows = await invoke('fetch_table', { id }); say(`${rows} baris diambil ulang.`); await refresh(); },
+  'table-export': async (_, id) => {
+    const table = id ?? ui.pick.data ?? ui.state.tables[0]?.id;
+    if (!table) throw new Error('Belum ada tabel untuk diekspor.');
+    say(`CSV disimpan: ${await invoke('export_table', { id: table })}`);
+    await refresh();
+  },
+  'table-delete': (_, id) => ask({
+    title: `Hapus tabel "${ui.state.tables.find(t => t.id === id)?.name}"?`, ok: 'Hapus', danger: true,
+    text: 'Baris yang tersimpan dan jadwalnya ikut terhapus. File CSV yang sudah diekspor tetap ada.',
+    submit: async () => { await invoke('delete_table', { id }); say('Tabel dihapus.'); await refresh(); },
+  }),
   'site-delete': (_, id) => {
     const site = ui.state.sites.find(s => s.id === id);
     if (!site) return;
@@ -921,6 +1182,56 @@ const actions = {
     });
   },
   'script-run': (_, id) => runScript(id),
+  'record-start': recordStart,
+  'record-save': recordSave,
+  'record-cancel': async () => { await invoke('record_stop', { name: null }); say('Rekaman dibatalkan.'); await refresh(); },
+  'record-play': (_, id) => recordPlay(id),
+  'record-delete': (_, id) => ask({
+    title: `Hapus rekaman "${ui.state.recordings.find(x => x.id === id)?.name}"?`, ok: 'Hapus', danger: true,
+    text: 'Rekaman ini hilang dari PC ini dan tidak bisa dikembalikan.',
+    submit: async () => { await invoke('delete_recording', { id }); say('Rekaman dihapus.'); },
+  }),
+  'task-agent': () => ask({
+    title: 'Tugas untuk agent', ok: 'Tambah',
+    text: 'Agent membaca tugas ini sebagai permintaan Anda. Jangan tulis kata sandi atau kode di sini.',
+    fields: [
+      { name: 'title', label: 'Tugas', max: 1000, placeholder: 'Misalnya: cek pesan baru dan rangkum' },
+      { name: 'account', label: 'Akun (opsional)', options: [{ value: '', label: 'Tanpa akun' }, ...ui.state.accounts.map(a => ({ value: a.id, label: a.label }))], value: '' },
+    ],
+    submit: async v => { await invoke('add_task', { title: v.title, account: v.account || null }); say('Tugas masuk antrean.'); await refresh(); },
+  }),
+  'material-copy': async (_, id) => { await navigator.clipboard.writeText(await invoke('get_material', { id })); say('Bahan disalin.'); },
+  'material-delete': (_, id) => ask({
+    title: `Hapus bahan "${ui.state.materials.find(m => m.id === id)?.name}"?`, ok: 'Hapus', danger: true,
+    text: 'Bahan hilang dari daftar. File di disk tidak ikut terhapus.',
+    submit: async () => { await invoke('delete_material', { id }); say('Bahan dihapus.'); await refresh(); },
+  }),
+  'schedule-task': () => ask({
+    title: 'Jadwalkan tugas untuk agent', ok: 'Simpan',
+    text: 'Pada jam ini, tugas masuk antrean untuk diambil agent.',
+    fields: [{ name: 'target', label: 'Tugas', max: 1000 }, ...REPEAT_FIELDS()],
+    submit: v => addSchedule('tugas', v.target, [], v),
+  }),
+  'schedule-recording': () => {
+    if (!ui.state.recordings.length) throw new Error('Belum ada skrip rekaman. Rekam dulu di Skrip.');
+    return ask({
+      title: 'Jadwalkan skrip rekaman', ok: 'Simpan',
+      text: 'Pada jam ini, rekaman diputar di akun yang dicentang. Panelnya harus terbuka dan aktif saat itu.',
+      fields: [{ name: 'target', label: 'Skrip rekaman', options: ui.state.recordings.map(r => ({ value: r.id, label: r.name })), value: ui.state.recordings[0].id }, ...REPEAT_FIELDS(), ...accountChecks()],
+      submit: v => addSchedule('rekaman', v.target, checkedAccounts(v), v),
+    });
+  },
+  'schedule-delete': (_, id) => ask({
+    title: 'Hapus jadwal ini?', ok: 'Hapus', danger: true,
+    submit: async () => { await invoke('delete_schedule', { id }); say('Jadwal dihapus.'); await refresh(); },
+  }),
+  'task-retry': async (_, id) => { await invoke('retry_task', { id }); say(ui.state.tasks.find(t => t.id === id)?.run ? 'Tugas dijalankan lagi.' : 'Tugas masuk antrean lagi.'); await refresh(); },
+  'task-delete': (_, id) => ask({
+    title: 'Hapus tugas ini?', ok: 'Hapus', danger: true,
+    text: ui.state.tasks.find(t => t.id === id)?.title ?? '',
+    submit: async () => { await invoke('delete_task', { id }); say('Tugas dihapus.'); await refresh(); },
+  }),
+  'playback-stop': async () => { await invoke('stop_playback'); say('Pemutaran rekaman dihentikan sebelum langkah berikutnya.'); },
   categories: () => categoriesDialog(),
   filter: (_, id) => update({ category: id }),
   move: a => ask({
@@ -957,7 +1268,13 @@ const actions = {
     },
   }),
   close: a => { const group = followersOf(a); return closePanels([a.id, ...group], group.length); },
-  show: async a => setView([a.id, ...followersOf(a)].reduce(restored, ui.state.view), { glide: true }),
+  show: async a => {
+    if (!PHONE) return setView([a.id, ...followersOf(a)].reduce(restored, ui.state.view), { glide: true });
+    if (!hpList().includes(a.id)) await setView([a.id].reduce(restored, ui.state.view));
+    openPanelScreen(a.id);
+  },
+  'hp-back': () => closePanelScreen(),
+  'hp-more': async () => { update({ hpSheet: true }); await place(); },
   hide: a => minimize([a.id, ...followersOf(a)]),
   left: async a => setView(G.move(ui.state.view, a.id, -1), { glide: true }),
   right: async a => setView(G.move(ui.state.view, a.id, 1), { glide: true }),
@@ -987,6 +1304,8 @@ const actions = {
   popup: async a => { await invoke('panel_action', { id: a.id, action: 'popup' }); await refresh(); },
   'dismiss-popup': async a => { await invoke('panel_action', { id: a.id, action: 'dismiss-popup' }); await refresh(); },
   reveal: (_, id) => invoke('reveal_download', { id: Number(id) }),
+  help: (_, id) => openHelp('usage', helpSection(id ?? ui.tab)),
+  about: () => openHelp('about', helpSection(ui.tab)),
   settings: () => ask({
     title: 'Pengaturan', ok: 'Simpan',
     text: `Folder unduhan berlaku langsung; unduhan yang sedang berjalan tidak pindah. Folder data berlaku setelah RJ Tools ditutup dan dibuka lagi: isinya (akun, sesi login, log) disalin ke folder baru yang harus kosong, dan folder lama tidak dihapus. Data sekarang di ${ui.state?.dataDir ?? ''}. Folder Startup Windows ditolak.`,
@@ -1035,15 +1354,10 @@ async function onClick(event) {
   const tab = event.target.closest('[data-tab]');
   // A menu item first closes its menu. So does a click outside it: wait until the panels are back, or a
   // dialog or glide started here would find them still held.
-  if (ui.menu && target?.closest('.pop')) await closeMenu({ focus: ui.menu.kind !== 'context' });
+  if (ui.menu && (target ?? tab)?.closest('.pop')) await closeMenu({ focus: !['context', 'palette'].includes(ui.menu.kind) });
   else if (menuClosing) await menuClosing;
   if (closing) await closing; // likewise for a click right after a dialog
-  if (tab) {
-    showTab(tab.dataset.tab);
-    // The tabs sit in the top bar, so they stay clickable while the list is collapsed: open it.
-    if (ui.mini) await toggleRail().catch(problem);
-    return;
-  }
+  if (tab) return showTab(tab.dataset.tab).catch(problem);
   try {
     if (preset) return await setView(G.withPreset(ui.state.view, preset.dataset.preset), { glide: true });
     if (target) {
@@ -1096,6 +1410,19 @@ async function onKeyDown(event) {
   if (!ui.menu && !$('dialog').open && ui.selected.size > 0 && event.key === 'Escape') {
     event.preventDefault();
     return update({ selected: new Set() });
+  }
+  // Ctrl+1 to Ctrl+8: the tools in the dock's order.
+  if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && /^[1-8]$/.test(event.key) && !$('dialog').open && !ui.menu) {
+    event.preventDefault();
+    return showTab(TOOLS[Number(event.key) - 1]).catch(problem);
+  }
+  // Ctrl+K opens the command palette (again: closes it).
+  if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'k') {
+    if ($('dialog').open) return;
+    event.preventDefault();
+    if (ui.menu?.kind === 'palette') return closeMenu();
+    if (!ui.menu) return openMenu({ kind: 'palette' }).catch(problem);
+    return;
   }
   // Ctrl+A selects every panel on screen. In a text field it stays "select all text".
   if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'a') {
@@ -1349,6 +1676,7 @@ async function endDrag(cancelled) {
 
 // ---------- theme ----------
 const dark = matchMedia('(prefers-color-scheme: dark)');
+const narrow = matchMedia('(max-width: 880px)');
 const savedTheme = () => localStorage.getItem('rj-theme') ?? (dark.matches ? 'gelap' : 'terang');
 function applyTheme(theme) {
   document.documentElement.dataset.theme = theme;
@@ -1377,8 +1705,12 @@ export function init() {
     resizeFrame = requestAnimationFrame(() => { if (ui.state && !ui.frozen && !drag && !marquee?.active && !motion) { renderGrid(); place(); } });
   });
   const onTheme = () => applyTheme(savedTheme());
+  // Below 880px the account list becomes a rail of avatars, as the prototype has it; wider, the user's choice.
+  const onNarrow = () => { if (ui.state && !ui.frozen) applyRail(narrow.matches || localStorage.getItem('rj-rail') === 'mini'); };
   const listeners = [
-    [document, 'click', onClick], [document, 'keydown', onKeyDown], [document, 'contextmenu', onContextMenu], [dark, 'change', onTheme],
+    // On a phone the grid is hidden, so turning the phone or opening the keyboard reaches the panel only here.
+    [window, 'resize', () => { if (PHONE) placeSoon(); }],
+    [document, 'click', onClick], [document, 'keydown', onKeyDown], [window, 'popstate', onPanelBack], [document, 'contextmenu', onContextMenu], [dark, 'change', onTheme], [narrow, 'change', onNarrow],
     [$('search'), 'input', e => update({ search: e.target.value })],
     [window, 'pointermove', onMarqueeMove], [window, 'pointerup', endMarquee], [window, 'pointercancel', endMarquee],
     [grid, 'pointerdown', onPointerDown], [grid, 'pointermove', onPointerMove],
@@ -1389,7 +1721,8 @@ export function init() {
   window.rjChanged = () => refresh();
   const start = setTimeout(() => {
     applyTheme(savedTheme());
-    applyRail(localStorage.getItem('rj-rail') === 'mini');
+    applyRail(narrow.matches || localStorage.getItem('rj-rail') === 'mini');
+    applyChat(!PHONE && localStorage.getItem('rj-chat') === 'buka');
     observer.observe(grid);
     refresh();
   });

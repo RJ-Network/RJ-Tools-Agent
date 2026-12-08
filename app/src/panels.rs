@@ -5,7 +5,7 @@
 //! Screenshots share it (`read`), so several panels can be captured at once while no lifecycle command runs.
 
 use crate::sync;
-use crate::webview2::{self, Accepted};
+use crate::engine::{self, Accepted};
 use rj_core::agentlog::Log;
 use rj_core::gate::Gate;
 use rj_core::policy;
@@ -17,7 +17,8 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Mutex, MutexGuard, RwLock, RwLockWriteGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::webview::{NewWindowResponse, PageLoadEvent, WebviewBuilder};
-use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, Url, Webview, WebviewUrl};
+use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, Url, WebviewUrl};
+use crate::engine::View;
 
 pub const SHELL: &str = "shell";
 
@@ -44,6 +45,12 @@ pub struct Panel {
     pub next_element: u32,
     /// Set while an agent acts on this panel and shortly after.
     pub agent_guard: Option<AgentGuard>,
+    /// When the panel was last shown (ms since 1970): on a phone the oldest live one sleeps first.
+    pub last_shown: u64,
+}
+
+pub fn now_ms() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
 }
 
 /// Where a download started by an agent's action may go.
@@ -82,6 +89,8 @@ pub struct Shared {
     pub agent_access: AtomicBool,
     /// `None` when the log file cannot be opened: agent commands are then refused.
     pub agent_log: Mutex<Option<Log>>,
+    /// The Obrolan agent and its runs.
+    pub builtin: crate::builtin::Builtin,
 }
 
 impl Shared {
@@ -122,55 +131,78 @@ pub fn notice(app: &AppHandle, message: impl Into<String>) {
     changed(app);
 }
 
-pub fn webview(app: &AppHandle, account: &str) -> Option<Webview> {
+pub fn webview(app: &AppHandle, account: &str) -> Option<View> {
     let shared = app.state::<Shared>();
     let label = lock(&shared.live).panels.get(account).map(|p| p.label.clone())?;
-    app.get_webview(&label)
+    #[cfg(windows)]
+    return app.get_webview(&label);
+    #[cfg(not(windows))]
+    return Some(View::new(app, &label));
 }
 
-fn builder(app: &AppHandle, label: &str, account: &str, name: &str, engine_dir: PathBuf, profile: [u8; 16]) -> WebviewBuilder<tauri::Wry> {
+/// The account's name for notices; empty for an account deleted meanwhile.
+pub fn account_name(app: &AppHandle, account: &str) -> String {
+    lock(&app.state::<Shared>().store).state.account(account).map(|a| a.label.clone()).unwrap_or_default()
+}
+
+/// May the account's panel go to `url`? A blocked address is told to the user. Called by the engine on the
+/// UI thread: it takes `store` and `live` briefly and never calls into a panel.
+pub fn may_navigate(app: &AppHandle, account: &str, url: &Url) -> bool {
+    let allowed = policy::panel_may_navigate(url);
+    if !allowed {
+        notice(app, format!("{}: alamat {} diblokir.", account_name(app, account), policy::origin(url)));
+    }
+    allowed
+}
+
+/// A page started or finished loading: the panel's origin follows it.
+pub fn page_loaded(app: &AppHandle, account: &str, url: &Url) {
+    if url.scheme() == "about" {
+        return;
+    }
+    let origin = policy::origin(url);
+    let updated = lock(&app.state::<Shared>().live).panels.get_mut(account).map(|p| std::mem::replace(&mut p.origin, origin.clone()) != origin);
+    if updated == Some(true) {
+        changed(app);
+    }
+}
+
+/// The page asked for a popup window. None is opened: it would have no address and none of this panel's
+/// rules. An http(s) one becomes an offer the user may open in the panel itself.
+pub fn popup_asked(app: &AppHandle, account: &str, url: &Url) {
+    let openable = policy::panel_may_navigate(url) && matches!(url.scheme(), "http" | "https");
+    let mut offer_changed = false;
+    if openable {
+        if let Some(panel) = lock(&app.state::<Shared>().live).panels.get_mut(account) {
+            // The first offer stays until the user opens or dismisses it, so a page cannot keep
+            // swapping what the button opens (or rebuild the UI by alternating addresses).
+            offer_changed = panel.popup.is_none();
+            panel.popup.get_or_insert_with(|| url.clone());
+        };
+    }
+    notice(app, format!("{}: jendela popup ke {} diblokir.", account_name(app, account), policy::origin(url)));
+    if offer_changed {
+        changed(app);
+    }
+}
+
+#[cfg(windows)]
+fn builder(app: &AppHandle, label: &str, account: &str, engine_dir: PathBuf, profile: [u8; 16]) -> WebviewBuilder<tauri::Wry> {
     let (nav_app, load_app, popup_app) = (app.clone(), app.clone(), app.clone());
-    let (nav_name, popup_name) = (name.to_string(), name.to_string());
-    let (load_id, popup_id) = (account.to_string(), account.to_string());
+    let (nav_id, load_id, popup_id) = (account.to_string(), account.to_string(), account.to_string());
     WebviewBuilder::new(label, WebviewUrl::External(Url::parse("about:blank").expect("static url")))
         .data_directory(engine_dir)
         .profile_identifier(profile)
         .general_autofill_enabled(false)
         .focused(false)
-        .on_navigation(move |url| {
-            let allowed = policy::panel_may_navigate(url);
-            if !allowed {
-                notice(&nav_app, format!("{nav_name}: alamat {} diblokir.", policy::origin(url)));
-            }
-            allowed
-        })
+        .on_navigation(move |url| may_navigate(&nav_app, &nav_id, url))
         .on_page_load(move |_, payload| {
-            if matches!(payload.event(), PageLoadEvent::Started | PageLoadEvent::Finished) && payload.url().scheme() != "about" {
-                let shared = load_app.state::<Shared>();
-                let origin = policy::origin(payload.url());
-                let updated = lock(&shared.live).panels.get_mut(&load_id).map(|p| std::mem::replace(&mut p.origin, origin.clone()) != origin);
-                if updated == Some(true) {
-                    changed(&load_app);
-                }
+            if matches!(payload.event(), PageLoadEvent::Started | PageLoadEvent::Finished) {
+                page_loaded(&load_app, &load_id, payload.url());
             }
         })
         .on_new_window(move |url, _| {
-            // No popup windows: they would have no address and none of this panel's rules.
-            let openable = policy::panel_may_navigate(&url) && matches!(url.scheme(), "http" | "https");
-            let mut offer_changed = false;
-            if openable {
-                let shared = popup_app.state::<Shared>();
-                if let Some(panel) = lock(&shared.live).panels.get_mut(&popup_id) {
-                    // The first offer stays until the user opens or dismisses it, so a page cannot keep
-                    // swapping what the button opens (or rebuild the UI by alternating addresses).
-                    offer_changed = panel.popup.is_none();
-                    panel.popup.get_or_insert_with(|| url.clone());
-                };
-            }
-            notice(&popup_app, format!("{popup_name}: jendela popup ke {} diblokir.", policy::origin(&url)));
-            if offer_changed {
-                changed(&popup_app);
-            }
+            popup_asked(&popup_app, &popup_id, &url);
             NewWindowResponse::Deny
         })
 }
@@ -178,15 +210,15 @@ fn builder(app: &AppHandle, label: &str, account: &str, name: &str, engine_dir: 
 /// The folders no agent download may reach. The test build can add a stand-in; it never replaces Windows' own.
 pub fn startup_folders() -> Option<Vec<PathBuf>> {
     #[allow(unused_mut)]
-    let mut folders = webview2::startup_folders()?;
+    let mut folders = engine::startup_folders()?;
     #[cfg(feature = "e2e")]
     folders.extend(std::env::var_os("RJTOOLS_STARTUP_DIR").map(PathBuf::from));
     Some(folders)
 }
 
 /// A page asks to download `url`. Returns what to write, or `None` to cancel.
-/// Engine retries of a broken download do not come here (see `webview2::watch_downloads`).
-fn download_start(app: &AppHandle, account: &str, name: &str, url: &str, suggested: &Path) -> Option<Accepted> {
+/// Engine retries of a broken download do not come here (see `engine::watch_downloads`).
+pub fn download_start(app: &AppHandle, account: &str, name: &str, url: &str, suggested: &Path) -> Option<Accepted> {
     let shared = app.state::<Shared>();
     let url = Url::parse(url).ok()?;
     let allowed = lock(&shared.live).panels.get_mut(account).is_some_and(|panel| {
@@ -224,7 +256,7 @@ fn download_start(app: &AppHandle, account: &str, name: &str, url: &str, suggest
     let suggested = suggested.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     // Checked on the cleaned name: that is the one written to disk.
     let filename = policy::safe_filename(&suggested);
-    // An agent's `download` call may save any type (see `webview2::watch_downloads`). For the user's own
+    // An agent's `download` call may save any type (see `engine::watch_downloads`). For the user's own
     // downloads: the engine holds most of these types for a confirmation its download UI would show, and the
     // app hides that UI, so the download never ends while the file already sits in the folder.
     if agent_folder.is_none() && policy::runs_when_opened(&filename) {
@@ -259,7 +291,7 @@ fn download_start(app: &AppHandle, account: &str, name: &str, url: &str, suggest
     }
 }
 
-fn download_end(app: &AppHandle, name: &str, id: u64, ok: bool, why: Option<&str>) {
+pub fn download_end(app: &AppHandle, name: &str, id: u64, ok: bool, why: Option<&str>) {
     let shared = app.state::<Shared>();
     if let Err(err) = lock(&shared.store).change(|s| {
         s.finish_download(id, ok);
@@ -274,16 +306,16 @@ fn download_end(app: &AppHandle, name: &str, id: u64, ok: bool, why: Option<&str
 }
 
 /// Create the account's panel if it is not live yet. The site loads only after the engine rules are in place.
-pub fn ensure_live(app: &AppHandle, account: &str) -> Result<Webview, String> {
+pub fn ensure_live(app: &AppHandle, account: &str) -> Result<View, String> {
     ensure_live_inner(app, account, true)
 }
 
 /// Create and harden a panel that stays at about:blank for cookie setup.
-pub fn ensure_live_blank(app: &AppHandle, account: &str) -> Result<Webview, String> {
+pub fn ensure_live_blank(app: &AppHandle, account: &str) -> Result<View, String> {
     ensure_live_inner(app, account, false)
 }
 
-fn ensure_live_inner(app: &AppHandle, account: &str, navigate_start: bool) -> Result<Webview, String> {
+fn ensure_live_inner(app: &AppHandle, account: &str, navigate_start: bool) -> Result<View, String> {
     let shared = app.state::<Shared>();
     if let Some(existing) = webview(app, account) {
         // Never hand out a view without its rules, and never create a second one over it.
@@ -294,14 +326,57 @@ fn ensure_live_inner(app: &AppHandle, account: &str, navigate_start: bool) -> Re
     }
     let data = lock(&shared.store).state.account(account)?.clone();
     let start = policy::parse_start_url(&data.start_url)?;
-    let profile = profile_bytes(&data.profile)?;
     // The profile is part of the label: after logout the new panel never collides with the closing one.
     let label = format!("panel-{}-{}", data.id, &data.profile[..8]);
+    let panel = Panel { label: label.clone(), origin: policy::origin(&start), last_shown: now_ms(), ..Panel::default() };
+    lock(&shared.live).panels.insert(account.to_string(), panel);
+    let created = create(app, &label, account, &data, start, navigate_start);
+    if created.is_err() {
+        lock(&shared.live).panels.remove(account);
+    } else {
+        if let Some(panel) = lock(&shared.live).panels.get_mut(account) {
+            panel.ready = true;
+        }
+        changed(app); // the shell's "live" and "visible" states depend on it
+    }
+    created.map_err(|e| format!("Panel tidak bisa dibuka: {e}"))
+}
+
+/// A phone: without WebView profiles only the shared store's owner may open one; the oldest live ones sleep to make room.
+#[cfg(not(windows))]
+fn create(app: &AppHandle, label: &str, account: &str, data: &rj_core::store::Account, start: Url, navigate_start: bool) -> Result<View, String> {
+    let shared = app.state::<Shared>();
+    let awake: Vec<(String, u64)> = lock(&shared.live)
+        .panels
+        .iter()
+        .filter(|(id, p)| id.as_str() != account && p.ready && !p.asleep)
+        .map(|(id, p)| (id.clone(), p.last_shown))
+        .collect();
+    let multi = engine::multi_profile(app);
+    let owner = lock(&shared.store).state.shared_profile.clone();
+    if let Some(why) = policy::shared_store_refusal(multi, &owner, &data.profile) {
+        return Err(why.into());
+    }
+    if !multi && owner.is_empty() {
+        lock(&shared.store).change(|s| {
+            s.shared_profile = data.profile.clone();
+            Ok(())
+        })?;
+    }
+    for id in policy::oldest_to_sleep(&awake, policy::PHONE_LIVE_MAX - 1) {
+        let _ = sleep(app, &id); // one that will not sleep stays live; the limit is a budget, not a promise
+    }
+    engine::open(app, label, &data.profile, if navigate_start { start.as_str() } else { "about:blank" })
+}
+
+#[cfg(windows)]
+fn create(app: &AppHandle, label: &str, account: &str, data: &rj_core::store::Account, start: Url, navigate_start: bool) -> Result<View, String> {
+    let shared = app.state::<Shared>();
+    let profile = profile_bytes(&data.profile)?;
     let window = app.get_window("main").ok_or("Jendela utama tidak ada.")?;
-    lock(&shared.live).panels.insert(account.to_string(), Panel { label: label.clone(), origin: policy::origin(&start), ..Panel::default() });
-    let created = window
+    window
         .add_child(
-            builder(app, &label, account, &data.label, shared.engine_dir.clone(), profile),
+            builder(app, label, account, shared.engine_dir.clone(), profile),
             LogicalPosition::new(-20000.0, 0.0),
             LogicalSize::new(800.0, 600.0),
         )
@@ -309,7 +384,7 @@ fn ensure_live_inner(app: &AppHandle, account: &str, navigate_start: bool) -> Re
         .and_then(|view| {
             let (start_app, end_app, dl_account, dl_name, end_name) = (app.clone(), app.clone(), account.to_string(), data.label.clone(), data.label.clone());
             let downloads = || {
-                webview2::watch_downloads(
+                engine::watch_downloads(
                     &view,
                     move |url, suggested| download_start(&start_app, &dl_account, &dl_name, url, suggested),
                     move |id, ok, why| download_end(&end_app, &end_name, id, ok, why),
@@ -323,7 +398,7 @@ fn ensure_live_inner(app: &AppHandle, account: &str, navigate_start: bool) -> Re
             let ready = view
                 .hide()
                 .map_err(|e| e.to_string())
-                .and_then(|_| webview2::harden(&view, true))
+                .and_then(|_| engine::harden(&view, true))
                 .and_then(|_| downloads())
                 .and_then(|_| if navigate_start { view.navigate(start).map_err(|e| e.to_string()) } else { Ok(()) });
             match ready {
@@ -333,16 +408,7 @@ fn ensure_live_inner(app: &AppHandle, account: &str, navigate_start: bool) -> Re
                     Err(err)
                 }
             }
-        });
-    if created.is_err() {
-        lock(&shared.live).panels.remove(account);
-    } else {
-        if let Some(panel) = lock(&shared.live).panels.get_mut(account) {
-            panel.ready = true;
-        }
-        changed(app); // the shell's "live" and "visible" states depend on it
-    }
-    created.map_err(|e| format!("Panel tidak bisa dibuka: {e}"))
+        })
 }
 
 /// Keep a grid panel that is not on screen running, outside the window. Each one gets its own spot, so that
@@ -355,14 +421,18 @@ pub fn park(app: &AppHandle, account: &str) -> Result<(), String> {
         return Ok(());
     }
     // Coming off the screen it must give up the keyboard: the user's typing may not go into a panel they cannot see.
-    if lock(&shared.live).panels.get(account).is_some_and(|p| p.visible) {
+    // A phone has no agents to work in a parked panel yet, so there it stays hidden: shown off the screen, its page
+    // would keep drawing at full speed.
+    if cfg!(target_os = "android") || lock(&shared.live).panels.get(account).is_some_and(|p| p.visible) {
         view.hide().map_err(|e| e.to_string())?;
     }
-    view.set_position(LogicalPosition::new(-20000.0 - 4000.0 * spot as f64, 0.0)).map_err(|e| e.to_string())?;
-    if lock(&shared.live).panels.get(account).is_some_and(|p| p.clip.is_some()) {
-        webview2::clip(&view, None)?;
+    if !cfg!(target_os = "android") {
+        view.set_position(LogicalPosition::new(-20000.0 - 4000.0 * spot as f64, 0.0)).map_err(|e| e.to_string())?;
+        if lock(&shared.live).panels.get(account).is_some_and(|p| p.clip.is_some()) {
+            engine::clip(&view, None)?;
+        }
+        view.show().map_err(|e| e.to_string())?;
     }
-    view.show().map_err(|e| e.to_string())?;
     if let Some(p) = lock(&shared.live).panels.get_mut(account) {
         (p.visible, p.parked, p.clip) = (false, true, None);
     }
@@ -379,17 +449,23 @@ pub fn close(app: &AppHandle, account: &str) -> Result<(), String> {
         return Ok(());
     };
     let label = view.label().to_string();
-    webview2::stop_downloads(&view).map_err(|e| format!("Unduhan panel tidak bisa dihentikan: {e}"))?;
+    engine::stop_downloads(&view).map_err(|e| format!("Unduhan panel tidak bisa dihentikan: {e}"))?;
     view.close().map_err(|e| e.to_string())?;
     lock(&app.state::<Shared>().live).panels.remove(account);
     sync::panel_closed(app, account);
+    #[cfg(not(windows))]
+    let _ = label; // the plugin closes the view before it answers
+    #[cfg(windows)]
     for _ in 0..40 {
         if app.get_webview(&label).is_none() {
             return Ok(());
         }
         std::thread::sleep(Duration::from_millis(50));
     }
-    Err("Panel belum tertutup.".into())
+    #[cfg(windows)]
+    return Err("Panel belum tertutup.".into());
+    #[cfg(not(windows))]
+    Ok(())
 }
 
 // The lifecycle commands below serve both the shell's buttons and the agent's tools. Hold `ops`.
@@ -402,7 +478,7 @@ pub fn sleep(app: &AppHandle, account: &str) -> Result<(), String> {
     if let Some(p) = lock(&shared.live).panels.get_mut(account) {
         (p.visible, p.parked) = (false, false);
     }
-    let reason = match webview2::try_suspend(&view) {
+    let reason = match engine::try_suspend(&view) {
         Ok(true) => {
             if let Some(p) = lock(&shared.live).panels.get_mut(account) {
                 p.asleep = true;
@@ -418,7 +494,7 @@ pub fn sleep(app: &AppHandle, account: &str) -> Result<(), String> {
 
 pub fn wake(app: &AppHandle, account: &str) -> Result<(), String> {
     let view = webview(app, account).ok_or("Panel belum dibuka.")?;
-    webview2::resume(&view).map_err(|e| format!("Panel gagal dibangunkan: {e}"))?;
+    engine::resume(&view).map_err(|e| format!("Panel gagal dibangunkan: {e}"))?;
     if let Some(p) = lock(&app.state::<Shared>().live).panels.get_mut(account) {
         p.asleep = false;
     }
@@ -484,6 +560,7 @@ pub fn delete_many(app: &AppHandle, ids: &[String], drop_sessions: bool) -> Resu
 
 /// True while the profile folder, or the copy Tauri renamed for deletion, still exists.
 /// An unreadable engine folder counts as "still there": never claim a deletion that cannot be checked.
+#[cfg(windows)]
 fn profile_remains(engine_dir: &std::path::Path, profile: &str) -> bool {
     let Ok(entries) = std::fs::read_dir(engine_dir.join("EBWebView")) else { return true };
     let (current, renamed) = (format!("WV2Profile_{profile}"), format!("TauriRemovedProfile_{profile}_"));
@@ -502,30 +579,13 @@ pub fn empty_trash(app: &AppHandle) -> Result<(), String> {
     let queued = lock(&shared.store).state.trash.clone();
     let mut failure = None;
     for profile in queued {
-        let bytes = profile_bytes(&profile)?;
         let mut result = Ok(());
-        for attempt in 0..10 {
+        // A phone's WebView frees a profile only at restart: asking again within the run changes nothing.
+        let attempts = if cfg!(windows) { 10 } else { 1 };
+        for attempt in 0..attempts {
             // The engine needs a moment to release a profile after its webview closes.
             std::thread::sleep(Duration::from_millis(200 * u64::from(attempt > 0)));
-            // On its own thread: this may be called from an async command, where blocking the runtime panics.
-            let handle = app.clone();
-            result = std::thread::spawn(move || tauri::async_runtime::block_on(handle.remove_profile(bytes)).map_err(|e| e.to_string()))
-                .join()
-                .unwrap_or_else(|_| Err("penghapusan profil berhenti tiba-tiba".into()));
-            // Tauri renames the folder first and reports success even when removing it then fails, so
-            // the disk is the only proof. Keeping the id queued makes the next call retry the renamed folder.
-            if result.is_ok() && profile_remains(&shared.engine_dir, &profile) {
-                result = Err("sebagian file masih ada di disk".into());
-            }
-            // A profile closed just before still shuts down in the engine's browser process, which writes
-            // new files (DIPS, LevelDB folders) under the old path about 80 ms after the deletion.
-            // shortcut: a fixed settle window, not a signal from the engine; raise it if leftovers appear later.
-            if result.is_ok() {
-                std::thread::sleep(Duration::from_millis(500));
-                if profile_remains(&shared.engine_dir, &profile) {
-                    result = Err("mesin menulis ulang file profil setelah dihapus".into());
-                }
-            }
+            result = remove_once(app, &profile);
             if result.is_ok() {
                 break;
             }
@@ -533,6 +593,9 @@ pub fn empty_trash(app: &AppHandle) -> Result<(), String> {
         match result {
             Ok(()) => lock(&shared.store).change(|s| {
                 s.trash.retain(|p| p != &profile);
+                if s.shared_profile == profile {
+                    s.shared_profile.clear(); // its cookies are gone: the shared store is free for another account
+                }
                 Ok(())
             })?,
             Err(err) => failure = Some(err),
@@ -543,4 +606,36 @@ pub fn empty_trash(app: &AppHandle) -> Result<(), String> {
         None => Ok(()),
         Some(err) => Err(format!("Data sesi lama belum terhapus dari disk; akan dicoba lagi saat aplikasi dibuka. ({err})")),
     }
+}
+
+/// A phone: the WebView deletes the profile's cookies, storage and cache itself.
+#[cfg(not(windows))]
+fn remove_once(app: &AppHandle, profile: &str) -> Result<(), String> {
+    engine::remove_profile(app, profile)
+}
+
+#[cfg(windows)]
+fn remove_once(app: &AppHandle, profile: &str) -> Result<(), String> {
+    let shared = app.state::<Shared>();
+    let bytes = profile_bytes(profile)?;
+    // On its own thread: this may be called from an async command, where blocking the runtime panics.
+    let handle = app.clone();
+    let mut result = std::thread::spawn(move || tauri::async_runtime::block_on(handle.remove_profile(bytes)).map_err(|e| e.to_string()))
+        .join()
+        .unwrap_or_else(|_| Err("penghapusan profil berhenti tiba-tiba".into()));
+    // Tauri renames the folder first and reports success even when removing it then fails, so
+    // the disk is the only proof. Keeping the id queued makes the next call retry the renamed folder.
+    if result.is_ok() && profile_remains(&shared.engine_dir, profile) {
+        result = Err("sebagian file masih ada di disk".into());
+    }
+    // A profile closed just before still shuts down in the engine's browser process, which writes
+    // new files (DIPS, LevelDB folders) under the old path about 80 ms after the deletion.
+    // shortcut: a fixed settle window, not a signal from the engine; raise it if leftovers appear later.
+    if result.is_ok() {
+        std::thread::sleep(Duration::from_millis(500));
+        if profile_remains(&shared.engine_dir, profile) {
+            result = Err("mesin menulis ulang file profil setelah dihapus".into());
+        }
+    }
+    result
 }
