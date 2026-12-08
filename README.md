@@ -37,13 +37,18 @@ Menemukan celah keamanan? Lihat [Melaporkan celah keamanan](#melaporkan-celah-ke
 
 ## Fitur
 
-| Tab | Isi |
+Alat dipilih dari dock di kiri (Ctrl+1 sampai Ctrl+8). Bilah status di bawah menunjukkan keadaan agent, tugas yang berjalan, **Perlu Anda**, palet perintah (Ctrl+K), dan Stop semua agent.
+
+| Alat | Isi |
 | --- | --- |
 | **Akun** | Daftar akun dengan kategori dan pencarian. Grid panel 1, 2, 2×2, atau 3 kolom, dan Tata letak yang bisa disimpan. Akun bisa ditidurkan dan dibangunkan. Kelola akun: tabel nama, username, password, platform, dan kategori, dengan Buat banyak akun, Impor akun, dan Ekspor akun. |
-| **Platform** | Alamat awal dan daftar domain per situs, diisi sekali, dipakai saat menambah akun. |
-| **Skrip** | Skrip milik Anda sendiri (seperti bookmarklet), dijalankan di panel yang dipilih hanya saat Anda menekannya. |
+| **Platform** | Per situs: alamat awal, daftar domain, domain login, alamat Terms dan tanggal dicek, folder unggah, dan batas agent (none, read, act). Isian setelah domain hanya catatan. |
+| **Skrip** | Skrip rekaman (Rekam aksi, putar di panel terpilih, langkah ketik bisa memakai Bahan) dan skrip tempel milik Anda sendiri, dijalankan hanya saat Anda menekannya. |
+| **Tugas** | Antrean, Jadwal, dan Riwayat. Tugas untuk agent, atau tugas yang langsung menjalankan skrip rekaman atau mengambil tabel Data. Jadwal tiap hari, tiap minggu, atau tiap beberapa jam, dan bisa dijeda. |
+| **Bahan** | Teks, file, dan kumpulan (satu baris per akun), dengan kolom Dipakai oleh dan Diubah. Impor file sekaligus. |
+| **Data** | Tabel dari halaman panel yang disimpan dengan nama: lihat isinya, Ambil ulang, dan Ekspor ke CSV. |
 | **Unduhan** | Daftar unduhan semua akun, dengan status berjalan, selesai, atau gagal. File tidak dibuka otomatis. |
-| **Agent** | Perintah untuk menyambungkan agent, Lanjutkan semua, dan Log agent. |
+| **Agent** | Log agent yang bisa dicari, perintah untuk menyambungkan agent, dan Lanjutkan semua. |
 
 Juga ada: **Kendali bersama** (satu panel Pemimpin, aksinya diikuti panel lain yang Sinkron), Mode gelap dan Mode terang, serta Pengaturan untuk folder unduhan dan folder data.
 
@@ -96,7 +101,7 @@ Halaman ini cocok untuk mencoba agent tanpa menyentuh situs sungguhan.
 `rj-mcp.exe` adalah server MCP lewat stdio. Ia hanya menerjemahkan MCP ke pipe milik aplikasi dan tidak membuka port. Semua keputusan (Stop, CAPTCHA, antrean, log) dibuat di dalam aplikasi.
 
 1. Jalankan RJ Tools.
-2. Buka tab **Agent**. Di sana tertulis perintah lengkap dengan path `rj-mcp.exe` di komputer Anda.
+2. Buka **Agent** di dock kiri. Di sana tertulis perintah lengkap dengan path `rj-mcp.exe` di komputer Anda.
 3. Daftarkan perintah itu di klien MCP Anda. Contoh untuk klien yang memakai format `mcpServers`:
 
 ```json
@@ -185,7 +190,7 @@ Menambah modul:
 3. Tambah baris `!/modules/sites/<id>/manifest.json` di `.gitignore` (lihat [Berkontribusi](#berkontribusi)).
 4. Jalankan `cargo test -p rj-core --locked`.
 
-Platform juga bisa ditambah dari tab Platform di aplikasi tanpa menyentuh kode.
+Platform juga bisa ditambah dari Platform di aplikasi tanpa menyentuh kode.
 
 ## Pengujian
 
@@ -218,7 +223,7 @@ Issue dan pull request diterima. Untuk perubahan besar, buka issue dulu agar ara
 Kebiasaan di repositori ini:
 
 - **Commit** memakai [Conventional Commits](https://www.conventionalcommits.org), misalnya `feat(ui): ...`, `fix(sync): ...`, `perf(mcp): ...`.
-- **Teks antarmuka** berbahasa Indonesia. Pakai nama yang sudah ada (Akun, Platform, Skrip, Unduhan, Agent, Tambah ..., Ubah ..., Hapus ...) dan jangan membuat nama kedua untuk hal yang sama.
+- **Teks antarmuka** berbahasa Indonesia. Pakai nama yang sudah ada (Akun, Platform, Skrip, Tugas, Bahan, Data, Unduhan, Agent, Tambah ..., Ubah ..., Hapus ...) dan jangan membuat nama kedua untuk hal yang sama.
 - **Animasi** memakai GSAP lewat fungsi di [`app/web/src/demo/motion.ts`](app/web/src/demo/motion.ts). Setiap durasi lewat `motionDur()` agar pengaturan gerak dikurangi di Windows dihormati. Panel web adalah jendela asli dan tidak bisa dianimasikan; gerakkan gambar diamnya (`freeze()` di `controller.js`).
 - **Komentar kode** berbahasa Inggris dan menjelaskan alasan, bukan mengulang isi kode.
 - **Keputusan agent hanya di gerbang.** Aturan baru untuk agent masuk ke `core/src/gate.rs` beserta ujinya, bukan ke adapter atau antarmuka.
@@ -231,11 +236,11 @@ Jangan laporkan celah keamanan lewat issue publik. Pakai **Report a vulnerabilit
 
 ## Peta jalan
 
-RJ Tools menjadi aplikasi dengan banyak alat, dan panel akun menjadi salah satunya. Sudah ada: ruang alat (Platform, Skrip, Tugas, Bahan, Data, Unduhan, Agent), Log agent yang bisa dicari dengan daftar **Perlu Anda**, Skrip rekaman, kolom Status di Kelola akun, **Tugas** (antrean dan jadwal), palet perintah (Ctrl+K), **Bahan**, dan **Data** (tabel ke CSV).
+RJ Tools menjadi aplikasi dengan banyak alat, dan panel akun menjadi salah satunya. Sudah ada: ruang alat (Platform, Skrip, Tugas, Bahan, Data, Unduhan, Agent), Log agent yang bisa dicari dengan daftar **Perlu Anda**, Skrip rekaman, kolom Status di Kelola akun, **Tugas** (antrean, jadwal, dan riwayat; bisa menjalankan skrip rekaman dan Data), palet perintah (Ctrl+K), **Bahan** (termasuk kumpulan), **Data** (tabel tersimpan ke CSV), dan semua isian modul situs di Platform.
 
 Belum:
 
-1. Semua isian modul situs dari tab Platform (`loginDomains`, `terms`, `agentMax`, `uploadFolders`). Isian ini sekarang hanya catatan yang tidak dipakai gate, dan labelnya belum diputuskan.
+1. Isian `loginDomains`, `terms`, `agentMax`, dan `uploadFolders` di Platform dipakai gate. Sekarang semuanya hanya catatan.
 2. Obrolan agent di dalam aplikasi. Perlu memilih penyedia model dan kunci API-nya.
 
 Versi Android (APK) sedang dikaji di jalur terpisah. Langkah pertamanya uji kelayakan: apakah WebView Android bisa memberi profil terpisah per akun.
