@@ -340,17 +340,26 @@ fn ensure_live_inner(app: &AppHandle, account: &str, navigate_start: bool) -> Re
     created.map_err(|e| format!("Panel tidak bisa dibuka: {e}"))
 }
 
-/// A phone: refused without WebView profiles once one panel is open; else the oldest live ones sleep to make room.
+/// A phone: without WebView profiles only the shared store's owner may open one; the oldest live ones sleep to make room.
 #[cfg(not(windows))]
 fn create(app: &AppHandle, label: &str, account: &str, data: &rj_core::store::Account, start: Url, navigate_start: bool) -> Result<View, String> {
     let shared = app.state::<Shared>();
-    let (open, awake): (usize, Vec<(String, u64)>) = {
-        let live = lock(&shared.live);
-        let others = live.panels.iter().filter(|(id, _)| id.as_str() != account);
-        (others.clone().count(), others.filter(|(_, p)| p.ready && !p.asleep).map(|(id, p)| (id.clone(), p.last_shown)).collect())
-    };
-    if let Some(why) = policy::second_panel_refusal(engine::multi_profile(app), open) {
+    let awake: Vec<(String, u64)> = lock(&shared.live)
+        .panels
+        .iter()
+        .filter(|(id, p)| id.as_str() != account && p.ready && !p.asleep)
+        .map(|(id, p)| (id.clone(), p.last_shown))
+        .collect();
+    let multi = engine::multi_profile(app);
+    let owner = lock(&shared.store).state.shared_profile.clone();
+    if let Some(why) = policy::shared_store_refusal(multi, &owner, &data.profile) {
         return Err(why.into());
+    }
+    if !multi && owner.is_empty() {
+        lock(&shared.store).change(|s| {
+            s.shared_profile = data.profile.clone();
+            Ok(())
+        })?;
     }
     for id in policy::oldest_to_sleep(&awake, policy::PHONE_LIVE_MAX - 1) {
         let _ = sleep(app, &id); // one that will not sleep stays live; the limit is a budget, not a promise
@@ -410,14 +419,18 @@ pub fn park(app: &AppHandle, account: &str) -> Result<(), String> {
         return Ok(());
     }
     // Coming off the screen it must give up the keyboard: the user's typing may not go into a panel they cannot see.
-    if lock(&shared.live).panels.get(account).is_some_and(|p| p.visible) {
+    // A phone has no agents to work in a parked panel yet, so there it stays hidden: shown off the screen, its page
+    // would keep drawing at full speed.
+    if cfg!(target_os = "android") || lock(&shared.live).panels.get(account).is_some_and(|p| p.visible) {
         view.hide().map_err(|e| e.to_string())?;
     }
-    view.set_position(LogicalPosition::new(-20000.0 - 4000.0 * spot as f64, 0.0)).map_err(|e| e.to_string())?;
-    if lock(&shared.live).panels.get(account).is_some_and(|p| p.clip.is_some()) {
-        engine::clip(&view, None)?;
+    if !cfg!(target_os = "android") {
+        view.set_position(LogicalPosition::new(-20000.0 - 4000.0 * spot as f64, 0.0)).map_err(|e| e.to_string())?;
+        if lock(&shared.live).panels.get(account).is_some_and(|p| p.clip.is_some()) {
+            engine::clip(&view, None)?;
+        }
+        view.show().map_err(|e| e.to_string())?;
     }
-    view.show().map_err(|e| e.to_string())?;
     if let Some(p) = lock(&shared.live).panels.get_mut(account) {
         (p.visible, p.parked, p.clip) = (false, true, None);
     }
@@ -578,6 +591,9 @@ pub fn empty_trash(app: &AppHandle) -> Result<(), String> {
         match result {
             Ok(()) => lock(&shared.store).change(|s| {
                 s.trash.retain(|p| p != &profile);
+                if s.shared_profile == profile {
+                    s.shared_profile.clear(); // its cookies are gone: the shared store is free for another account
+                }
                 Ok(())
             })?,
             Err(err) => failure = Some(err),

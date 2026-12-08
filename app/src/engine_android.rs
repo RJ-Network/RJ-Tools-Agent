@@ -117,7 +117,7 @@ pub fn on_devtools_event(_w: &View, _event: &'static str, _f: impl Fn(serde_json
     not_yet()
 }
 
-/// Pauses the view: its page stops running until `resume`.
+/// Pauses the hidden view until `resume`: the page stops drawing and its timers slow down, but it is not frozen.
 pub fn try_suspend(w: &View) -> R<bool> {
     plugin(&w.app).pause(&w.label).map(|_| true)
 }

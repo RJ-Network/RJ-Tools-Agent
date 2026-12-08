@@ -44,8 +44,9 @@ app "return await invoke('panel_action', { id: '$id', action: 'dismiss-popup' })
 
 # unduh: downloads land in Download/RJ Tools under a cleaned, free name; a blob gets a notice and no file.
 dl="/sdcard/Download/RJ Tools"
-MSYS_NO_PATHCONV=1 adb shell "rm -f '$dl'/uji-hp*.txt '$dl'/uji-naik*.txt '$dl'/uji-blob*.txt /sdcard/Download/uji-naik.txt"
-for link in unduh unduh naik blob; do panel "document.getElementById('$link').click(); return 1" "hp-links" > /dev/null; sleep 1; done
+MSYS_NO_PATHCONV=1 adb shell "rm -f '$dl'/uji-hp*.txt '$dl'/uji-naik*.txt '$dl'/uji-blob*.txt '$dl'/uji-pindah*.txt /sdcard/Download/uji-naik.txt"
+panel "document.cookie = 'rahasia=1'; return 1" "hp-links" > /dev/null
+for link in unduh unduh naik pindah blob; do panel "document.getElementById('$link').click(); return 1" "hp-links" > /dev/null; sleep 1; done
 sleep 4
 files=$(MSYS_NO_PATHCONV=1 adb shell "ls '$dl'" | tr -d '\r' | tr '\n' '|')
 outside=$(MSYS_NO_PATHCONV=1 adb shell "ls /sdcard/Download/uji-naik.txt 2>/dev/null")
@@ -53,6 +54,10 @@ done=$(app "return (await invoke('get_state')).downloads.filter(d => d.file.incl
 blob=$(app "return (await invoke('get_state')).notices.filter(n => n.includes('belum bisa disimpan di Android')).length")
 [[ "|$files" == *"|uji-hp.txt|"* && "|$files" == *"|uji-hp (2).txt|"* && "$files" == *"uji-naik.txt"* && "$files" != *"uji-blob"* ]] \
   && [ -z "$outside" ] && [ "$done" -ge 3 ] && [ "$blob" -ge 1 ] && ok unduh || bad unduh "files=$files outside=$outside done=$done blob=$blob"
+
+# pindah: a download sent to another site by a redirect arrives there without this site's cookies.
+leak=$(curl -s "http://127.0.0.1:8791/cookie-lampiran?n=uji-pindah.txt")
+[[ "$files" == *"uji-pindah.txt"* ]] && [ -z "$leak" ] && ok pindah || bad pindah "cookie=$leak files=$files"
 
 # data: a table on the panel's page is kept and read the same as on the PC (tests/e2e/data.mjs).
 panel "location.href = '/hp-tabel.html'; return 1" "hp-links" > /dev/null; sleep 3
@@ -71,9 +76,20 @@ app "document.querySelector('#accounts li[data-account=\"$id\"] .sitem').click()
   document.querySelector('[data-do=\"show\"][data-id=\"$id\"]').click(); return 1" > /dev/null; sleep 3
 opened=$(app "const nav = document.querySelector('.botnav'); const s = await invoke('get_state');
   return [!!document.getElementById('hp-panel'), getComputedStyle(nav).display, s.accounts.find(a => a.id === '$id').live].join()")
+# putar: when the window changes size (turning the phone, the keyboard) the panel follows the screen's box.
+size() { app "const b = document.querySelector('#hp-panel .body'); b.style.flex = '$1'; b.style.height = '$2';
+  window.dispatchEvent(new Event('resize')); return 1" > /dev/null; sleep 2; }
+size none 200px; small=$(panel "return innerHeight" "hp-tabel"); size '' ''
 app "history.back(); return 1" > /dev/null; sleep 2
 closed=$(app "return [!!document.getElementById('hp-panel'), getComputedStyle(document.querySelector('.botnav')).display].join()")
 [ "$opened" = '"true,none,true"' ] && [ "$closed" = '"false,flex"' ] && ok layar || bad layar "opened=$opened closed=$closed"
+[ "${small:-0}" -ge 190 ] && [ "${small:-0}" -le 210 ] && ok putar || bad putar "innerHeight=$small (200 diharapkan)"
+
+# parkir: a panel off the screen is hidden, so its page all but stops drawing (shown, it gets 60+ frames a second).
+# The page's visibilityState stays "visible" either way, so the frames are what is counted.
+parked=$(panel "let n = 0; const tick = () => { n++; requestAnimationFrame(tick); }; requestAnimationFrame(tick);
+  await new Promise(r => setTimeout(r, 1000)); return n" "hp-tabel")
+[ "${parked:-99}" -lt 30 ] && ok parkir || bad parkir "frames=$parked per second"
 
 # latar: after the home screen and back, the panel is still live.
 adb shell input keyevent KEYCODE_HOME; sleep 2

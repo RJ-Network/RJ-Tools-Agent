@@ -299,6 +299,8 @@ pub struct State {
     pub downloads: Vec<Download>,
     /// Profiles that still have to be deleted from disk (deletion failed or the app closed first).
     pub trash: Vec<String>,
+    /// A phone without WebView profiles: the profile whose cookies the one shared store holds, until it is deleted.
+    pub shared_profile: String,
     /// Accounts whose agent access the user stopped. Stays until the user resumes it.
     pub stopped: Vec<String>,
     /// "Stop all agents": also covers accounts added later. Stays until "resume all".

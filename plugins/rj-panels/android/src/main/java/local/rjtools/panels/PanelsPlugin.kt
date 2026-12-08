@@ -205,7 +205,8 @@ class PanelsPlugin(private val activity: Activity) : Plugin(activity) {
         /** An upload field in the page: the same system picker; the page gets the picked files directly, no copy. */
         override fun onShowFileChooser(view: WebView, callback: ValueCallback<Array<Uri>>, params: FileChooserParams): Boolean {
             try {
-                launch(params.createIntent()) { r -> callback.onReceiveValue(FileChooserParams.parseResult(r.resultCode, r.data)) }
+                // parseResult reads one file only; several picked at once come in clipData.
+                launch(params.createIntent()) { r -> callback.onReceiveValue(if (r.resultCode == Activity.RESULT_OK) picked(r.data).toTypedArray() else null) }
             } catch (e: Exception) {
                 Log.w("rj-panels", e)
                 callback.onReceiveValue(null) // or the page waits forever and never opens a picker again
@@ -239,13 +240,14 @@ class PanelsPlugin(private val activity: Activity) : Plugin(activity) {
     @Command
     fun show(invoke: Invoke) {
         val a = invoke.parseArgs(LabelArgs::class.java)
-        onUi(invoke) { panel(a.label).visibility = View.VISIBLE; shown.add(a.label); null }
+        onUi(invoke) { panel(a.label).apply { onResume(); visibility = View.VISIBLE }; shown.add(a.label); null }
     }
 
+    // GONE alone leaves the page drawing at full speed (and "visible" to itself); paused, it stops drawing.
     @Command
     fun hide(invoke: Invoke) {
         val a = invoke.parseArgs(LabelArgs::class.java)
-        onUi(invoke) { panel(a.label).visibility = View.GONE; shown.remove(a.label); null }
+        onUi(invoke) { panel(a.label).apply { visibility = View.GONE; onPause() }; shown.remove(a.label); null }
     }
 
     @Command
@@ -275,7 +277,7 @@ class PanelsPlugin(private val activity: Activity) : Plugin(activity) {
     @Command
     fun pause(invoke: Invoke) {
         val a = invoke.parseArgs(LabelArgs::class.java)
-        onUi(invoke) { panel(a.label).onPause(); null }
+        onUi(invoke) { panel(a.label).onPause(); null } // with the view hidden: it stops drawing, timers slow, JS still runs
     }
 
     @Command
@@ -347,6 +349,12 @@ class PanelsPlugin(private val activity: Activity) : Plugin(activity) {
         launcher.launch(intent)
     }
 
+    /** The files a picker returned: several in clipData, one in data. */
+    private fun picked(data: Intent?): List<Uri> {
+        val clips = data?.clipData ?: return listOfNotNull(data?.data)
+        return (0 until clips.itemCount).map { clips.getItemAt(it).uri }
+    }
+
     /** A copy of `uri` in `dir`, under its shown name made safe and free. Other apps' files are only lent to us. */
     private fun copy(uri: Uri, dir: File): File {
         val shown = activity.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
@@ -370,9 +378,7 @@ class PanelsPlugin(private val activity: Activity) : Plugin(activity) {
         activity.runOnUiThread {
             try {
                 launch(intent) { r ->
-                    val data = r.data
-                    val clips = data?.clipData
-                    val uris = if (clips != null) (0 until clips.itemCount).map { clips.getItemAt(it).uri } else listOfNotNull(data?.data)
+                    val uris = picked(r.data)
                     Thread { // a big file takes a while to copy
                         try {
                             invoke.resolve(JSObject().apply { put("value", JSONArray(uris.map { copy(it, File(a.dir)).absolutePath })) })

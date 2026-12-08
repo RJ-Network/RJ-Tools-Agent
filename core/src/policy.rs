@@ -117,6 +117,7 @@ pub fn safe_filename(suggested: &str) -> String {
 /// Extensions Windows runs, installs, mounts or follows when such a file is opened, plus the Office types
 /// whose name says they carry macros or add-ins. Not complete: older Office formats that can also hold
 /// macros (for example .doc and .xls), OneNote, disk image .wim, archives and web pages are not listed.
+/// Android's packages are here too: on a phone one tap on such a file starts installing it.
 const RUNS_WHEN_OPENED: &[&str] = &[
     "exe", "com", "scr", "pif", "cpl", "dll", "sys", "drv", "ocx", "msi", "msp", "mst", "msu", "msix", "msixbundle", "appx", "appxbundle",
     "appinstaller", "application", "appref-ms", "gadget", "vsix", "xbap", "diagcab", "bat", "cmd", "ps1", "ps1xml", "ps2", "ps2xml", "psc1",
@@ -124,7 +125,7 @@ const RUNS_WHEN_OPENED: &[&str] = &[
     "wsf", "wsc", "wsh", "sct", "msc", "hta", "jar", "jnlp", "py", "pyw", "pyz", "pyzw", "pl", "rb", "sh", "lnk", "url", "website", "scf",
     "shb", "shs", "library-ms", "search-ms", "searchconnector-ms", "settingcontent-ms", "theme", "themepack", "deskthemepack", "inf", "ins",
     "isp", "reg", "crt", "cer", "der", "chm", "hlp", "iso", "img", "vhd", "vhdx", "docm", "dotm", "xlsm", "xltm", "xlam", "xll", "wll", "xla",
-    "pptm", "potm", "ppam", "ppsm", "sldm", "mde", "ade", "adp", "accde", "mda", "mdb",
+    "pptm", "potm", "ppam", "ppsm", "sldm", "mde", "ade", "adp", "accde", "mda", "mdb", "apk", "apks", "xapk", "apkm",
 ];
 
 /// May opening a file of this name run something? Used to refuse the user's panel downloads (not the agent's `download` call). Windows ignores
@@ -341,9 +342,12 @@ pub fn oldest_to_sleep(live: &[(String, u64)], max: usize) -> Vec<String> {
     by_age.iter().take(live.len().saturating_sub(max)).map(|(id, _)| id.clone()).collect()
 }
 
-/// Without WebView profiles two accounts would share cookies, so a second panel is refused.
-pub fn second_panel_refusal(multi_profile: bool, open: usize) -> Option<&'static str> {
-    (!multi_profile && open >= 1).then_some("WebView di HP ini belum mendukung profil terpisah. Perbarui Android System WebView.")
+/// Without WebView profiles every panel shares one cookie store. It belongs to the profile that used it first
+/// (`owner`, empty if none) until that profile is deleted; closing the panel or restarting does not free it.
+pub fn shared_store_refusal(multi_profile: bool, owner: &str, profile: &str) -> Option<&'static str> {
+    (!multi_profile && !owner.is_empty() && owner != profile).then_some(
+        "WebView di HP ini belum mendukung profil terpisah, jadi panel hanya untuk satu akun sampai akun itu keluar atau dihapus. Perbarui Android System WebView.",
+    )
 }
 
 #[cfg(test)]
@@ -380,10 +384,20 @@ mod tests {
     }
 
     #[test]
-    fn second_panel_needs_multi_profile() {
-        assert_eq!(second_panel_refusal(true, 3), None);
-        assert_eq!(second_panel_refusal(false, 0), None);
-        assert!(second_panel_refusal(false, 1).unwrap().contains("profil terpisah"));
+    fn shared_store_belongs_to_one_profile_until_it_is_deleted() {
+        assert_eq!(shared_store_refusal(true, "a", "b"), None);
+        assert_eq!(shared_store_refusal(false, "", "b"), None);
+        assert_eq!(shared_store_refusal(false, "a", "a"), None);
+        // A closed panel or a restart does not free the store: only deleting a's profile does.
+        assert!(shared_store_refusal(false, "a", "b").unwrap().contains("profil terpisah"));
+    }
+
+    #[test]
+    fn android_packages_count_as_programs() {
+        for name in ["a.apk", "a.APKS", "a.xapk", "a.apkm"] {
+            assert!(runs_when_opened(name), "{name}");
+        }
+        assert!(!runs_when_opened("apk.txt"));
     }
     fn u(s: &str) -> Url {
         Url::parse(s).unwrap()

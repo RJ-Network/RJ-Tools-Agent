@@ -1649,6 +1649,8 @@ export function init() {
   // Below 880px the account list becomes a rail of avatars, as the prototype has it; wider, the user's choice.
   const onNarrow = () => { if (ui.state && !ui.frozen) applyRail(narrow.matches || localStorage.getItem('rj-rail') === 'mini'); };
   const listeners = [
+    // On a phone the grid is hidden, so turning the phone or opening the keyboard reaches the panel only here.
+    [window, 'resize', () => { if (PHONE) placeSoon(); }],
     [document, 'click', onClick], [document, 'keydown', onKeyDown], [window, 'popstate', onPanelBack], [document, 'contextmenu', onContextMenu], [dark, 'change', onTheme], [narrow, 'change', onNarrow],
     [$('search'), 'input', e => update({ search: e.target.value })],
     [window, 'pointermove', onMarqueeMove], [window, 'pointerup', endMarquee], [window, 'pointercancel', endMarquee],
