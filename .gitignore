@@ -90,6 +90,7 @@
 !/tests/pages/app-attack.html
 !/tests/pages/app.html
 !/tests/pages/hp-links.html
+!/tests/pages/hp-tabel.html
 !/tests/pages/attack.html
 !/tests/pages/panel.html
 !/tests/e2e/ports.ps1

@@ -204,8 +204,16 @@ pub fn read_tables(app: &AppHandle, account: &str) -> Result<Vec<Vec<Vec<String>
   .map(t => [...t.rows].slice(0, 5000).map(r => [...r.cells].slice(0, 100).map(c => c.innerText.replace(/\s+/g, ' ').trim().slice(0, 2000))))
   .filter(rows => rows.some(cells => cells.length))"#;
     let view = view(app, account).map_err(|d| d.message)?;
-    let world = World::open(&view).map_err(|d| d.message)?;
-    serde_json::from_value(world.eval(TABLES).map_err(|d| d.message)?).map_err(|e| e.to_string())
+    #[cfg(target_os = "android")]
+    {
+        // shortcut: tanpa dunia terisolasi di Android, skrip halaman bisa mengubah prototipe; pindah ke addDocumentStartJavaScript di tahap 3
+        serde_json::from_str(&view.evaluate(TABLES)?).map_err(|e| e.to_string())
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let world = World::open(&view).map_err(|d| d.message)?;
+        serde_json::from_value(world.eval(TABLES).map_err(|d| d.message)?).map_err(|e| e.to_string())
+    }
 }
 
 /// Elements are searched through open shadow roots too. A closed shadow root or a cross-site frame

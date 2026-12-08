@@ -54,6 +54,14 @@ blob=$(app "return (await invoke('get_state')).notices.filter(n => n.includes('b
 [[ "|$files" == *"|uji-hp.txt|"* && "|$files" == *"|uji-hp (2).txt|"* && "$files" == *"uji-naik.txt"* && "$files" != *"uji-blob"* ]] \
   && [ -z "$outside" ] && [ "$done" -ge 3 ] && [ "$blob" -ge 1 ] && ok unduh || bad unduh "files=$files outside=$outside done=$done blob=$blob"
 
+# data: a table on the panel's page is kept and read the same as on the PC (tests/e2e/data.mjs).
+panel "location.href = '/hp-tabel.html'; return 1" "hp-links" > /dev/null; sleep 3
+table=$(app "for (const t of (await invoke('get_state')).tables.filter(t => t.name === 'Tabel HP')) await invoke('delete_table', { id: t.id });
+  const rows = await invoke('add_table', { name: 'Tabel HP', account: '$id', index: 1 });
+  const t = (await invoke('get_state')).tables.find(t => t.name === 'Tabel HP');
+  const got = JSON.stringify([rows, await invoke('get_table', { id: t.id })]); await invoke('delete_table', { id: t.id }); return got" 2>&1)
+[ "$table" = '"[2,[[\"Produk\",\"Harga\"],[\"Kopi, susu\",\"=1+1\"]]]"' ] && ok data || bad data "table=$table"
+
 # latar: after the home screen and back, the panel is still live.
 adb shell input keyevent KEYCODE_HOME; sleep 2
 adb shell am start -n local.rjtools.app/.MainActivity > /dev/null; sleep 2
