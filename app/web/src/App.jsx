@@ -45,11 +45,11 @@ function Seg({ view }) {
   const first = useRef(true);
   useLayoutEffect(() => {
     if (!preset) return;
-    clipIndicator(thumb.current, root.current.querySelector('[aria-pressed="true"]'), { animate: !first.current, radius: 99 });
+    clipIndicator(thumb.current, root.current.querySelector('[aria-pressed="true"]'), { animate: !first.current, radius: 8 });
     first.current = false;
   }, [preset]);
   useEffect(() => {
-    const redraw = () => clipIndicator(thumb.current, root.current.querySelector('[aria-pressed="true"]'), { animate: false, radius: 99 });
+    const redraw = () => clipIndicator(thumb.current, root.current.querySelector('[aria-pressed="true"]'), { animate: false, radius: 8 });
     const observer = new ResizeObserver(redraw);
     observer.observe(root.current);
     document.fonts?.ready.then(redraw);
@@ -615,7 +615,7 @@ function Agents({ state }) {
       <div className="tcard">
         <div className="tcard__top"><p className="muted">Log agent, terbaru di atas. Tanpa isi ketikan; disimpan 30 hari.</p><Find value={find} set={setFind} label="Cari di log agent" /></div>
         <Table id="agent-log" cols={LOG_COLS} label="Log agent" empty={ui.log && !log.length && (q ? 'Tidak ada baris yang cocok.' : 'Belum ada.')}>
-          {log.slice(0, 500).map((e, i) => <Row cols={LOG_COLS} key={`${e.time}-${i}`} cells={[when(e.time), e.agent, e.account || '-', e.tool, <span className="tbl__clip">{e.domain || '-'}</span>, <span data-result={e.result}>{e.result}</span>]} />)}
+          {log.slice(0, 500).map((e, i) => <Row cols={LOG_COLS} key={`${e.time}-${i}`} cells={[when(e.time), e.agent, e.account || '-', e.tool, <span className="tbl__clip">{e.domain || '-'}</span>, <Pill tone={e.result === 'ok' ? 'good' : e.result === 'mulai' ? 'info' : 'warn'}>{e.result}</Pill>]} />)}
         </Table>
       </div>
       <div className="tcard agent-info">

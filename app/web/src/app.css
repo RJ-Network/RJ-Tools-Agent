@@ -432,7 +432,6 @@ body[data-room] :is(#grid, #pending, #rail) { display: none !important; }
 .tbl__tools { display: flex; justify-content: flex-end; gap: 4px; }
 .tbl__empty { padding: 18px 10px; }
 .tbl .cell__text { display: flex; flex-direction: column; min-width: 0; }
-.tbl [data-result]:not([data-result="ok"], [data-result="mulai"]) { color: var(--warn); }
 .tbl-scroll { min-width: 0; max-height: 60vh; overflow: auto; border-radius: 12px; box-shadow: inset 0 0 0 1px var(--line); }
 .tbl-scroll .tbl { width: max-content; min-width: 100%; }
 @media (max-width: 1240px) { .tbl__row { grid-template-columns: var(--c1); } .tbl [data-hide="1240"] { display: none; } }
@@ -497,6 +496,41 @@ body[data-room] :is(#grid, #pending, #rail) { display: none !important; }
 .rec-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--bad); animation: rec-blink 1.2s steps(2, jump-none) infinite; }
 @keyframes rec-blink { 50% { opacity: .25; } }
 @media (prefers-reduced-motion: reduce) { .rec-dot { animation: none; } }
+
+/* ---------- the FigCraft desktop screens (Terang/Gelap 04-13), measured: 10px buttons, 20px pills without a
+   dot, tables with an 11px head and 44px rows, filled search fields, and tool cards that reach the status bar.
+   The phone keeps its own rules below. ---------- */
+:root:not([data-device="hp"]) {
+  & :is(.btn, .btn--sm) { border-radius: 10px; }
+  & .seg { border-radius: 10px; }
+  & .seg button { border-radius: 8px; }
+  & .pill { height: 20px; padding: 0 8px; border-radius: 10px; font-size: var(--fs-2xs); }
+  & .pill::before { display: none; }
+  & .room :is(.input, .select, .textarea) { border-radius: 10px; background-color: var(--card-2); box-shadow: none; font-size: var(--fs-md); font-weight: 400; }
+  & .room :is(.input, .select) { height: 36px; min-height: 36px; }
+  & .room :is(.input, .select, .textarea):focus { box-shadow: inset 0 0 0 1.5px var(--accent), 0 0 0 4px var(--accent-soft); }
+  & .room .input.is-bad { box-shadow: inset 0 0 0 1.5px var(--bad); }
+  & .seg { box-shadow: none; }
+  & .pagehead h1 { font-weight: 600; }
+  & .tbl__row [role="cell"] b { font-weight: 600; }
+  & .tbl-scroll { border-radius: 0; box-shadow: none; }
+  & .room > :is(.tcard:first-child, .rsplit) { flex: 1 0 auto; }
+  & .rsplit { align-items: stretch; }
+  & :is(.tcard, .rsplit__list, .rsplit__detail) { gap: 12px; padding: 16px; }
+  & .tbl__row { gap: 16px; min-height: 44px; padding: 4px 16px; }
+  & .tbl__row:not(.tbl__head) > [role="cell"] { color: var(--ink-2); font-size: var(--fs-md); font-weight: 400; }
+  & .tbl__row:not(.tbl__head) > [role="cell"]:first-child { color: var(--ink); font-weight: 600; }
+  & .tbl__head { min-height: 32px; font-size: var(--fs-2xs); font-weight: 600; letter-spacing: 0; }
+  & .rsplit__item[aria-current="true"] { box-shadow: none; }
+  & .rsplit__item[aria-current="true"] .meta b { color: var(--accent-text); }
+  & .rsplit__icon { width: 20px; height: 20px; background: none; }
+  & .rsplit__icon svg { width: 16px; height: 16px; }
+  & .rsplit__detail .dhead { padding-bottom: 14px; border-bottom: 1px solid var(--line); }
+  & .dhead h2 { font-size: var(--fs-2xl); font-weight: 600; }
+  & .rsteps li { font-size: var(--fs-md); }
+  & .rsteps__n { background: var(--accent-soft); color: var(--accent-text); font-weight: 600; }
+  & .rsteps__target { font-family: inherit; font-size: var(--fs-md); }
+}
 
 /* ---------- phone (Android): the FigCraft "HP" screens. Bottom bar instead of the dock, one column, sheets ---------- */
 :root[data-device="hp"] {
