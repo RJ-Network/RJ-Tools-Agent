@@ -504,6 +504,15 @@ fn profile_remains(engine_dir: &std::path::Path, profile: &str) -> bool {
 /// Delete profiles queued by logout and delete. What cannot be removed now stays queued for the next start.
 pub fn empty_trash(app: &AppHandle) -> Result<(), String> {
     let shared = app.state::<Shared>();
+    // Off Windows no engine profile is ever written to disk, so there is nothing to delete or retry.
+    if cfg!(not(windows)) {
+        lock(&shared.store).change(|s| {
+            s.trash.clear();
+            Ok(())
+        })?;
+        changed(app);
+        return Ok(());
+    }
     let queued = lock(&shared.store).state.trash.clone();
     let mut failure = None;
     for profile in queued {
