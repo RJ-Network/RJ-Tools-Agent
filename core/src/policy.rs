@@ -319,9 +319,72 @@ pub fn free_path(dir: &Path, name: &str, reserved: &dyn Fn(&Path) -> bool) -> Pa
     candidate
 }
 
+/// Android: a full path to an existing file inside the app's own storage `root`. No drive table there,
+/// so instead of `local_path` the file system itself resolves `..` and links, then the result must lie in `root`.
+pub fn local_path_in(text: &str, root: &Path) -> Result<PathBuf, PathRefusal> {
+    let path = Path::new(text);
+    if !path.is_absolute() {
+        return Err(PathRefusal::NotFull);
+    }
+    let real = std::fs::canonicalize(path).map_err(|_| PathRefusal::Unreadable)?;
+    let root = std::fs::canonicalize(root).map_err(|_| PathRefusal::Unreadable)?;
+    if real.starts_with(&root) { Ok(real) } else { Err(PathRefusal::NotLocal) }
+}
+
+/// Live panels a phone keeps at once (§5.7); the oldest one sleeps to make room.
+pub const PHONE_LIVE_MAX: usize = 4;
+
+/// Which of `live` (account id, last shown) must sleep so at most `max` stay live, oldest first.
+pub fn oldest_to_sleep(live: &[(String, u64)], max: usize) -> Vec<String> {
+    let mut by_age: Vec<&(String, u64)> = live.iter().collect();
+    by_age.sort_by_key(|(_, shown)| *shown);
+    by_age.iter().take(live.len().saturating_sub(max)).map(|(id, _)| id.clone()).collect()
+}
+
+/// Without WebView profiles two accounts would share cookies, so a second panel is refused.
+pub fn second_panel_refusal(multi_profile: bool, open: usize) -> Option<&'static str> {
+    (!multi_profile && open >= 1).then_some("WebView di HP ini belum mendukung profil terpisah. Perbarui Android System WebView.")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn private_path_inside_root_is_accepted() {
+        let root = std::env::temp_dir().join("rj-root-in");
+        std::fs::create_dir_all(root.join("bahan")).unwrap();
+        let f = root.join("bahan/a.png");
+        std::fs::write(&f, b"x").unwrap();
+        assert!(local_path_in(f.to_str().unwrap(), &root).is_ok());
+    }
+
+    #[test]
+    fn private_path_escaping_root_is_refused() {
+        let root = std::env::temp_dir().join("rj-root-out");
+        std::fs::create_dir_all(root.join("bahan")).unwrap();
+        let out = std::env::temp_dir().join("rj-luar.png");
+        std::fs::write(&out, b"x").unwrap();
+        assert_eq!(local_path_in(out.to_str().unwrap(), &root), Err(PathRefusal::NotLocal));
+        let up = format!("{}/bahan/../../rj-luar.png", root.display());
+        assert_eq!(local_path_in(&up, &root), Err(PathRefusal::NotLocal));
+        assert_eq!(local_path_in("bahan/a.png", &root), Err(PathRefusal::NotFull));
+    }
+
+    #[test]
+    fn oldest_live_panels_sleep_first() {
+        let live: Vec<(String, u64)> = [("a", 30), ("b", 10), ("c", 50), ("d", 20), ("e", 40)].iter().map(|(i, t)| (i.to_string(), *t)).collect();
+        assert_eq!(oldest_to_sleep(&live, PHONE_LIVE_MAX), vec!["b"]);
+        assert_eq!(oldest_to_sleep(&live, 2), vec!["b", "d", "a"]);
+        assert!(oldest_to_sleep(&live, 5).is_empty());
+    }
+
+    #[test]
+    fn second_panel_needs_multi_profile() {
+        assert_eq!(second_panel_refusal(true, 3), None);
+        assert_eq!(second_panel_refusal(false, 0), None);
+        assert!(second_panel_refusal(false, 1).unwrap().contains("profil terpisah"));
+    }
     fn u(s: &str) -> Url {
         Url::parse(s).unwrap()
     }
