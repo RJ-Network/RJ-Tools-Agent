@@ -4,6 +4,7 @@ import * as G from '../../ui/grid.js';
 import { gsap } from 'gsap';
 import { Flip } from 'gsap/Flip';
 import { dealCards, motionDur, shake } from './demo/motion';
+import { helpSection } from './help.js';
 
 // Theme values, copied as they are: the exit from components/kit.tsx (PageSwap), the toast exit from
 // components/Overlays.tsx, and the card board's FLIP and drag from pages/Prescriptions.tsx.
@@ -527,6 +528,11 @@ export async function dialogClosed() {
   asking = managing;
   ui.frozen = managing;
   await refresh(true);
+}
+
+/** Bantuan: Tentang RJ Tools and Cara penggunaan in the shared dialog, so the panels hide behind it as for any dialog. */
+function openHelp(tab, section) {
+  return ask({ title: 'Bantuan', ok: 'Tutup', info: true, wide: true, fields: [{ name: 'help', type: 'help', tab, section }], submit: async () => {} });
 }
 
 // ---------- account manager ----------
@@ -1298,6 +1304,8 @@ const actions = {
   popup: async a => { await invoke('panel_action', { id: a.id, action: 'popup' }); await refresh(); },
   'dismiss-popup': async a => { await invoke('panel_action', { id: a.id, action: 'dismiss-popup' }); await refresh(); },
   reveal: (_, id) => invoke('reveal_download', { id: Number(id) }),
+  help: (_, id) => openHelp('usage', helpSection(id ?? ui.tab)),
+  about: () => openHelp('about', helpSection(ui.tab)),
   settings: () => ask({
     title: 'Pengaturan', ok: 'Simpan',
     text: `Folder unduhan berlaku langsung; unduhan yang sedang berjalan tidak pindah. Folder data berlaku setelah RJ Tools ditutup dan dibuka lagi: isinya (akun, sesi login, log) disalin ke folder baru yang harus kosong, dan folder lama tidak dihapus. Data sekarang di ${ui.state?.dataDir ?? ''}. Folder Startup Windows ditolak.`,

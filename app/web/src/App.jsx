@@ -6,6 +6,7 @@ import { gsap } from 'gsap';
 import { Icon } from './demo/Icons';
 import { clipIndicator, flash, growIn, initMagnetic, motionDur, popIn, pressPop, revealCards, revealList, shake } from './demo/motion';
 import { chatKeyAction, chatStatusText } from './chat';
+import { ABOUT, HELP } from './help.js';
 import { Manager } from './Manager';
 import { DAYS, G, TOAST_OUT, bindStep, ghostOut, cancelDialog, charCount, closeDialog, closeMenu, hpList, PHONE, releasePanel, stepPanel, columnsOf, rowsOf, connect, connectDialog, invoke, pill, connectMenu, dialogClosed, init, saveSite, status, stillFor, submitDialog, toggleTheme, ui, update } from './controller';
 
@@ -690,7 +691,7 @@ const menuProps = { role: 'menuitem', tabIndex: -1 };
 /** Palet perintah (Ctrl+K): scripts, materials, tools, commands and accounts in one filtered list, grouped
  *  as in the prototype. Its rows are the same data-tab / data-do buttons as elsewhere, so the shell's click
  *  handler runs them. */
-const COMMANDS = [['add', 'Tambah akun'], ['search', 'Cari akun'], ['mgr-open', 'Kelola akun'], ['site-add', 'Tambah platform'], ['script-add', 'Tambah skrip'], ['record-start', 'Rekam aksi'], ['task-agent', 'Tambah tugas untuk agent'], ['material-add', 'Tambah bahan'], ['table-add', 'Tambah tabel'], ['rail', 'Lipat atau lebarkan sidebar'], ['stop-all', 'Stop semua agent'], ['resume-all', 'Lanjutkan semua agent'], ['settings', 'Pengaturan'], ['chat', 'Obrolan agent'], ['agent-settings', 'Pengaturan agent']];
+const COMMANDS = [['add', 'Tambah akun'], ['search', 'Cari akun'], ['mgr-open', 'Kelola akun'], ['site-add', 'Tambah platform'], ['script-add', 'Tambah skrip'], ['record-start', 'Rekam aksi'], ['task-agent', 'Tambah tugas untuk agent'], ['material-add', 'Tambah bahan'], ['table-add', 'Tambah tabel'], ['rail', 'Lipat atau lebarkan sidebar'], ['stop-all', 'Stop semua agent'], ['resume-all', 'Lanjutkan semua agent'], ['settings', 'Pengaturan'], ['chat', 'Obrolan agent'], ['agent-settings', 'Pengaturan agent'], ['help', 'Cara penggunaan'], ['about', 'Tentang RJ Tools']];
 function Palette({ state }) {
   const node = useRef(null), input = useRef(null);
   const [query, setQuery] = useState('');
@@ -1019,7 +1020,9 @@ function DialogFields({ fields, categories }) {
   const chosen = ui.state?.sites.find(s => s.id === site);
   return (
     <>
-      {fields.map(f => f.type === 'cookies'
+      {fields.map(f => f.type === 'help'
+        ? <HelpView tab={f.tab} section={f.section} key={f.name} />
+        : f.type === 'cookies'
         ? <CookieBox name={f.name} label={f.label} key={f.name} />
         : f.type === 'password'
         ? <label className="field" key={f.name}><span>{f.label}</span><input className="input" type="password" name={f.name} maxLength={f.max ?? 256} autoComplete="new-password" placeholder={f.placeholder ?? ''} /></label>
@@ -1049,6 +1052,41 @@ function DialogFields({ fields, categories }) {
   );
 }
 
+/** Bantuan's body: Tentang RJ Tools, or Cara penggunaan with one section per menu (text from help.js). */
+function HelpView({ tab: startTab, section: startSection }) {
+  const [tab, setTab] = useState(startTab);
+  const [section, setSection] = useState(startSection);
+  const body = useRef(null), list = useRef(null);
+  const s = HELP.find(x => x.id === section);
+  useLayoutEffect(() => { revealList([...body.current.children], { y: 10, stagger: 0.04 }); }, [tab, section]);
+  useLayoutEffect(() => { if (tab === 'usage') list.current?.querySelector('[aria-current="true"]')?.scrollIntoView({ block: 'nearest' }); }, [tab]);
+  return (
+    <div className="help">
+      <Segmented items={[['about', 'Tentang RJ Tools'], ['usage', 'Cara penggunaan']]} value={tab} onPick={setTab} label="Bagian bantuan" />
+      {tab === 'about'
+        ? <div className="help__body" ref={body}>
+            <h3><Icon name="logo" />{`RJ Tools Agent ${ABOUT.version}`}</h3>
+            <p>{ABOUT.intro}</p>
+            <ul>{ABOUT.points.map(p => <li key={p}>{p}</li>)}</ul>
+            <h4>Pintasan keyboard</h4>
+            <dl className="help__keys">{ABOUT.keys.map(([k, v]) => <div key={k}><dt><kbd>{k}</kbd></dt><dd>{v}</dd></div>)}</dl>
+          </div>
+        : <div className="help__usage">
+            <nav className="help__nav" aria-label="Menu" ref={list}>
+              {HELP.map(x => <button type="button" className="help__link" aria-current={x.id === section} onClick={() => setSection(x.id)} key={x.id}>{x.title}</button>)}
+            </nav>
+            <div className="help__body" ref={body} key={section} aria-live="polite">
+              <h3>{s.title}</h3>
+              <p>{s.intro}</p>
+              <ol>{s.steps.map(t => <li key={t}>{t}</li>)}</ol>
+              <h4>Tombol dan menu</h4>
+              <p className="help__chips">{s.buttons.map(b => <span className="pill" key={b}>{b}</span>)}</p>
+            </div>
+          </div>}
+    </div>
+  );
+}
+
 /** The demo's modal, on a native <dialog> so focus stays trapped and the page behind stays inert. */
 function Dialog() {
   const node = useRef(null), d = ui.dialog;
@@ -1067,7 +1105,7 @@ function Dialog() {
     return () => cancelAnimationFrame(frame);
   }, [d?.key]);
   return (
-    <dialog id="dialog" className="modal" aria-labelledby="dialog-title" ref={node} onCancel={cancelDialog} onClose={dialogClosed}>
+    <dialog id="dialog" className={`modal${d?.wide ? ' modal--wide' : ''}`} aria-labelledby="dialog-title" ref={node} onCancel={cancelDialog} onClose={dialogClosed}>
       <form method="dialog" id="dialog-form" onSubmit={submitDialog}>
         <div className="modal__head"><div style={{ flex: 1, minWidth: 0 }}><h2 id="dialog-title">{d?.title}</h2><p id="dialog-text" hidden={!d?.text}>{d?.text}</p></div><button type="button" className="ibtn ibtn--flat ibtn--sm" aria-label="Tutup" disabled={ui.submitting} onClick={closeDialog}><Icon name="close" /></button></div>
         <div className="modal__body">
@@ -1078,7 +1116,7 @@ function Dialog() {
           <p id="dialog-error" role="alert">{ui.dialogError}</p>
         </div>
         <div className="modal__foot">
-          <button type="button" className="btn" id="dialog-cancel" hidden={Boolean(d?.target)} disabled={ui.submitting} onClick={closeDialog}>Batal</button>
+          <button type="button" className="btn" id="dialog-cancel" hidden={Boolean(d?.target || d?.info)} disabled={ui.submitting} onClick={closeDialog}>Batal</button>
           <button type="submit" className={`btn magnetic ${d?.danger ? 'btn--primary is-danger' : 'btn--primary'}`} id="dialog-ok" disabled={ui.submitting}>{d?.ok}</button>
         </div>
       </form>
@@ -1124,6 +1162,7 @@ function Dock({ state }) {
       <span className="tooldock__space" />
       {item('panel', ui.mini ? 'Lebarkan sidebar' : 'Lipat sidebar', { id: 'rail', 'data-do': 'rail', 'aria-expanded': !ui.mini, hidden: ui.tab !== 'accounts' })}
       {item(darkNow ? 'sun' : 'moon', darkNow ? 'Mode terang' : 'Mode gelap', { id: 'theme', onClick: e => toggleTheme(e.currentTarget) })}
+      {item('help', 'Bantuan', { id: 'help', 'data-do': 'help' })}
       {item('gear', 'Pengaturan', { id: 'settings', 'data-do': 'settings' })}
     </nav>
   );
@@ -1203,6 +1242,7 @@ function MoreSheet({ open, setMore }) {
         <div className="moresheet__grid">
           {MORE.map(([id, text]) => <span key={id}>{tile(TOOL_ICON[id], text, { 'data-tab': id, 'aria-current': ui.tab === id ? 'page' : undefined })}</span>)}
           {tile(darkNow ? 'sun' : 'moon', darkNow ? 'Mode terang' : 'Mode gelap', { onClick: e => { toggleTheme(e.currentTarget); close(); } })}
+          {tile('help', 'Bantuan', { 'data-do': 'help' })}
           {tile('gear', 'Pengaturan', { 'data-do': 'settings' })}
         </div>
       </div>
@@ -1274,6 +1314,7 @@ function Head({ state }) {
         <HeadTools state={state} />
         <span className="head__sep" aria-hidden="true" />
         <HeadButton icon="chat" text="Obrolan agent" primary={ui.chat} data-do="chat" aria-expanded={ui.chat} aria-controls="chat" />
+        <button type="button" className="ibtn ibtn--sm" data-do="help" data-id={ui.tab} aria-label={`Cara penggunaan ${TABS.find(([id]) => id === ui.tab)[1]}`} title="Cara penggunaan"><Icon name="help" /></button>
       </div>
     </header>
   );
