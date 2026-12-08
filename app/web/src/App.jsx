@@ -1117,6 +1117,88 @@ function Dock({ state }) {
   );
 }
 
+/** On a phone the dock becomes a bottom bar: four tools and "Lain", which opens a sheet with the rest. */
+export const PHONE = /Android/i.test(navigator.userAgent);
+if (PHONE) document.documentElement.dataset.device = 'hp';
+const NAV = [['accounts', 'Akun'], ['tasks', 'Tugas'], ['materials', 'Bahan'], ['data', 'Data']];
+const MORE = [['sites', 'Platform'], ['scripts', 'Skrip'], ['downloads', 'Unduhan'], ['agents', 'Agent']];
+
+function BottomNav({ state, more, setMore }) {
+  const bar = useRef(null), thumb = useRef(null), first = useRef(true);
+  const inMore = MORE.some(([id]) => id === ui.tab);
+  const counts = { accounts: state?.accounts.length, tasks: state?.tasks?.filter(t => t.status === 'antre' || t.status === 'dikerjakan').length };
+  const move = animate => {
+    const at = bar.current.querySelector('[aria-current="page"]');
+    if (!at) return;
+    const to = { x: at.offsetLeft, width: at.offsetWidth, opacity: 1 };
+    if (animate) gsap.to(thumb.current, { ...to, duration: motionDur(0.5), ease: 'expo.out', overwrite: true });
+    else gsap.set(thumb.current, to);
+  };
+  useLayoutEffect(() => { move(!first.current); first.current = false; }, [ui.tab]);
+  useEffect(() => {
+    const observer = new ResizeObserver(() => move(false));
+    observer.observe(bar.current);
+    return () => observer.disconnect();
+  }, []);
+  return (
+    <nav className="botnav" aria-label="Alat" ref={bar}>
+      <span className="botnav__thumb" ref={thumb} aria-hidden="true" />
+      {NAV.map(([id, text]) => (
+        <button type="button" className="botnav__btn" data-tab={id} aria-current={ui.tab === id ? 'page' : undefined} key={id}>
+          <Icon name={TOOL_ICON[id]} /><span>{text}</span>
+          {Boolean(counts[id]) && <span className="botnav__count">{counts[id]}</span>}
+        </button>
+      ))}
+      <button type="button" className="botnav__btn" aria-current={inMore ? 'page' : undefined} aria-haspopup="dialog" aria-expanded={more} onClick={() => setMore(true)}>
+        <Icon name="more" /><span>{inMore ? MORE.find(([id]) => id === ui.tab)[1] : 'Lain'}</span>
+      </button>
+    </nav>
+  );
+}
+
+/** "Alat lain": the dim backdrop fades, the sheet rises, its tiles pop in; closing plays it backwards. */
+function MoreSheet({ open, setMore }) {
+  const [shown, setShown] = useState(open);
+  const sheet = useRef(null), dim = useRef(null);
+  const darkNow = ui.theme === 'gelap';
+  useEffect(() => { if (open) setShown(true); }, [open]);
+  useLayoutEffect(() => {
+    if (!shown || !sheet.current) return;
+    if (open) {
+      gsap.fromTo(dim.current, { opacity: 0 }, { opacity: 1, duration: motionDur(0.25) });
+      gsap.fromTo(sheet.current, { yPercent: 100 }, { yPercent: 0, duration: motionDur(0.5), ease: 'expo.out' });
+      revealList([...sheet.current.querySelectorAll('.moresheet__tile')], { y: 12, stagger: 0.03 });
+      sheet.current.querySelector('.moresheet__tile')?.focus();
+    } else {
+      gsap.to(dim.current, { opacity: 0, duration: motionDur(0.2) });
+      gsap.to(sheet.current, { yPercent: 100, duration: motionDur(0.3), ease: 'power2.in', onComplete: () => setShown(false) });
+    }
+  }, [open, shown]);
+  useEffect(() => {
+    if (!open) return;
+    const key = e => e.key === 'Escape' && setMore(false);
+    document.addEventListener('keydown', key);
+    return () => document.removeEventListener('keydown', key);
+  }, [open]);
+  if (!shown) return null;
+  const close = () => setMore(false);
+  const tile = (icon, label, props) => <button type="button" className="moresheet__tile" onClick={close} {...props}><Icon name={icon} /><span>{label}</span></button>;
+  return (
+    <div className="moresheet" role="dialog" aria-modal="true" aria-label="Alat lain">
+      <div className="moresheet__dim" ref={dim} onClick={close} />
+      <div className="moresheet__sheet" ref={sheet}>
+        <span className="moresheet__grip" aria-hidden="true" />
+        <h2>Alat lain</h2>
+        <div className="moresheet__grid">
+          {MORE.map(([id, text]) => <span key={id}>{tile(TOOL_ICON[id], text, { 'data-tab': id, 'aria-current': ui.tab === id ? 'page' : undefined })}</span>)}
+          {tile(darkNow ? 'sun' : 'moon', darkNow ? 'Mode terang' : 'Mode gelap', { onClick: e => { toggleTheme(e.currentTarget); close(); } })}
+          {tile('gear', 'Pengaturan', { 'data-do': 'settings' })}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 const HEADS = {
   accounts: 'Panel akun di grid. Klik nama akun untuk tindakan, seret kepala panel untuk mengurutkan.',
   sites: 'Alamat awal dan domain tiap platform. Akun baru tinggal memilih platformnya.',
@@ -1216,12 +1298,14 @@ function useEntrance(root) {
     timeline.fromTo(q('.tooldock'), { x: -90 }, { x: 0, duration: motionDur(0.8), ease: 'expo.out', clearProps: 'transform' });
     timeline.fromTo(q('.tooldock__btn, .tooldock__logo'), { opacity: 0, scale: 0.6 }, { opacity: 1, scale: 1, duration: motionDur(0.45), ease: 'back.out(2.4)', stagger: motionDur(0.03), clearProps: 'transform,opacity' }, motionDur(0.15));
     timeline.fromTo(q('.pagehead'), { y: -14, opacity: 0 }, { y: 0, opacity: 1, duration: motionDur(0.6), ease: 'expo.out', clearProps: 'transform,opacity' }, motionDur(0.1));
+    if (PHONE) timeline.fromTo(q('.botnav'), { y: 90 }, { y: 0, duration: motionDur(0.8), ease: 'expo.out', clearProps: 'transform' }, 0);
     timeline.fromTo(q('.status'), { y: 24, opacity: 0 }, { y: 0, opacity: 1, duration: motionDur(0.6), ease: 'expo.out', clearProps: 'transform,opacity' }, motionDur(0.25));
   }, []);
 }
 
 export function App() {
   const [, setVersion] = useState(0);
+  const [more, setMore] = useState(false);
   const root = useRef(null);
   useLayoutEffect(() => { connect(() => flushSync(() => setVersion(v => v + 1))); }, []);
   useEffect(() => init(), []);
@@ -1260,6 +1344,8 @@ export function App() {
         <MessageBar state={state} />
       </main>
       <StatusBar state={state} />
+      {PHONE && <BottomNav state={state} more={more} setMore={setMore} />}
+      {PHONE && <MoreSheet open={more} setMore={setMore} />}
       <Menus state={state} />
       <div id="marquee" className="marquee-box" hidden />
       <Dialog />

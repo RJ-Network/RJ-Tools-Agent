@@ -805,6 +805,7 @@ function cookieDialog(a) {
 
 // ---------- sidebar ----------
 function applyRail(mini) {
+  mini &&= document.documentElement.dataset.device !== 'hp'; // a phone has no sidebar to fold
   document.body.classList.toggle('rail-mini', mini);
   update({ mini });
 }

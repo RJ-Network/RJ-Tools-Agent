@@ -497,3 +497,81 @@ body[data-room] :is(#grid, #pending, #rail) { display: none !important; }
 .rec-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--bad); animation: rec-blink 1.2s steps(2, jump-none) infinite; }
 @keyframes rec-blink { 50% { opacity: .25; } }
 @media (prefers-reduced-motion: reduce) { .rec-dot { animation: none; } }
+
+/* ---------- phone (Android): the FigCraft "HP" screens. Bottom bar instead of the dock, one column, sheets ---------- */
+:root[data-device="hp"] {
+  --safe-t: max(34px, env(safe-area-inset-top)); /* the Android WebView reports no inset for its status bar */
+  --safe-b: max(8px, env(safe-area-inset-bottom));
+  --nav-h: 64px;
+}
+:root[data-device="hp"] .shell, :root[data-device="hp"] body[data-room] .shell {
+  grid-template: "head" auto "side" minmax(0, 1fr) "status" auto "nav" auto / minmax(0, 1fr);
+  gap: 10px; padding: var(--safe-t) 12px var(--safe-b);
+}
+:root[data-device="hp"] :is(.tooldock, #grid, #pending, #rail, #scriptbar, #layouts, .head__tools .seg, .status__where, .status__find, .status__link, .status__sep) { display: none !important; }
+:root[data-device="hp"] main { grid-area: side; z-index: 5; align-self: end; pointer-events: none; }
+:root[data-device="hp"] main > .msgbar { pointer-events: auto; }
+:root[data-device="hp"] .msgbar:not(:has(#status:not(:empty), #notice:not(:empty), .rec-chip)) { display: none; }
+
+/* head: big tool name, count beside it, round icon buttons */
+:root[data-device="hp"] .pagehead { min-height: 44px; padding: 0 2px; }
+:root[data-device="hp"] .pagehead h1 { font-size: 26px; }
+:root[data-device="hp"] .head__word { display: none; }
+:root[data-device="hp"] .head__tools .btn:not(.btn--primary) { width: 40px; height: 40px; padding: 0; justify-content: center; border-radius: 12px; }
+
+/* side: the page itself, no card around it */
+:root[data-device="hp"] .side { padding: 0 0 calc(var(--nav-h) + 8px); overflow-y: auto; border-radius: 0; background: none; box-shadow: none; }
+:root[data-device="hp"] #accounts { overflow: visible; }
+:root[data-device="hp"] #accounts ul { border-radius: var(--r-md); background: var(--card); box-shadow: inset 0 0 0 1px var(--line-2); overflow: hidden; }
+:root[data-device="hp"] #accounts li + li { border-top: 1px solid var(--line); }
+:root[data-device="hp"] .sitem { min-height: 60px; padding: 8px 14px; }
+:root[data-device="hp"] .search-wrap .input, :root[data-device="hp"] .tsearch .input { height: 44px; }
+
+/* the add button floats above the status row (FAB) */
+:root[data-device="hp"] :is(.side__add, .head__tools .btn--primary) {
+  position: fixed; right: 14px; left: auto; width: auto; bottom: calc(var(--safe-b) + var(--nav-h) + 124px); z-index: 20;
+  height: 48px; padding: 0 18px; gap: 8px; border: 0; border-radius: 16px;
+  background: var(--accent); color: var(--accent-ink); box-shadow: var(--shadow-lg); font-weight: 700;
+}
+:root[data-device="hp"] :is(.side__add, .head__tools .btn--primary) .head__word { position: static; display: inline !important; width: auto; height: auto; overflow: visible; clip: auto; }
+
+/* tables become cards: the first cell is the title, the rest wrap under it */
+:root[data-device="hp"] .tbl { gap: 10px; }
+:root[data-device="hp"] .tbl__row.tbl__head { display: none; }
+:root[data-device="hp"] .tcard { padding: 0; background: none; box-shadow: none; }
+:root[data-device="hp"] .tbl__row > [role="cell"][data-hide]:not(:empty) { display: block !important; } /* a card has room for what a narrow table drops */
+:root[data-device="hp"] .tbl__row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding: 12px 14px; border: 0; border-radius: var(--r-md); background: var(--card); box-shadow: inset 0 0 0 1px var(--line-2); }
+:root[data-device="hp"] .tbl__row > [role="cell"] { min-width: 0; color: var(--muted); font-size: var(--fs-xs); }
+:root[data-device="hp"] .tbl__row > [role="cell"]:first-child { flex: 1 0 100%; color: var(--ink); font-size: var(--fs-base); }
+:root[data-device="hp"] .tbl__row > [role="cell"]:last-child { margin-left: auto; }
+:root[data-device="hp"] .tbl__row > [role="cell"]:empty { display: none; }
+
+/* status row: agent state, Perlu Anda and Stop only */
+:root[data-device="hp"] .status { height: 46px; gap: 8px; padding: 0 6px 0 12px; }
+:root[data-device="hp"] #agent-state { flex: 1; max-width: none; }
+
+/* bottom bar */
+.botnav { grid-area: nav; position: relative; display: flex; gap: 4px; height: var(--nav-h); padding: 6px; border-radius: 22px; background: var(--dock); color: var(--on-dock); }
+.botnav__thumb { position: absolute; top: 6px; bottom: 6px; left: 0; width: 0; opacity: 0; border-radius: 16px; background: var(--on-dock); pointer-events: none; }
+:root[data-theme="gelap"] .botnav__thumb { background: var(--bg); }
+.botnav__btn { position: relative; z-index: 1; display: flex; flex: 1; flex-direction: column; align-items: center; justify-content: center; gap: 3px; min-width: 0; padding: 0; border: 0; border-radius: 16px; background: none; color: color-mix(in srgb, var(--on-dock) 78%, transparent); font: 600 11px var(--font); cursor: pointer; transition: color .2s var(--ease); }
+.botnav__btn svg { width: 20px; height: 20px; }
+.botnav__btn[aria-current="page"] { color: var(--dock); }
+:root[data-theme="gelap"] .botnav__btn[aria-current="page"] { color: var(--accent); }
+.botnav__btn:focus-visible { outline: 2px solid var(--on-dock); outline-offset: -2px; }
+.botnav__count { position: absolute; top: 4px; right: calc(50% - 22px); min-width: 16px; height: 16px; padding: 0 4px; border-radius: 99px; background: var(--on-dock); color: var(--dock); font-size: 10px; font-weight: 700; line-height: 16px; text-align: center; }
+.botnav__btn[aria-current="page"] .botnav__count { background: var(--dock); color: var(--on-dock); }
+
+/* "Alat lain" sheet */
+.moresheet { position: fixed; inset: 0; z-index: 60; }
+.moresheet__dim { position: absolute; inset: 0; background: #0c110f59; }
+:root[data-theme="gelap"] .moresheet__dim { background: #0000008c; }
+.moresheet__sheet { position: absolute; right: 0; bottom: 0; left: 0; display: flex; flex-direction: column; align-items: center; gap: 14px; padding: 10px 20px calc(var(--safe-b, 8px) + 20px); border-radius: 28px 28px 0 0; background: var(--card); box-shadow: 0 -4px 24px #0c110f33; }
+.moresheet__grip { width: 36px; height: 4px; border-radius: 2px; background: var(--line-2); }
+.moresheet h2 { align-self: stretch; margin: 0; font-size: 17px; font-weight: 700; }
+.moresheet__grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; align-self: stretch; }
+.moresheet__grid > span { display: contents; }
+.moresheet__tile { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; height: 88px; border: 0; border-radius: 16px; background: var(--card-2); color: var(--ink); font: 600 13px var(--font); cursor: pointer; }
+.moresheet__tile svg { width: 20px; height: 20px; color: var(--accent-text); }
+.moresheet__tile[aria-current="page"] { box-shadow: inset 0 0 0 1.5px var(--accent); }
+.moresheet__tile:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
