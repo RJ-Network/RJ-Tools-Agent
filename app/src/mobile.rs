@@ -31,7 +31,8 @@ pub fn run() {
                     None
                 }
             };
-            let download_dir = data.join("unduhan");
+            // The phone's shared Download folder (`/sdcard` is the current user's storage), where the user looks.
+            let download_dir = std::path::PathBuf::from(std::env::var("EXTERNAL_STORAGE").unwrap_or_else(|_| "/sdcard".into())).join("Download/RJ Tools");
             app.manage(build_shared(data.clone(), data, store, sites, notices, download_dir, agent_log));
             crate::sync::idle(app.handle());
             crate::android_jni::set_app(app.handle());

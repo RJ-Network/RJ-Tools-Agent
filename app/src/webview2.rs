@@ -555,3 +555,9 @@ unsafe fn read_all(stream: &IStream) -> windows_core::Result<Vec<u8>> {
         out.extend_from_slice(&chunk[..read as usize]);
     }
 }
+
+/// Show `file` selected in Explorer; never opens it.
+pub fn reveal_file(_app: &tauri::AppHandle, file: &str) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    std::process::Command::new("explorer.exe").raw_arg(format!("/select,\"{file}\"")).spawn().map(drop).map_err(|e| e.to_string())
+}

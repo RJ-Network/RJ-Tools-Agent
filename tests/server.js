@@ -39,6 +39,11 @@ http.createServer((q, r) => {
     return q.socket.once('close', () => { if (!r.writableEnded) { clearTimeout(timer); abandoned++; } });
   }
   if (url.pathname === '/lama-putus') return r.end(String(abandoned));
+  if (url.pathname === '/lampiran') {
+    // A small attachment under the name in ?n, as sent: the phone test checks how the app cleans it.
+    r.writeHead(200, { 'content-type': 'application/octet-stream', 'content-disposition': `attachment; filename="${url.searchParams.get('n')}"`, 'cache-control': 'no-store' });
+    return r.end('isi lampiran');
+  }
   const name = path.basename(new URL(q.url, 'http://x').pathname) || 'panel.html';
   fs.readFile(path.join(dir, name), (e, d) => {
     if (e) { r.writeHead(404); return r.end(); }

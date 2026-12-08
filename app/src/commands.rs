@@ -14,8 +14,6 @@ use rj_core::store::{self, Account, Category, View, MAX_IN_GRID};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
-#[cfg(windows)]
-use std::os::windows::process::CommandExt;
 use std::sync::atomic::Ordering;
 use tauri::{AppHandle, LogicalPosition, LogicalSize, State};
 
@@ -191,6 +189,9 @@ fn chosen_folder(path: &str) -> R<std::path::PathBuf> {
 /// Downloads and exports go to `path` from now on. A download already running keeps its folder.
 #[tauri::command]
 pub async fn set_download_dir(shared: State<'_, Shared>, path: String) -> R<String> {
+    if cfg!(target_os = "android") {
+        return Err("Di Android unduhan selalu ke Download/RJ Tools.".into());
+    }
     let folder = chosen_folder(&path)?;
     std::fs::create_dir_all(&folder).map_err(|e| format!("Folder tidak bisa dibuat: {e}"))?;
     // The folder must take a file now, not fail at the first download.
@@ -1134,15 +1135,12 @@ pub async fn snapshot_panels(app: AppHandle, shared: State<'_, Shared>) -> R<Has
 
 /// Show a finished download in Explorer. Takes an id from the list, never a path, and never opens the file.
 #[tauri::command]
-pub async fn reveal_download(shared: State<'_, Shared>, id: u64) -> R<()> {
+pub async fn reveal_download(app: AppHandle, shared: State<'_, Shared>, id: u64) -> R<()> {
     let file = lock(&shared.store).state.downloads.iter().find(|d| d.id == id).map(|d| d.file.clone()).ok_or("Unduhan tidak ditemukan.")?;
     if !std::path::Path::new(&file).is_file() || file.contains('"') {
         return Err("File sudah tidak ada di lokasi itu.".into());
     }
-    #[cfg(windows)]
-    return std::process::Command::new("explorer.exe").raw_arg(format!("/select,\"{file}\"")).spawn().map(drop).map_err(engine);
-    #[cfg(not(windows))]
-    Err("Belum tersedia di Android.".into())
+    engine::reveal_file(&app, &file)
 }
 
 #[tauri::command]

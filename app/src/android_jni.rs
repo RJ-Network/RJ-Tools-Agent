@@ -4,7 +4,7 @@
 
 use crate::panels::{self, lock, Shared};
 use jni::objects::{JClass, JString};
-use jni::sys::{jboolean, JNI_FALSE, JNI_TRUE};
+use jni::sys::{jboolean, jlong, jstring, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
 use std::sync::OnceLock;
 use tauri::{AppHandle, Manager, Url};
@@ -44,5 +44,30 @@ pub extern "system" fn Java_local_rjtools_panels_Native_pageLoaded(mut env: JNIE
 pub extern "system" fn Java_local_rjtools_panels_Native_popupAsked(mut env: JNIEnv, _: JClass, label: JString, url: JString) {
     if let Some((app, account, url)) = ask(&mut env, &label, &url) {
         panels::popup_asked(app, &account, &url);
+    }
+}
+
+/// A page asks to download `url` as `suggested`. Returns "id\npath" for the download manager, or null to cancel.
+#[no_mangle]
+pub extern "system" fn Java_local_rjtools_panels_Native_downloadStart(mut env: JNIEnv, _: JClass, label: JString, url: JString, suggested: JString) -> jstring {
+    let Some((app, account, url)) = ask(&mut env, &label, &url) else { return std::ptr::null_mut() };
+    let Ok(suggested) = env.get_string(&suggested).map(String::from) else { return std::ptr::null_mut() };
+    let name = panels::account_name(app, &account);
+    // blob: and data: live only inside the page; the download manager can only fetch from the network.
+    if !matches!(url.scheme(), "http" | "https") {
+        panels::notice(app, format!("{name}: Unduhan ini belum bisa disimpan di Android."));
+        return std::ptr::null_mut();
+    }
+    match panels::download_start(app, &account, &name, url.as_str(), std::path::Path::new(&suggested)) {
+        Some(accepted) => env.new_string(format!("{}\n{}", accepted.id, accepted.file.display())).map_or(std::ptr::null_mut(), |s| s.into_raw()),
+        None => std::ptr::null_mut(),
+    }
+}
+
+/// The download manager finished download `id`. The panel may be gone by then, so no account is asked for.
+#[no_mangle]
+pub extern "system" fn Java_local_rjtools_panels_Native_downloadEnd(_: JNIEnv, _: JClass, id: jlong, ok: jboolean) {
+    if let Some(app) = APP.get() {
+        panels::download_end(app, "", id as u64, ok == JNI_TRUE, None);
     }
 }

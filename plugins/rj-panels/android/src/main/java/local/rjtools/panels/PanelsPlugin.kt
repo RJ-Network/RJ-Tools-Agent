@@ -2,12 +2,21 @@ package local.rjtools.panels
 
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.app.DownloadManager
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
 import android.graphics.Bitmap
 import android.os.Message
 import android.util.Log
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
+import android.webkit.URLUtil
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -25,6 +34,7 @@ import app.tauri.plugin.Invoke
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
 import java.io.ByteArrayInputStream
+import java.io.File
 import kotlin.math.roundToInt
 
 @InvokeArg class OpenArgs { lateinit var label: String; lateinit var profile: String; lateinit var url: String }
@@ -42,8 +52,53 @@ class PanelsPlugin(private val activity: Activity) : Plugin(activity) {
     /** Panels Rust has shown: hidden while the app is in the background, shown again when it returns. */
     private val shown = HashSet<String>()
     private var ui: WebView? = null
+    private val profiles = HashMap<String, String>()
+    /** Running downloads: the download manager's id to Rust's. Touched on the UI thread only. */
+    private val downloads = HashMap<Long, Long>()
 
-    override fun load(webView: WebView) { ui = webView }
+    override fun load(webView: WebView) {
+        ui = webView
+        val done = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                val dm = intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1)
+                val id = downloads.remove(dm) ?: return
+                val ok = manager().query(DownloadManager.Query().setFilterById(dm)).use {
+                    it.moveToFirst() && it.getInt(it.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS)) == DownloadManager.STATUS_SUCCESSFUL
+                }
+                Native.downloadEnd(id, ok)
+            }
+        }
+        val filter = IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE)
+        // The system's download service sends this one, so it must be exported.
+        if (Build.VERSION.SDK_INT >= 33) activity.registerReceiver(done, filter, Context.RECEIVER_EXPORTED)
+        else activity.registerReceiver(done, filter)
+    }
+
+    private fun manager() = activity.getSystemService(DownloadManager::class.java)
+
+    /** Rust picks the name and books the download; the system's download manager fetches it with the panel's cookies. */
+    private fun download(label: String, view: WebView, url: String, disposition: String?, mime: String?) {
+        // With a type, guessFileName swaps the page's own extension for the type's (a .txt sent as octet-stream
+        // becomes .bin); the type only names a file that came without one.
+        val plain = URLUtil.guessFileName(url, disposition, null)
+        val suggested = if (plain.endsWith(".bin")) URLUtil.guessFileName(url, disposition, mime) else plain
+        val answer = Native.downloadStart(label, url, suggested) ?: return
+        val (id, path) = answer.split('\n', limit = 2)
+        val cookies = (if (multi()) profiles[label]?.let { ProfileStore.getInstance().getProfile(it)?.cookieManager } else null)
+            ?: CookieManager.getInstance()
+        try {
+            val request = DownloadManager.Request(Uri.parse(url))
+                .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, "RJ Tools/" + File(path).name)
+                .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                .addRequestHeader("User-Agent", view.settings.userAgentString)
+            mime?.let { request.setMimeType(it) }
+            cookies.getCookie(url)?.let { request.addRequestHeader("Cookie", it) }
+            downloads[manager().enqueue(request)] = id.toLong()
+        } catch (e: Exception) {
+            Log.w("rj-panels", e)
+            Native.downloadEnd(id.toLong(), false)
+        }
+    }
 
     // Commands arrive on Rust's thread; views may only be touched on the UI thread.
     private fun onUi(invoke: Invoke, work: () -> JSObject?) = activity.runOnUiThread {
@@ -76,6 +131,8 @@ class PanelsPlugin(private val activity: Activity) : Plugin(activity) {
             view.settings.setSupportMultipleWindows(true) // so a popup comes to onCreateWindow instead of replacing the page
             view.webViewClient = Rules(a.label)
             view.webChromeClient = Popups(a.label, a.profile)
+            view.setDownloadListener { url, _, disposition, mime, _ -> download(a.label, view, url, disposition, mime) }
+            profiles[a.label] = a.profile
             view.visibility = View.GONE
             content().addView(view, FrameLayout.LayoutParams(1, 1))
             panels[a.label] = view
@@ -179,6 +236,7 @@ class PanelsPlugin(private val activity: Activity) : Plugin(activity) {
             panels.remove(a.label)?.let { content().removeView(it); it.destroy() }
             shown.remove(a.label)
             boxes.remove(a.label)
+            profiles.remove(a.label)
             null
         }
     }
@@ -248,6 +306,11 @@ class PanelsPlugin(private val activity: Activity) : Plugin(activity) {
             }
             JSObject().apply { put("value", deleted) }
         }
+    }
+
+    @Command
+    fun openDownloads(invoke: Invoke) {
+        onUi(invoke) { activity.startActivity(Intent(DownloadManager.ACTION_VIEW_DOWNLOADS)); null }
     }
 
     @Command

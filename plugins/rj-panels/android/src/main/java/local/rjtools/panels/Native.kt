@@ -7,4 +7,7 @@ object Native {
     @JvmStatic external fun pageLoaded(label: String, url: String)
     /** The page asked for a popup; none opens, an http(s) one becomes an offer. */
     @JvmStatic external fun popupAsked(label: String, url: String)
+    /** A download the page asked for: "id\npath" to fetch it to, or null when Rust refused (and told the user). */
+    @JvmStatic external fun downloadStart(label: String, url: String, suggested: String): String?
+    @JvmStatic external fun downloadEnd(id: Long, ok: Boolean)
 }

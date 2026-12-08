@@ -42,6 +42,18 @@ loaded=$(panel "return document.title + '|' + document.documentElement.outerHTML
 [ "$offer" = '"http://127.0.0.1:8791"' ] && [[ "$loaded" != *"RJ"* && "$loaded" != *"Uji"* ]] && ok popup || bad popup "offer=$offer loaded=$loaded"
 app "return await invoke('panel_action', { id: '$id', action: 'dismiss-popup' })" > /dev/null
 
+# unduh: downloads land in Download/RJ Tools under a cleaned, free name; a blob gets a notice and no file.
+dl="/sdcard/Download/RJ Tools"
+MSYS_NO_PATHCONV=1 adb shell "rm -f '$dl'/uji-hp*.txt '$dl'/uji-naik*.txt '$dl'/uji-blob*.txt /sdcard/Download/uji-naik.txt"
+for link in unduh unduh naik blob; do panel "document.getElementById('$link').click(); return 1" "hp-links" > /dev/null; sleep 1; done
+sleep 4
+files=$(MSYS_NO_PATHCONV=1 adb shell "ls '$dl'" | tr -d '\r' | tr '\n' '|')
+outside=$(MSYS_NO_PATHCONV=1 adb shell "ls /sdcard/Download/uji-naik.txt 2>/dev/null")
+done=$(app "return (await invoke('get_state')).downloads.filter(d => d.file.includes('uji-') && d.status === 'done').length")
+blob=$(app "return (await invoke('get_state')).notices.filter(n => n.includes('belum bisa disimpan di Android')).length")
+[[ "|$files" == *"|uji-hp.txt|"* && "|$files" == *"|uji-hp (2).txt|"* && "$files" == *"uji-naik.txt"* && "$files" != *"uji-blob"* ]] \
+  && [ -z "$outside" ] && [ "$done" -ge 3 ] && [ "$blob" -ge 1 ] && ok unduh || bad unduh "files=$files outside=$outside done=$done blob=$blob"
+
 # latar: after the home screen and back, the panel is still live.
 adb shell input keyevent KEYCODE_HOME; sleep 2
 adb shell am start -n local.rjtools.app/.MainActivity > /dev/null; sleep 2

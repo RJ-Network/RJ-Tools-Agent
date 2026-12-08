@@ -139,7 +139,7 @@ pub fn webview(app: &AppHandle, account: &str) -> Option<View> {
 }
 
 /// The account's name for notices; empty for an account deleted meanwhile.
-fn account_name(app: &AppHandle, account: &str) -> String {
+pub fn account_name(app: &AppHandle, account: &str) -> String {
     lock(&app.state::<Shared>().store).state.account(account).map(|a| a.label.clone()).unwrap_or_default()
 }
 
@@ -216,7 +216,7 @@ pub fn startup_folders() -> Option<Vec<PathBuf>> {
 
 /// A page asks to download `url`. Returns what to write, or `None` to cancel.
 /// Engine retries of a broken download do not come here (see `engine::watch_downloads`).
-fn download_start(app: &AppHandle, account: &str, name: &str, url: &str, suggested: &Path) -> Option<Accepted> {
+pub fn download_start(app: &AppHandle, account: &str, name: &str, url: &str, suggested: &Path) -> Option<Accepted> {
     let shared = app.state::<Shared>();
     let url = Url::parse(url).ok()?;
     let allowed = lock(&shared.live).panels.get_mut(account).is_some_and(|panel| {
@@ -289,7 +289,7 @@ fn download_start(app: &AppHandle, account: &str, name: &str, url: &str, suggest
     }
 }
 
-fn download_end(app: &AppHandle, name: &str, id: u64, ok: bool, why: Option<&str>) {
+pub fn download_end(app: &AppHandle, name: &str, id: u64, ok: bool, why: Option<&str>) {
     let shared = app.state::<Shared>();
     if let Err(err) = lock(&shared.store).change(|s| {
         s.finish_download(id, ok);

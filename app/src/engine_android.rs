@@ -134,3 +134,8 @@ pub fn resume(w: &View) -> R<()> {
 pub fn capture_png(_w: &View) -> R<Vec<u8>> {
     not_yet()
 }
+
+/// Android lets no app point at one file in the shared folders; the system's Downloads view lists it.
+pub fn reveal_file(app: &AppHandle, _file: &str) -> R<()> {
+    plugin(app).open_downloads()
+}

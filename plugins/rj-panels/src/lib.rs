@@ -74,6 +74,10 @@ impl<R: Runtime> Panels<R> {
         self.call::<Reply<bool>>("removeProfile", json!({ "profile": profile })).map(|r| r.value)
     }
     /// Can each panel have its own profile on this phone's WebView?
+    pub fn open_downloads(&self) -> Result<(), String> {
+        self.act("openDownloads", json!({}))
+    }
+
     pub fn multi_profile(&self) -> bool {
         self.call::<Reply<bool>>("multiProfile", json!({})).is_ok_and(|r| r.value)
     }
