@@ -12,6 +12,10 @@
 !/Halaman uji.cmd
 
 !/core/Cargo.toml
+!/core/src/agent_llm/anthropic.rs
+!/core/src/agent_llm/mod.rs
+!/core/src/agent_llm/openai.rs
+!/core/src/agent_llm/tests.rs
 !/core/src/agentlog.rs
 !/core/src/csv.rs
 !/core/src/downloads.rs
