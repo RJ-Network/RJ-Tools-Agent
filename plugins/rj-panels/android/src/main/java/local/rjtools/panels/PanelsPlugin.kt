@@ -2,10 +2,15 @@ package local.rjtools.panels
 
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.graphics.Bitmap
+import android.os.Message
 import android.util.Log
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -19,6 +24,7 @@ import app.tauri.annotation.TauriPlugin
 import app.tauri.plugin.Invoke
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
+import java.io.ByteArrayInputStream
 import kotlin.math.roundToInt
 
 @InvokeArg class OpenArgs { lateinit var label: String; lateinit var profile: String; lateinit var url: String }
@@ -67,7 +73,9 @@ class PanelsPlugin(private val activity: Activity) : Plugin(activity) {
                 allowContentAccess = false
                 mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
             }
-            view.webViewClient = WebViewClient()
+            view.settings.setSupportMultipleWindows(true) // so a popup comes to onCreateWindow instead of replacing the page
+            view.webViewClient = Rules(a.label)
+            view.webChromeClient = Popups(a.label, a.profile)
             view.visibility = View.GONE
             content().addView(view, FrameLayout.LayoutParams(1, 1))
             panels[a.label] = view
@@ -113,6 +121,42 @@ class PanelsPlugin(private val activity: Activity) : Plugin(activity) {
             b[2] = a.w; b[3] = a.h
             place(a.label)
             null
+        }
+    }
+
+    /** Every top-level navigation, redirects included, is asked of Rust first. */
+    private class Rules(private val label: String) : WebViewClient() {
+        override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
+            request.isForMainFrame && !Native.mayNavigate(label, request.url.toString())
+
+        override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) = Native.pageLoaded(label, url)
+    }
+
+    /**
+     * A popup's address is only known once it loads, so it gets a hidden probe view in the same profile that
+     * reports the first address to Rust and answers every request itself: nothing reaches the network.
+     */
+    private inner class Popups(private val label: String, private val profile: String) : WebChromeClient() {
+        override fun onCreateWindow(view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message): Boolean {
+            val probe = WebView(activity)
+            if (multi()) WebViewCompat.setProfile(probe, profile)
+            probe.webViewClient = object : WebViewClient() {
+                private var told = false
+
+                // Every request of the probe ends here, before the network: the first page address is the offer.
+                override fun shouldInterceptRequest(p: WebView, r: WebResourceRequest): WebResourceResponse {
+                    if (r.isForMainFrame && !told) {
+                        told = true
+                        Native.popupAsked(label, r.url.toString())
+                        p.post { p.destroy() }
+                    }
+                    return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
+                }
+            }
+            probe.postDelayed({ probe.destroy() }, 10_000) // a popup that never navigates (written by script)
+            (resultMsg.obj as WebView.WebViewTransport).webView = probe
+            resultMsg.sendToTarget()
+            return true
         }
     }
 

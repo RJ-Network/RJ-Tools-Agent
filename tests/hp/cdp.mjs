@@ -14,7 +14,7 @@ if (!target) {
 }
 const ws = new WebSocket(target.webSocketDebuggerUrl);
 await new Promise(r => ws.addEventListener('open', r));
-ws.send(JSON.stringify({ id: 1, method: 'Runtime.evaluate', params: { expression: `(async () => { ${body} })()`, awaitPromise: true, returnByValue: true } }));
+ws.send(JSON.stringify({ id: 1, method: 'Runtime.evaluate', params: { expression: `(async () => { ${body} })()`, awaitPromise: true, returnByValue: true, userGesture: true } }));
 ws.addEventListener('message', m => {
   const d = JSON.parse(m.data);
   if (d.id === 1) {

@@ -45,6 +45,8 @@ mod engine;
 mod registry;
 #[cfg(target_os = "android")]
 mod mobile;
+#[cfg(target_os = "android")]
+mod android_jni;
 
 /// Android's start: the Tauri activity calls this.
 #[cfg(target_os = "android")]

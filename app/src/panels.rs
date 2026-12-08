@@ -138,49 +138,69 @@ pub fn webview(app: &AppHandle, account: &str) -> Option<View> {
     return Some(View::new(app, &label));
 }
 
-fn builder(app: &AppHandle, label: &str, account: &str, name: &str, engine_dir: PathBuf, profile: [u8; 16]) -> WebviewBuilder<tauri::Wry> {
+/// The account's name for notices; empty for an account deleted meanwhile.
+fn account_name(app: &AppHandle, account: &str) -> String {
+    lock(&app.state::<Shared>().store).state.account(account).map(|a| a.label.clone()).unwrap_or_default()
+}
+
+/// May the account's panel go to `url`? A blocked address is told to the user. Called by the engine on the
+/// UI thread: it takes `store` and `live` briefly and never calls into a panel.
+pub fn may_navigate(app: &AppHandle, account: &str, url: &Url) -> bool {
+    let allowed = policy::panel_may_navigate(url);
+    if !allowed {
+        notice(app, format!("{}: alamat {} diblokir.", account_name(app, account), policy::origin(url)));
+    }
+    allowed
+}
+
+/// A page started or finished loading: the panel's origin follows it.
+pub fn page_loaded(app: &AppHandle, account: &str, url: &Url) {
+    if url.scheme() == "about" {
+        return;
+    }
+    let origin = policy::origin(url);
+    let updated = lock(&app.state::<Shared>().live).panels.get_mut(account).map(|p| std::mem::replace(&mut p.origin, origin.clone()) != origin);
+    if updated == Some(true) {
+        changed(app);
+    }
+}
+
+/// The page asked for a popup window. None is opened: it would have no address and none of this panel's
+/// rules. An http(s) one becomes an offer the user may open in the panel itself.
+pub fn popup_asked(app: &AppHandle, account: &str, url: &Url) {
+    let openable = policy::panel_may_navigate(url) && matches!(url.scheme(), "http" | "https");
+    let mut offer_changed = false;
+    if openable {
+        if let Some(panel) = lock(&app.state::<Shared>().live).panels.get_mut(account) {
+            // The first offer stays until the user opens or dismisses it, so a page cannot keep
+            // swapping what the button opens (or rebuild the UI by alternating addresses).
+            offer_changed = panel.popup.is_none();
+            panel.popup.get_or_insert_with(|| url.clone());
+        };
+    }
+    notice(app, format!("{}: jendela popup ke {} diblokir.", account_name(app, account), policy::origin(url)));
+    if offer_changed {
+        changed(app);
+    }
+}
+
+#[cfg(windows)]
+fn builder(app: &AppHandle, label: &str, account: &str, engine_dir: PathBuf, profile: [u8; 16]) -> WebviewBuilder<tauri::Wry> {
     let (nav_app, load_app, popup_app) = (app.clone(), app.clone(), app.clone());
-    let (nav_name, popup_name) = (name.to_string(), name.to_string());
-    let (load_id, popup_id) = (account.to_string(), account.to_string());
+    let (nav_id, load_id, popup_id) = (account.to_string(), account.to_string(), account.to_string());
     WebviewBuilder::new(label, WebviewUrl::External(Url::parse("about:blank").expect("static url")))
         .data_directory(engine_dir)
         .profile_identifier(profile)
         .general_autofill_enabled(false)
         .focused(false)
-        .on_navigation(move |url| {
-            let allowed = policy::panel_may_navigate(url);
-            if !allowed {
-                notice(&nav_app, format!("{nav_name}: alamat {} diblokir.", policy::origin(url)));
-            }
-            allowed
-        })
+        .on_navigation(move |url| may_navigate(&nav_app, &nav_id, url))
         .on_page_load(move |_, payload| {
-            if matches!(payload.event(), PageLoadEvent::Started | PageLoadEvent::Finished) && payload.url().scheme() != "about" {
-                let shared = load_app.state::<Shared>();
-                let origin = policy::origin(payload.url());
-                let updated = lock(&shared.live).panels.get_mut(&load_id).map(|p| std::mem::replace(&mut p.origin, origin.clone()) != origin);
-                if updated == Some(true) {
-                    changed(&load_app);
-                }
+            if matches!(payload.event(), PageLoadEvent::Started | PageLoadEvent::Finished) {
+                page_loaded(&load_app, &load_id, payload.url());
             }
         })
         .on_new_window(move |url, _| {
-            // No popup windows: they would have no address and none of this panel's rules.
-            let openable = policy::panel_may_navigate(&url) && matches!(url.scheme(), "http" | "https");
-            let mut offer_changed = false;
-            if openable {
-                let shared = popup_app.state::<Shared>();
-                if let Some(panel) = lock(&shared.live).panels.get_mut(&popup_id) {
-                    // The first offer stays until the user opens or dismisses it, so a page cannot keep
-                    // swapping what the button opens (or rebuild the UI by alternating addresses).
-                    offer_changed = panel.popup.is_none();
-                    panel.popup.get_or_insert_with(|| url.clone());
-                };
-            }
-            notice(&popup_app, format!("{popup_name}: jendela popup ke {} diblokir.", policy::origin(&url)));
-            if offer_changed {
-                changed(&popup_app);
-            }
+            popup_asked(&popup_app, &popup_id, &url);
             NewWindowResponse::Deny
         })
 }
@@ -345,7 +365,7 @@ fn create(app: &AppHandle, label: &str, account: &str, data: &rj_core::store::Ac
     let window = app.get_window("main").ok_or("Jendela utama tidak ada.")?;
     window
         .add_child(
-            builder(app, label, account, &data.label, shared.engine_dir.clone(), profile),
+            builder(app, label, account, shared.engine_dir.clone(), profile),
             LogicalPosition::new(-20000.0, 0.0),
             LogicalSize::new(800.0, 600.0),
         )

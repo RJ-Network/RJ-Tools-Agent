@@ -34,6 +34,7 @@ pub fn run() {
             let download_dir = data.join("unduhan");
             app.manage(build_shared(data.clone(), data, store, sites, notices, download_dir, agent_log));
             crate::sync::idle(app.handle());
+            crate::android_jni::set_app(app.handle());
             let clock = app.handle().clone();
             std::thread::spawn(move || commands::run_schedules(clock));
             // Finish deletions that did not complete last time; off the UI thread, which the panel plugin needs.

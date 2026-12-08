@@ -26,6 +26,22 @@ live=$(app "const s = await invoke('get_state'); return s.accounts.find(a => a.i
 pages=$(node tests/hp/cdp.mjs 9333 list)
 [ "$live" = true ] && [[ "$pages" == *"127.0.0.1:8791/app.html"* ]] && ok buka || bad buka "live=$live pages=$pages"
 
+# blokir: links to other apps, files and the app's own page do nothing but tell the user.
+panel "location.href = '/hp-links.html'; return 1" "127.0.0.1:8791" > /dev/null; sleep 2
+before=$(app "return (await invoke('get_state')).notices.length")
+for link in intent tel file app; do panel "document.getElementById('$link').click(); return 1" "hp-links" > /dev/null; sleep 1; done
+where=$(panel "return location.pathname" "hp-links")
+notes=$(app "return (await invoke('get_state')).notices.filter(n => n.includes('diblokir')).length")
+[ "$where" = '"/hp-links.html"' ] && [ "$notes" -ge 1 ] && ok blokir || bad blokir "where=$where notices=$notes (before $before)"
+
+# popup: window.open opens and loads nothing; the address becomes the panel's popup offer.
+panel "document.getElementById('popup').click(); return 1" "hp-links" > /dev/null; sleep 2
+offer=$(app "const s = await invoke('get_state'); return s.accounts.find(a => a.id === '$id').popup")
+# A hidden probe may still exist for a moment, but it got an empty answer instead of the page.
+loaded=$(panel "return document.title + '|' + document.documentElement.outerHTML.length" "?popup")
+[ "$offer" = '"http://127.0.0.1:8791"' ] && [[ "$loaded" != *"RJ"* && "$loaded" != *"Uji"* ]] && ok popup || bad popup "offer=$offer loaded=$loaded"
+app "return await invoke('panel_action', { id: '$id', action: 'dismiss-popup' })" > /dev/null
+
 # latar: after the home screen and back, the panel is still live.
 adb shell input keyevent KEYCODE_HOME; sleep 2
 adb shell am start -n local.rjtools.app/.MainActivity > /dev/null; sleep 2
