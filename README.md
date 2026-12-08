@@ -14,6 +14,7 @@ Dibangun dengan Rust, [Tauri 2](https://tauri.app), dan WebView2. Antarmuka mema
 - [Mulai cepat](#mulai-cepat)
 - [Versi Android](#versi-android)
 - [Menyambungkan agent AI](#menyambungkan-agent-ai)
+- [Agent bawaan](#agent-bawaan)
 - [Arsitektur](#arsitektur)
 - [Modul situs](#modul-situs)
 - [Pengujian](#pengujian)
@@ -176,6 +177,24 @@ Daftar ini dipegang `TOOLS` di [`core/src/gate.rs`](core/src/gate.rs). Tidak ada
 
 Kode hasil di Log agent (`ok`, `mulai`, `perlu_user`, `dihentikan`, `tidur`, dan lainnya) didefinisikan di `Reason` di file yang sama.
 
+## Agent bawaan
+
+Tanpa klien MCP pun, RJ Tools punya agent sendiri. Tekan **Obrolan agent** di kanan atas alat mana pun, lalu tulis perintah, misalnya "Daftar panel yang hidup". Agent bawaan juga mengambil tugas dari **Tugas → Antrean** sendiri, satu per satu, selama API key-nya diatur.
+
+1. Buka **Pengaturan agent** (dari menu ⋯ panel obrolan, atau palet perintah `Ctrl K`).
+2. Pilih penyedia:
+   - **Anthropic**: alamat dasar boleh kosong. Model bawaan `claude-sonnet-5-5`.
+   - **Kompatibel OpenAI**: isi alamat dasar sampai `/v1`, misalnya `https://api.penyedia.com/v1`. Alamat harus `https://`; `http://` hanya untuk `127.0.0.1` atau `localhost` (model lokal).
+3. Isi **API key** dan **Batas langkah** (1–200, bawaan 40), lalu Simpan.
+
+Hal yang perlu diketahui:
+
+- **Biaya.** Setiap perintah dan setiap tugas memakai kuota API berbayar dari akun penyedia Anda. Satu perintah bisa berisi banyak langkah; batas langkah menjaga biayanya.
+- **API key terenkripsi.** Key disimpan di `settings.json` hanya dalam bentuk terenkripsi Windows DPAPI (terikat ke akun Windows Anda), tidak pernah ditampilkan lagi, tidak masuk Log agent, dan dihapus dari pesan galat penyedia.
+- **Aturan yang sama.** Agent bawaan memakai gerbang yang sama dengan agent MCP: tercatat sebagai `bawaan` di Log agent, tunduk pada batas tiap platform, dan berhenti pada CAPTCHA (`perlu_user`).
+- **Stop.** **Stop semua agent** juga menghentikan agent bawaan sebelum langkah berikutnya. Tombol **Stop** di panel obrolan menghentikan jalan obrolan saja.
+- Isi halaman yang dibaca agent dikirim ke penyedia dan ditandai sebagai data tak tepercaya, bukan perintah.
+
 ## Arsitektur
 
 ```text
@@ -241,7 +260,7 @@ Platform juga bisa ditambah dari Platform di aplikasi tanpa menyentuh kode.
 cargo test -p rj-core --locked
 
 # Uji logika antarmuka (grid dan perekam Kendali bersama)
-node --test tests/ui/grid.test.mjs tests/ui/sync-capture.test.mjs
+node --test tests/ui/
 ```
 
 Uji ujung-ke-ujung menjalankan aplikasi sungguhan dengan folder data sementara, jadi aplikasi yang sedang Anda pakai tidak tersentuh. Aplikasinya harus di-build dengan fitur `e2e`:
@@ -252,6 +271,8 @@ node tests/e2e/concurrent.mjs target\debug\rj-tools.exe target\debug\rj-mcp.exe
 node tests/e2e/recording.mjs target\debug\rj-tools.exe target\debug\rj-mcp.exe
 node tests/e2e/tasks.mjs target\debug\rj-tools.exe target\debug\rj-mcp.exe
 node tests/e2e/data.mjs target\debug\rj-tools.exe target\debug\rj-mcp.exe
+# Agent bawaan melawan penyedia tiruan di 127.0.0.1 (tests/e2e/fake-llm.mjs): tidak ada panggilan API sungguhan
+node tests/e2e/agent.mjs target\debug\rj-tools.exe
 ```
 
 Cara pakai tiap skrip ada di baris komentar paling atas filenya di [`tests/e2e/`](tests/e2e).
