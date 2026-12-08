@@ -1,4 +1,4 @@
-// Data in the real app: the tables on two panels' pages become one CSV in the download folder.
+// Data in the real app: a table on a panel's page is kept by name, read again, and exported as CSV.
 // Fake accounts, a local page, temporary data dir (its own pipe name, so a running app is not touched).
 // usage: node tests/e2e/data.mjs <rj-tools.exe built with --features e2e> <rj-mcp.exe>
 import { spawn } from 'node:child_process';
@@ -49,18 +49,27 @@ try {
   await ask('tools/call', { name: 'set_view', arguments: { preset: '2', panels: [a, b], widths: [1, 1] } });
   for (const id of [a, b]) await until(() => ev(id, 'window.ready === true'), 'page ' + id, 60000);
 
-  await check('the tables of every picked panel land in one CSV, with formulas disarmed', async () => {
-    const line = await invoke('export_tables', { accounts: [a, b] });
-    assert.match(line, /^2 tabel, 3 baris disimpan ke /);
-    const file = (await state()).downloads.find(d => d.account === 'Data');
-    assert.equal(file.status, 'done');
-    assert.equal(path.dirname(file.file), downloads);
-    assert.equal(fs.readFileSync(file.file, 'utf8'), '﻿Toko A,1,Produk,Harga\r\nToko A,1,"Kopi, susu",\'=1+1\r\nToko A,2,kedua\r\n');
+  await check('a kept table is read from its page, viewed, and exported as CSV with formulas disarmed', async () => {
+    assert.equal(await invoke('add_table', { name: 'Harga', account: a, index: 1 }), 2);
+    const [table] = (await state()).tables;
+    assert.deepEqual([table.name, table.account, table.index, table.rows], ['Harga', a, 1, 2]);
+    assert.deepEqual(await invoke('get_table', { id: table.id }), [['Produk', 'Harga'], ['Kopi, susu', '=1+1']]);
+    const file = await invoke('export_table', { id: table.id });
+    assert.equal(path.dirname(file), downloads);
+    assert.equal(fs.readFileSync(file, 'utf8'), '﻿Produk,Harga\r\n"Kopi, susu",\'=1+1\r\n');
+    const listed = (await state()).downloads.find(d => d.file === file);
+    assert.deepEqual([listed.account, listed.origin, listed.status], ['Data', 'Harga', 'done']);
+    assert.equal(await invoke('fetch_table', { id: table.id }), 2, 'Ambil ulang reads it again');
   });
 
-  await check('panels without tables give a clear refusal and no file', async () => {
-    await assert.rejects(invoke('export_tables', { accounts: [b] }), /Tidak ada tabel/);
+  await check('a table the page does not have gives a clear refusal and no file', async () => {
+    await assert.rejects(invoke('add_table', { name: 'Kosong', account: b, index: 1 }), /Tidak ada tabel/);
+    await assert.rejects(invoke('add_table', { name: 'Ketiga', account: a, index: 3 }), /hanya punya 2 tabel/);
+    const kept = (await state()).tables.find(t => t.name === 'Kosong');
+    await assert.rejects(invoke('export_table', { id: kept.id }), /belum pernah diambil/);
     assert.equal((await state()).downloads.filter(d => d.account === 'Data').length, 1);
+    await invoke('delete_table', { id: kept.id });
+    assert.ok(!(await state()).tables.some(t => t.id === kept.id));
   });
 } finally {
   console.log(`passed=${passed} failed=${failed}`);

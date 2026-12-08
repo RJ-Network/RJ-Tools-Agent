@@ -46,8 +46,8 @@ try {
   let first, second;
 
   await check('the user queues tasks; an empty title is refused', async () => {
-    await invoke('add_task', { title: 'Cek pesan baru', account: null });
-    await invoke('add_task', { title: 'Rangkum komentar', account: null });
+    await invoke('add_task', { title: 'Cek pesan baru', account: null, run: null });
+    await invoke('add_task', { title: 'Rangkum komentar', account: null, run: null });
     await assert.rejects(invoke('add_task', { title: '   ', account: null }));
     const tasks = (await state()).tasks;
     assert.deepEqual(tasks.map(t => [t.title, t.status]), [['Cek pesan baru', 'antre'], ['Rangkum komentar', 'antre']]);
@@ -72,7 +72,7 @@ try {
     assert.ok(!(await two.call('finish_task', { task: second, ok: false, result: 'Halaman tidak terbuka' })).error);
     const tasks = (await state()).tasks;
     assert.deepEqual(tasks.map(t => [t.status, t.result]), [['selesai', '3 pesan baru'], ['gagal', 'Halaman tidak terbuka']]);
-    await ev('shell', 'document.querySelector(\'[data-tab="agents"]\').click()');
+    await ev('shell', 'document.querySelector(\'[data-do="needs"]\').click()');
     await until(() => ev('shell', '/Rangkum komentar/.test(document.getElementById("needs-user").textContent)'), 'failed task in Perlu Anda');
   });
 
@@ -101,8 +101,8 @@ try {
 
   await check('Jadwal: a task scheduled for this minute is queued once by the app clock', async () => {
     const now = new Date(), time = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
-    await assert.rejects(invoke('add_schedule', { kind: 'tugas', target: 'x', accounts: [], time: 'pagi' }));
-    await invoke('add_schedule', { kind: 'tugas', target: 'Laporan harian', accounts: [], time });
+    await assert.rejects(invoke('add_schedule', { kind: 'tugas', target: 'x', accounts: [], time: 'pagi', repeat: 'harian', day: 0, every: 0 }));
+    await invoke('add_schedule', { kind: 'tugas', target: 'Laporan harian', accounts: [], time, repeat: 'harian', day: 0, every: 0 });
     await until(async () => (await state()).tasks.some(t => t.title === 'Laporan harian'), 'scheduled task queued', 45000);
     const s = await state();
     assert.ok(s.schedules[0].lastRun, 'marked as run today');
