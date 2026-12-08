@@ -1,9 +1,12 @@
 //! RJ Tools core: accounts, layouts, downloads, the agent gate and the safety rules for panels.
 //! No Tauri, no web engine and no knowledge of any particular site lives here.
 
+pub mod agent_llm;
 pub mod agentlog;
+pub mod csv;
 pub mod downloads;
 pub mod gate;
+pub mod mcp;
 pub mod policy;
 pub mod protocol;
 pub mod sites;

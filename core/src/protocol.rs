@@ -10,6 +10,8 @@ use serde_json::{json, Value};
 pub enum Source {
     /// A program of the same Windows user: the pipe accepts no other user and no remote client.
     LocalPipe,
+    /// The built-in agent inside the app. Only the app itself sets this source.
+    InApp,
     /// Not built. A network request will have to carry an access key that the app checks.
     Network { access_key: Option<String> },
 }
@@ -17,7 +19,7 @@ pub enum Source {
 /// May requests from this source reach the gate at all?
 pub fn admit(source: &Source) -> Result<(), Denial> {
     match source {
-        Source::LocalPipe => Ok(()),
+        Source::LocalPipe | Source::InApp => Ok(()),
         // No key can be valid before there is a way to issue one.
         Source::Network { .. } => Err(Denial { reason: Reason::NoPermission, message: "Akses lewat jaringan belum dibuat.".into() }),
     }
@@ -42,4 +44,15 @@ pub fn serve(gate: &Gate, host: &dyn Host, source: &Source, line: &str) -> Value
     };
     let text = |key: &str| request[key].as_str().unwrap_or("");
     reply(gate.call(host, text("agent"), text("tool"), request["panel"].as_str(), &request["args"]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn in_app_is_admitted_network_is_not() {
+        assert!(admit(&Source::InApp).is_ok());
+        assert!(admit(&Source::Network { access_key: None }).is_err());
+    }
 }

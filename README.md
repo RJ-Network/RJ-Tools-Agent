@@ -1,45 +1,317 @@
-# RJ Tools
+# RJ Tools Agent
 
-Alat **eksperimental** untuk Windows 11: beberapa sesi situs web berdampingan dalam satu jendela (tiap akun punya profil sendiri), dengan akses untuk agent AI lewat MCP. Rust, Tauri 2, WebView2.
+Banyak akun situs web berdampingan dalam satu jendela Windows, tiap akun dengan profil browser sendiri, dan bisa dikendalikan oleh agent AI lewat [MCP](https://modelcontextprotocol.io).
 
-## Baca ini dulu
+Dibangun dengan Rust, [Tauri 2](https://tauri.app), dan WebView2. Antarmuka memakai React dan Vite. Bahasa antarmuka: Indonesia.
 
-- **Agent punya akses penuh, tanpa pengaman.** Tidak ada pendaftaran, izin per akun, atau batas domain. Agent bisa membaca dan mengendalikan semua akun di semua situs, termasuk mengirim, memposting, membayar, menghapus, mengisi password, kode, dan kartu, serta menambah, logout, dan menghapus akun.
-- **Program lokal apa pun di akun Windows Anda bisa mengendalikannya.** Sambungannya named pipe lokal yang dibatasi ke user Windows Anda dan menolak klien jarak jauh, tetapi tidak membedakan program atau agent. Nama agent di log tidak membuktikan apa pun.
-- **PC Anda bisa diambil alih.** Agent bisa mengunggah file apa pun yang bisa Anda baca, dan menyimpan file program ke folder di drive lokal. Hanya folder Startup Windows yang ditolak. Halaman web yang menipu agent bisa memanfaatkan ini.
+> **Status: eksperimental.** Belum ada rilis. Format data dan perintah agent masih bisa berubah tanpa pemberitahuan.
+
+## Daftar isi
+
+- [Peringatan keamanan](#peringatan-keamanan)
+- [Fitur](#fitur)
+- [Persyaratan](#persyaratan)
+- [Mulai cepat](#mulai-cepat)
+- [Versi Android](#versi-android)
+- [Menyambungkan agent AI](#menyambungkan-agent-ai)
+- [Agent bawaan](#agent-bawaan)
+- [Arsitektur](#arsitektur)
+- [Modul situs](#modul-situs)
+- [Pengujian](#pengujian)
+- [Berkontribusi](#berkontribusi)
+- [Peta jalan](#peta-jalan)
+- [Lisensi](#lisensi)
+
+## Peringatan keamanan
+
+Baca ini sebelum memakai RJ Tools dengan akun sungguhan.
+
+- **Agent punya akses penuh.** Tidak ada pendaftaran agent dan tidak ada izin per akun. Agent yang tersambung bisa membaca dan mengendalikan semua akun di semua situs: mengirim, memposting, membayar, menghapus, mengisi password, kode, dan kartu, serta menambah, logout, dan menghapus akun.
+- **Program lokal apa pun di akun Windows Anda bisa tersambung.** Sambungan agent adalah named pipe lokal yang hanya menerima user Windows Anda dan menolak klien jarak jauh, tetapi tidak membedakan program. Nama agent di log hanya label dan tidak membuktikan apa pun.
+- **PC Anda ikut terbuka.** Agent bisa mengunggah file apa pun yang bisa Anda baca dan menyimpan unduhan ke folder di drive lokal (folder Startup Windows ditolak). Halaman web yang menipu agent bisa memanfaatkan ini.
 - Isi dan gambar halaman dikirim ke aplikasi agent dan bisa diteruskan ke penyedia model AI-nya.
-- **Di versi repositori ini tidak ada tombol Stop.** Tombol Stop ada di antarmuka yang belum disertakan, sedangkan adapter agent tetap bekerja. Satu-satunya cara menghentikan agent adalah **menutup aplikasi**.
-- Yang tetap ada: log perintah, dan penolakan perintah halaman selama CAPTCHA yang dikenali tampil. Pengenalan CAPTCHA hanya mencakup beberapa penyedia.
+- Pengaman yang ada: tombol **Stop semua agent**, log perintah agent (disimpan 30 hari, tanpa isi ketikan), dan penolakan perintah halaman selama CAPTCHA yang dikenali tampil. Pengenalan CAPTCHA hanya mencakup beberapa penyedia.
 - **Jangan pakai akun penting.**
-- **Memakai alat ini pada suatu situs bisa melanggar ketentuan situs itu** (misalnya larangan otomasi atau banyak akun) dan akun Anda bisa dibatasi atau dinonaktifkan. Keberadaan modul untuk suatu situs bukan izin dari pemiliknya. Proyek ini tidak berafiliasi dengan situs mana pun.
-- Tidak ada jaminan apa pun. Belum diaudit pihak independen.
+- **Memakai alat ini di suatu situs bisa melanggar ketentuan situs itu**, misalnya larangan otomasi atau larangan banyak akun, dan akun Anda bisa dibatasi atau dinonaktifkan. Adanya modul untuk suatu situs bukan izin dari pemiliknya. Proyek ini tidak berafiliasi dengan situs mana pun.
+- Tidak ada jaminan apa pun, dan kode ini belum diaudit pihak independen.
 
-## Yang ada di repositori ini, dan yang belum
+Menemukan celah keamanan? Lihat [Melaporkan celah keamanan](#melaporkan-celah-keamanan).
 
-**Antarmuka aplikasi belum disertakan.** File tampilan (`app/ui/index.html`, `app.js`, `style.css`, tema) ditahan karena asal sebagian isinya belum bisa dipastikan boleh dipublikasikan. Akibatnya:
+## Fitur
 
-- kode bisa **di-build**, tetapi jendela aplikasinya **tidak bisa dipakai**: hanya tampil `asset not found: index.html`;
-- **perintah agent tetap diterima** walaupun jendelanya kosong (misalnya menambah dan menghapus akun);
-- uji ujung-ke-ujung aplikasi juga tidak disertakan, karena memerlukan antarmuka itu.
+Alat dipilih dari dock di kiri (Ctrl+1 sampai Ctrl+8). Bilah status di bawah menunjukkan keadaan agent, tugas yang berjalan, **Perlu Anda**, palet perintah (Ctrl+K), dan Stop semua agent.
 
-Yang disertakan: inti (`core/`: aturan agent, penyimpanan, aturan alamat dan file), adapter MCP (`adapters/mcp/`), kode aplikasi Windows (`app/src/`), modul situs (`modules/`), logika grid (`app/ui/grid.js`), uji unit, dan halaman uji lokal.
+| Alat | Isi |
+| --- | --- |
+| **Akun** | Daftar akun dengan kategori dan pencarian. Grid panel 1, 2, 2×2, atau 3 kolom, dan Tata letak yang bisa disimpan. Akun bisa ditidurkan dan dibangunkan. Kelola akun: tabel nama, username, password, platform, dan kategori, dengan Buat banyak akun, Impor akun, dan Ekspor akun. |
+| **Platform** | Per situs: alamat awal, daftar domain, domain login, alamat Terms dan tanggal dicek, folder unggah, dan batas agent (none, read, act). Isian setelah domain hanya catatan. |
+| **Skrip** | Skrip rekaman (Rekam aksi, putar di panel terpilih, langkah ketik bisa memakai Bahan) dan skrip tempel milik Anda sendiri, dijalankan hanya saat Anda menekannya. |
+| **Tugas** | Antrean, Jadwal, dan Riwayat. Tugas untuk agent, atau tugas yang langsung menjalankan skrip rekaman atau mengambil tabel Data. Jadwal tiap hari, tiap minggu, atau tiap beberapa jam, dan bisa dijeda. |
+| **Bahan** | Teks, file, dan kumpulan (satu baris per akun), dengan kolom Dipakai oleh dan Diubah. Impor file sekaligus. |
+| **Data** | Tabel dari halaman panel yang disimpan dengan nama: lihat isinya, Ambil ulang, dan Ekspor ke CSV. |
+| **Unduhan** | Daftar unduhan semua akun, dengan status berjalan, selesai, atau gagal. File tidak dibuka otomatis. |
+| **Agent** | Log agent yang bisa dicari, perintah untuk menyambungkan agent, dan Lanjutkan semua. |
 
-## Build dan uji
+Juga ada: **Kendali bersama** (satu panel Pemimpin, aksinya diikuti panel lain yang Sinkron), Mode gelap dan Mode terang, serta Pengaturan untuk folder unduhan dan folder data.
 
-Perlu Windows 11, Rust (toolchain MSVC), dan Node.js untuk uji grid dan halaman uji.
+## Persyaratan
 
-```text
-cargo test -p rj-core --locked
-node --test tests/ui/grid.test.mjs
-cargo build -p rj-tools -p rj-mcp --locked
+| | |
+| --- | --- |
+| Sistem | Windows 11. Bagian Windows dipakai langsung (named pipe, WebView2), jadi tidak berjalan di macOS atau Linux. |
+| WebView2 Runtime | Sudah terpasang di Windows 11. |
+| Rust | Toolchain MSVC (`x86_64-pc-windows-msvc`) lewat [rustup](https://rustup.rs). |
+| Node.js | `^20.19` atau `>=22.12`, untuk build antarmuka (syarat Vite 7) dan untuk menjalankan uji. |
+
+## Mulai cepat
+
+```powershell
+git clone https://github.com/RJ-Network/RJ-Tools-Agent.git
+cd RJ-Tools-Agent
+
+# 1. Build antarmuka. Hasilnya masuk ke app/ui, folder yang dibenamkan Tauri ke dalam exe.
+cd app/web
+npm ci
+npm run build
+cd ../..
+
+# 2. Build aplikasi dan adapter MCP.
+cargo build --release -p rj-tools -p rj-mcp --locked
+
+# 3. Jalankan.
+.\target\release\rj-tools.exe
 ```
 
-`RJ Tools.cmd` mem-build lalu membuka aplikasi dengan data asli di `%LOCALAPPDATA%\RJTools`. Tanpa antarmuka, **jangan dipakai dengan akun apa pun**: tidak ada tombol Stop.
+Langkah 1 wajib di clone baru. Tanpa itu jendela aplikasi hanya menampilkan `asset not found: index.html`. Ulangi langkah 1 setiap kali isi `app/web/src` berubah.
 
-Beberapa komentar kode menyebut dokumen internal di `docs/` yang tidak dipublikasikan.
+Setelah langkah 1 selesai sekali, `RJ Tools.cmd` menjalankan langkah 2 dan 3 dengan satu klik.
+
+Data aplikasi (akun, profil browser, log agent) disimpan di `%LOCALAPPDATA%\RJTools`. Folder data dan folder unduhan bisa dipindah dari Pengaturan.
+
+### Halaman uji lokal
+
+Modul **Uji lokal** membuka halaman uji di `http://127.0.0.1:8791/app.html`. Jalankan servernya dengan `Halaman uji.cmd`, atau:
+
+```powershell
+node tests\server.js 8791
+```
+
+Halaman ini cocok untuk mencoba agent tanpa menyentuh situs sungguhan.
+
+## Versi Android
+
+Versi Android masih tahap awal. Yang sudah jalan: antarmuka, Platform, Bahan, Tugas, Jadwal (mengikuti jam HP), dan **panel akun**:
+
+- Tiap akun membuka halamannya di WebView sendiri dengan profil terpisah, jadi cookie tidak tercampur. Butuh Android System WebView yang mendukung profil; tanpa itu hanya satu panel yang bisa dibuka.
+- **Tampilkan** di baris akun membuka layar panel penuh. Geser di kepala atau di baris titik untuk pindah panel; tombol ⋯ berisi Muat ulang, Beranda, Popup, Tidurkan, Tutup, dan Keluar akun. Tombol Back HP menutup layar panel.
+- Paling banyak 4 panel hidup; yang paling lama tidak dilihat ditidurkan.
+- Tautan ke aplikasi lain, ke file, dan ke halaman aplikasi sendiri ditolak dengan pemberitahuan. Popup tidak dibuka sendiri; alamatnya menjadi tawaran di panel.
+- Unduhan masuk ke folder `Download/RJ Tools` di HP dan tidak pernah dibuka otomatis. Unduhan `blob:` dan `data:` belum bisa disimpan.
+- **Impor** di Bahan membuka pemilih berkas sistem dan menyalin berkas ke penyimpanan aplikasi. **Data** membaca tabel dari halaman panel.
+
+Sandi, Kendali bersama, impor cookie, DevTools, dan agent AI belum ada; aplikasi menolaknya dengan pesan "Belum tersedia di Android." Data disimpan di penyimpanan aplikasi di HP dan tetap ada saat APK diperbarui.
+
+Yang dibutuhkan: Android SDK (platform 36 dan 37, build-tools 36), NDK r28c, JDK, Tauri CLI 2.13 (`cargo install tauri-cli --version 2.13.0 --locked`), dan target Rust `aarch64-linux-android`. Sesuaikan path di bawah dengan letak SDK Anda.
+
+```powershell
+$env:ANDROID_HOME = 'E:\Android\sdk'
+$env:NDK_HOME = 'E:\Android\sdk\ndk\28.2.13676358'
+$env:GRADLE_USER_HOME = 'E:\Android\gradle'
+
+# 1. Build antarmuka (sama dengan versi PC).
+cd app/web
+npm run build
+cd ..
+
+# 2. Buat proyek Android di app/gen/android (sekali saja; folder ini tidak masuk git).
+cargo tauri android init --ci
+
+# 3. Build APK debug untuk HP 64-bit.
+cargo tauri android build --debug --target aarch64 --apk --ci
+
+# 4. Pasang ke HP yang tersambung lewat USB (USB debugging menyala).
+adb install -r gen\android\app\build\outputs\apk\universal\debug\app-universal-debug.apk
+```
+
+Uji panel di HP: buka RJ Tools di HP yang tersambung (tepat satu HP di `adb devices`), lalu jalankan dari akar repositori lewat Git Bash. Skrip ini menyalakan server halaman uji, memakai akun "Panel uji" di platform `uji-lokal`, dan mencetak `ok <nama>` atau `GAGAL <nama>: <sebab>` untuk tiap cek. Cek unduhan menulis file `uji-*.txt` di `Download/RJ Tools`.
+
+```bash
+bash tests/hp/panel.sh
+```
+
+## Menyambungkan agent AI
+
+`rj-mcp.exe` adalah server MCP lewat stdio. Ia hanya menerjemahkan MCP ke pipe milik aplikasi dan tidak membuka port. Semua keputusan (Stop, CAPTCHA, antrean, log) dibuat di dalam aplikasi.
+
+1. Jalankan RJ Tools.
+2. Buka **Agent** di dock kiri. Di sana tertulis perintah lengkap dengan path `rj-mcp.exe` di komputer Anda.
+3. Daftarkan perintah itu di klien MCP Anda. Contoh untuk klien yang memakai format `mcpServers`:
+
+```json
+{
+  "mcpServers": {
+    "rj-tools": {
+      "command": "C:\\path\\ke\\RJ-Tools-Agent\\target\\release\\rj-mcp.exe",
+      "args": ["--agent", "claude"]
+    }
+  }
+}
+```
+
+`--agent` hanya label yang muncul di Log agent.
+
+### Perintah yang tersedia
+
+| Kelompok | Perintah |
+| --- | --- |
+| Membaca | `list_panels`, `snapshot`, `screenshot`, `wait_for`, `media_info` |
+| Berinteraksi | `click`, `type`, `press`, `navigate`, `upload_file`, `download` |
+| Panel | `set_view`, `sleep_panel`, `wake_panel`, `close_panel`, `panel_action` |
+| Akun | `add_account`, `delete_account`, `logout_account` |
+| Kategori | `add_category`, `rename_category`, `delete_category`, `set_category` |
+| Bahan | `list_materials` (nama dan jenis), `get_material` (isi teks, atau path file untuk `upload_file`) |
+| Tugas | `take_task` (ambil tugas tertua di antrean), `finish_task` (lapor selesai atau gagal). Hanya agent yang mengambil tugas yang bisa melaporkannya. |
+| Banyak panel | `batch`: satu aksi di banyak panel. Tiap panel tetap lewat aturan yang sama dengan perintah tunggal. |
+
+Daftar ini dipegang `TOOLS` di [`core/src/gate.rs`](core/src/gate.rs). Tidak ada perintah untuk cookie, storage, atau menjalankan skrip bebas. `press` hanya menerima tombol tanpa modifier (lihat `KEYS` di file yang sama).
+
+Kode hasil di Log agent (`ok`, `mulai`, `perlu_user`, `dihentikan`, `tidur`, dan lainnya) didefinisikan di `Reason` di file yang sama.
+
+## Agent bawaan
+
+Tanpa klien MCP pun, RJ Tools punya agent sendiri. Tekan **Obrolan agent** di kanan atas alat mana pun, lalu tulis perintah, misalnya "Daftar panel yang hidup". Agent bawaan juga mengambil tugas dari **Tugas → Antrean** sendiri, satu per satu, selama API key-nya diatur.
+
+1. Buka **Pengaturan agent** (dari menu ⋯ panel obrolan, atau palet perintah `Ctrl K`).
+2. Pilih penyedia:
+   - **Anthropic**: alamat dasar boleh kosong. Model bawaan `claude-sonnet-5-5`.
+   - **Kompatibel OpenAI**: isi alamat dasar sampai `/v1`, misalnya `https://api.penyedia.com/v1`. Alamat harus `https://`; `http://` hanya untuk `127.0.0.1` atau `localhost` (model lokal).
+3. Isi **API key** dan **Batas langkah** (1–200, bawaan 40), lalu Simpan.
+
+Hal yang perlu diketahui:
+
+- **Biaya.** Setiap perintah dan setiap tugas memakai kuota API berbayar dari akun penyedia Anda. Satu perintah bisa berisi banyak langkah; batas langkah menjaga biayanya.
+- **API key terenkripsi.** Key disimpan di `settings.json` hanya dalam bentuk terenkripsi Windows DPAPI (terikat ke akun Windows Anda), tidak pernah ditampilkan lagi, tidak masuk Log agent, dan dihapus dari pesan galat penyedia.
+- **Aturan yang sama.** Agent bawaan memakai gerbang yang sama dengan agent MCP: tercatat sebagai `bawaan` di Log agent, tunduk pada batas tiap platform, dan berhenti pada CAPTCHA (`perlu_user`).
+- **Stop.** **Stop semua agent** juga menghentikan agent bawaan sebelum langkah berikutnya. Tombol **Stop** di panel obrolan menghentikan jalan obrolan saja.
+- Isi halaman yang dibaca agent dikirim ke penyedia dan ditandai sebagai data tak tepercaya, bukan perintah.
+
+## Arsitektur
+
+```text
+klien MCP ──stdio──▶ rj-mcp.exe ──named pipe──▶ rj-tools.exe
+                     (adapters/mcp)              ├─ gerbang (core/src/gate.rs): satu-satunya tempat keputusan
+                                                 ├─ panel WebView2, satu profil per akun (app/src/panels.rs)
+                                                 └─ antarmuka React (app/web) di jendela utama
+```
+
+| Folder | Isi |
+| --- | --- |
+| [`core/`](core) | Library `rj-core` tanpa Tauri. Gerbang agent, penyimpanan akun, aturan alamat dan file, log agent, unduhan, pemuat modul situs. Semua uji unit ada di sini. |
+| [`adapters/mcp/`](adapters/mcp) | `rj-mcp`: server MCP stdio yang ditulis tangan, tanpa SDK. |
+| [`app/src/`](app/src) | `rj-tools`: aplikasi Tauri. Panel, pipe agent, perintah antarmuka, Kendali bersama (`sync*.js`), impor cookie, penyimpanan password terenkripsi (`secret.rs`). |
+| [`app/web/`](app/web) | Antarmuka React. `vite build` menulis ke `app/ui/`. |
+| [`app/ui/`](app/ui) | Folder yang dibenamkan ke exe. Hanya `grid.js` yang ada di git; sisanya hasil build. |
+| [`modules/`](modules) | Modul situs (`sites/*/manifest.json`) dan daftarnya (`registry.rs`). |
+| [`tests/`](tests) | Uji antarmuka (Node), uji ujung-ke-ujung, server dan halaman uji. |
+
+Panel web adalah jendela WebView2 asli yang tampil di atas HTML. Karena itu antarmuka tidak bisa menaruh menu atau dialog di atas panel; selama dialog terbuka, panel diganti gambar diam.
+
+## Modul situs
+
+Satu modul adalah satu folder di `modules/sites/` berisi `manifest.json`:
+
+```json
+{
+  "id": "muse-ai",
+  "name": "muse.ai",
+  "startUrl": "https://muse.ai/",
+  "allowedDomains": ["muse.ai"],
+  "loginDomains": [],
+  "terms": { "url": "https://muse.ai/terms", "checkedOn": "2026-11-30", "manual": "risk-accepted", "agent": "risk-accepted" },
+  "agentMax": "act",
+  "uploadFolders": []
+}
+```
+
+| Isian | Arti |
+| --- | --- |
+| `startUrl` | Alamat yang dibuka panel. `null` untuk situs tanpa alamat tetap. |
+| `allowedDomains` | Domain yang boleh dibuka akun dari platform ini. |
+| `loginDomains` | Domain tambahan untuk halaman login. |
+| `terms` | Alamat ketentuan situs, tanggal dicek, dan keputusan untuk penggunaan manual dan agent: `unchecked`, `allowed`, atau `risk-accepted`. |
+| `agentMax` | Batas agent: `none`, `read`, atau `act`. Selain `none` harus ada `terms.agent` yang bertanggal. |
+| `uploadFolders` | Folder yang ditawarkan saat mengunggah. |
+
+`agentMax`, `terms`, dan `loginDomains` saat ini hanya catatan; gerbang belum menegakkannya. Validasinya ada di [`core/src/sites.rs`](core/src/sites.rs).
+
+Menambah modul:
+
+1. Buat `modules/sites/<id>/manifest.json`.
+2. Tambah satu baris `include_str!` di [`modules/registry.rs`](modules/registry.rs).
+3. Tambah baris `!/modules/sites/<id>/manifest.json` di `.gitignore` (lihat [Berkontribusi](#berkontribusi)).
+4. Jalankan `cargo test -p rj-core --locked`.
+
+Platform juga bisa ditambah dari Platform di aplikasi tanpa menyentuh kode.
+
+## Pengujian
+
+```powershell
+# Uji unit inti
+cargo test -p rj-core --locked
+
+# Uji logika antarmuka (grid dan perekam Kendali bersama)
+node --test tests/ui/
+```
+
+Uji ujung-ke-ujung menjalankan aplikasi sungguhan dengan folder data sementara, jadi aplikasi yang sedang Anda pakai tidak tersentuh. Aplikasinya harus di-build dengan fitur `e2e`:
+
+```powershell
+cargo build -p rj-tools -p rj-mcp --features rj-tools/e2e --locked
+node tests/e2e/concurrent.mjs target\debug\rj-tools.exe target\debug\rj-mcp.exe
+node tests/e2e/recording.mjs target\debug\rj-tools.exe target\debug\rj-mcp.exe
+node tests/e2e/tasks.mjs target\debug\rj-tools.exe target\debug\rj-mcp.exe
+node tests/e2e/data.mjs target\debug\rj-tools.exe target\debug\rj-mcp.exe
+# Agent bawaan melawan penyedia tiruan di 127.0.0.1 (tests/e2e/fake-llm.mjs): tidak ada panggilan API sungguhan
+node tests/e2e/agent.mjs target\debug\rj-tools.exe
+```
+
+Cara pakai tiap skrip ada di baris komentar paling atas filenya di [`tests/e2e/`](tests/e2e).
+
+## Berkontribusi
+
+Issue dan pull request diterima. Untuk perubahan besar, buka issue dulu agar arahnya disepakati sebelum kode ditulis.
+
+**`.gitignore` adalah daftar izin.** Semua file diabaikan kecuali yang disebut satu per satu. File baru tidak akan ikut ter-commit sampai Anda menambah barisnya. Ini disengaja: setiap file baru harus dicek dulu bebas data pribadi dan boleh dilisensikan MIT.
+
+Kebiasaan di repositori ini:
+
+- **Commit** memakai [Conventional Commits](https://www.conventionalcommits.org), misalnya `feat(ui): ...`, `fix(sync): ...`, `perf(mcp): ...`.
+- **Teks antarmuka** berbahasa Indonesia. Pakai nama yang sudah ada (Akun, Platform, Skrip, Tugas, Bahan, Data, Unduhan, Agent, Tambah ..., Ubah ..., Hapus ...) dan jangan membuat nama kedua untuk hal yang sama.
+- **Animasi** memakai GSAP lewat fungsi di [`app/web/src/demo/motion.ts`](app/web/src/demo/motion.ts). Setiap durasi lewat `motionDur()` agar pengaturan gerak dikurangi di Windows dihormati. Panel web adalah jendela asli dan tidak bisa dianimasikan; gerakkan gambar diamnya (`freeze()` di `controller.js`).
+- **Komentar kode** berbahasa Inggris dan menjelaskan alasan, bukan mengulang isi kode.
+- **Keputusan agent hanya di gerbang.** Aturan baru untuk agent masuk ke `core/src/gate.rs` beserta ujinya, bukan ke adapter atau antarmuka.
+- **Dependensi** baru perlu alasan di pull request. Beberapa versi sengaja dikunci (`=x.y.z` di `app/Cargo.toml`).
+- Sebelum mengirim pull request, jalankan semua perintah di [Pengujian](#pengujian) yang menyentuh bagian yang Anda ubah.
+
+### Melaporkan celah keamanan
+
+Jangan laporkan celah keamanan lewat issue publik. Pakai **Report a vulnerability** di tab Security repositori GitHub ini.
+
+## Peta jalan
+
+RJ Tools menjadi aplikasi dengan banyak alat, dan panel akun menjadi salah satunya. Sudah ada: ruang alat (Platform, Skrip, Tugas, Bahan, Data, Unduhan, Agent), Log agent yang bisa dicari dengan daftar **Perlu Anda**, Skrip rekaman, kolom Status di Kelola akun, **Tugas** (antrean, jadwal, dan riwayat; bisa menjalankan skrip rekaman dan Data), palet perintah (Ctrl+K), **Bahan** (termasuk kumpulan), **Data** (tabel tersimpan ke CSV), dan semua isian modul situs di Platform.
+
+Belum:
+
+1. Isian `loginDomains`, `terms`, `agentMax`, dan `uploadFolders` di Platform dipakai gate. Sekarang semuanya hanya catatan.
+2. Obrolan agent di dalam aplikasi. Perlu memilih penyedia model dan kunci API-nya.
+
+Versi Android (APK): panel akun sudah ada (lihat [Versi Android](#versi-android)). Berikutnya agent bawaan di HP.
 
 ## Lisensi
 
-Kode buatan proyek ini yang ada di repositori berlisensi **MIT**, © 2026 RJ_Network. Lihat [LICENSE](LICENSE).
+Kode proyek ini berlisensi [MIT](LICENSE), © 2026 RJ_Network.
 
-**Antarmuka dan tema tidak disertakan di repositori ini dan tidak dilisensikan.** Lisensi MIT tidak mencakup berkas tampilan, tema, font, gambar, atau bahan pihak ketiga apa pun yang tidak ada di sini. Dependensi dari crates.io, termasuk loader WebView2 milik Microsoft yang dibawa `webview2-com-sys`, tetap tunduk pada lisensinya masing-masing. Nama dan merek situs yang disebut di modul milik pemiliknya.
+- Font Inter (`app/web/src/inter-latin.woff2`, The Inter Project Authors) berlisensi SIL Open Font License 1.1.
+- Dependensi dari crates.io dan npm tunduk pada lisensinya masing-masing, termasuk loader WebView2 milik Microsoft yang dibawa `webview2-com-sys`.
+- Nama dan merek situs yang disebut di modul adalah milik pemiliknya.

@@ -4,6 +4,7 @@ const dir = path.join(__dirname, 'pages');
 const slowHits = {};
 let brokenHits = 0, onceHits = 0, abandoned = 0;
 const flakyHits = {};
+const cookieSeen = {}; // the Cookie header each /lampiran name last arrived with
 http.createServer((q, r) => {
   const url = new URL(q.url, 'http://x');
   if (url.pathname === '/lambat') {
@@ -39,6 +40,18 @@ http.createServer((q, r) => {
     return q.socket.once('close', () => { if (!r.writableEnded) { clearTimeout(timer); abandoned++; } });
   }
   if (url.pathname === '/lama-putus') return r.end(String(abandoned));
+  if (url.pathname === '/pindah') {
+    // An open redirect: wherever ?ke says. A download through it must not carry this site's cookies there.
+    r.writeHead(302, { location: url.searchParams.get('ke'), 'cache-control': 'no-store' });
+    return r.end();
+  }
+  if (url.pathname === '/cookie-lampiran') return r.end(cookieSeen[url.searchParams.get('n')] ?? 'tidak pernah diminta');
+  if (url.pathname === '/lampiran') {
+    cookieSeen[url.searchParams.get('n')] = q.headers.cookie || '';
+    // A small attachment under the name in ?n, as sent: the phone test checks how the app cleans it.
+    r.writeHead(200, { 'content-type': 'application/octet-stream', 'content-disposition': `attachment; filename="${url.searchParams.get('n')}"`, 'cache-control': 'no-store' });
+    return r.end('isi lampiran');
+  }
   const name = path.basename(new URL(q.url, 'http://x').pathname) || 'panel.html';
   fs.readFile(path.join(dir, name), (e, d) => {
     if (e) { r.writeHead(404); return r.end(); }

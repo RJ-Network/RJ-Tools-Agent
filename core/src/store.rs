@@ -16,6 +16,16 @@ pub const MAX_COLUMNS: usize = 9;
 /// User-made site modules; far more than anyone needs, and it keeps state.json small.
 pub const MAX_MODULES: usize = 50;
 pub const MAX_SCRIPTS: usize = 30;
+/// Tasks kept in the queue, finished ones included, until the user deletes them.
+pub const MAX_TASKS: usize = 200;
+/// Bahan kept, texts and files together.
+pub const MAX_MATERIALS: usize = 100;
+/// Jadwal entries.
+pub const MAX_SCHEDULES: usize = 30;
+/// Data tables kept.
+pub const MAX_TABLES: usize = 30;
+/// A schedule still runs this many minutes after its time, for a PC that woke up or an app opened a little late.
+pub const SCHEDULE_GRACE: u32 = 15;
 /// Accounts one bulk action may touch (create, import).
 pub const MAX_BULK: usize = 200;
 pub const SLOTS: usize = 3;
@@ -47,13 +57,37 @@ pub struct Account {
 
 /// A site module the user made: a name, a fixed address and the domains that panel may visit. Accounts copy
 /// the address and domains when they are added, so editing or deleting a module never changes an account.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Module {
     pub id: String,
     pub name: String,
     pub start_url: String,
     pub domains: Vec<String>,
+    /// The rest are records, as in a site manifest (sites.rs): the gate does not read them.
+    #[serde(default)]
+    pub login_domains: Vec<String>,
+    #[serde(default)]
+    pub terms_url: Option<String>,
+    /// "YYYY-MM-DD": the day the user read the terms.
+    #[serde(default)]
+    pub checked_on: Option<String>,
+    #[serde(default)]
+    pub upload_folders: Vec<String>,
+    /// "none", "read" or "act". Empty in files written before it existed: "none".
+    #[serde(default)]
+    pub agent_max: String,
+}
+
+/// What `save_module` takes besides name, address and domains: the form's text, checked there.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ModuleRecords {
+    pub login_domains: String,
+    pub terms_url: String,
+    pub checked_on: String,
+    pub upload_folders: String,
+    pub agent_max: String,
 }
 
 /// A script the user pastes (a bookmarklet): kept on this PC only, run by the user's click in one panel.
@@ -62,6 +96,141 @@ pub struct Script {
     pub id: String,
     pub name: String,
     pub code: String,
+}
+
+/// A recorded script (Skrip rekaman): what the user did in one panel, replayed in the panels they pick.
+/// `steps` may hold typed text, so the app keeps it sealed for this Windows user (DPAPI); this file never reads it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Recording {
+    pub id: String,
+    pub name: String,
+    pub count: usize,
+    pub steps: String,
+    /// The Bahan its steps type (ids), outside the seal so Bahan can say where a text is used.
+    #[serde(default)]
+    pub materials: Vec<String>,
+}
+
+/// Bahan: a text or a file on this PC the user keeps ready for agents (and to copy by hand).
+/// `kind` "teks": `value` is the text. "file": the file's full path. "kumpulan": one text per line, a
+/// recording that types it gives each account the next line.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Material {
+    pub id: String,
+    pub name: String,
+    pub kind: String,
+    pub value: String,
+    /// When it was added or last changed (seconds). 0 in files written before it existed.
+    #[serde(default)]
+    pub updated: u64,
+}
+
+impl Material {
+    /// The text typed for the account at `index` in a run: a kumpulan gives each account its own line.
+    pub fn text_for(&self, index: usize) -> Option<String> {
+        match self.kind.as_str() {
+            "teks" => Some(self.value.clone()),
+            "kumpulan" => {
+                let lines: Vec<&str> = self.value.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+                (!lines.is_empty()).then(|| lines[index % lines.len()].to_string())
+            }
+            _ => None,
+        }
+    }
+}
+
+/// Jadwal: at `time` ("HH:MM", this PC's clock) add a task for agents (`kind` "tugas", `target` its text),
+/// play a recording (`kind` "rekaman", `target` its id) in `accounts`, or fetch a Data table again (`kind`
+/// "data", `target` its id). Each run is a task in Tugas. Runs only while the app is open.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Schedule {
+    pub id: String,
+    pub kind: String,
+    pub target: String,
+    pub accounts: Vec<String>,
+    pub time: String,
+    /// The slot it last ran in (see `slot`), so a slot runs once.
+    pub last_run: Option<String>,
+    /// "harian", "mingguan" (on `day`, 0 Minggu to 6 Sabtu) or "jam" (every `every` hours from `time`).
+    #[serde(default = "daily")]
+    pub repeat: String,
+    #[serde(default)]
+    pub day: u8,
+    #[serde(default)]
+    pub every: u32,
+    #[serde(default)]
+    pub paused: bool,
+}
+
+fn daily() -> String {
+    "harian".into()
+}
+
+impl Schedule {
+    /// The run this minute belongs to ("2026-12-08", or "2026-12-08 2" for the third run of the day), or None
+    /// when nothing is due: before `time`, on another weekday, or more than SCHEDULE_GRACE minutes late.
+    fn slot(&self, today: &str, weekday: u8, minute: u32) -> Option<String> {
+        let at = day_minute(&self.time)?;
+        let since = minute.checked_sub(at)?;
+        match self.repeat.as_str() {
+            "mingguan" if weekday != self.day => None,
+            "jam" => {
+                let step = self.every.clamp(1, 23) * 60;
+                (since % step < SCHEDULE_GRACE).then(|| format!("{today} {}", since / step))
+            }
+            _ => (since < SCHEDULE_GRACE).then(|| today.to_string()),
+        }
+    }
+}
+
+/// "8:05" or "08:05" as minutes since midnight.
+pub fn day_minute(time: &str) -> Option<u32> {
+    let (h, m) = time.trim().split_once(':')?;
+    let (h, m): (u32, u32) = (h.parse().ok()?, m.parse().ok()?);
+    (h < 24 && m < 60).then_some(h * 60 + m)
+}
+
+/// One task in Tugas. Without `run` it waits for an agent: one takes it, works on it and reports back.
+/// With `run` the app does it at once: a recording or a Data table. `status`: "antre", "dikerjakan",
+/// "selesai" or "gagal".
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Task {
+    pub id: String,
+    pub title: String,
+    /// The account the task is about, if the user named one.
+    pub account: Option<String>,
+    pub status: String,
+    pub agent: Option<String>,
+    pub result: Option<String>,
+    pub created: u64,
+    pub updated: u64,
+    #[serde(default)]
+    pub run: Option<Run>,
+}
+
+/// What a task runs: `kind` "rekaman" (`target` a recording, in `accounts`) or "data" (`target` a table).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Run {
+    pub kind: String,
+    pub target: String,
+    #[serde(default)]
+    pub accounts: Vec<String>,
+}
+
+/// Data: one table on an account's page, kept by name. Its rows are a file of their own (`tables/<id>.json`
+/// in the data folder): they can be large and are not needed to draw the lists.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct DataTable {
+    pub id: String,
+    pub name: String,
+    pub account: String,
+    /// Which table on the page, from 1.
+    pub index: usize,
+    pub rows: usize,
+    /// When the rows were last fetched (seconds).
+    pub fetched: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -115,11 +284,23 @@ pub struct State {
     pub platforms_seeded: bool,
     /// The user's scripts. Never offered to agents.
     pub scripts: Vec<Script>,
+    /// Skrip rekaman. Never offered to agents.
+    pub recordings: Vec<Recording>,
+    /// Tugas: the user's queue for agents, oldest first.
+    pub tasks: Vec<Task>,
+    /// Bahan, in the order the user added them.
+    pub materials: Vec<Material>,
+    /// Jadwal, in the order the user added them.
+    pub schedules: Vec<Schedule>,
+    /// Data tables, in the order the user added them.
+    pub tables: Vec<DataTable>,
     pub view: View,
     pub slots: [Option<View>; SLOTS],
     pub downloads: Vec<Download>,
     /// Profiles that still have to be deleted from disk (deletion failed or the app closed first).
     pub trash: Vec<String>,
+    /// A phone without WebView profiles: the profile whose cookies the one shared store holds, until it is deleted.
+    pub shared_profile: String,
     /// Accounts whose agent access the user stopped. Stays until the user resumes it.
     pub stopped: Vec<String>,
     /// "Stop all agents": also covers accounts added later. Stays until "resume all".
@@ -193,8 +374,26 @@ pub fn script_source(code: &str) -> String {
     format!("{{\n{}\n}}", String::from_utf8(out).unwrap_or_else(|_| rest.to_string()))
 }
 
+pub fn missing_task() -> String {
+    "Tugas tidak ada.".to_string()
+}
+
+pub fn missing_recording() -> String {
+    "Rekaman tidak ada.".to_string()
+}
+
 pub fn missing_script() -> String {
     "Skrip tidak ada.".to_string()
+}
+
+/// "YYYY-MM-DD" with a month and day that can exist.
+fn is_date(text: &str) -> bool {
+    let parts: Vec<&str> = text.split('-').collect();
+    let number = |part: &str, len: usize| (part.len() == len && part.bytes().all(|b| b.is_ascii_digit())).then(|| part.parse::<u32>().ok()).flatten();
+    match parts.as_slice() {
+        [y, m, d] => matches!((number(y, 4), number(m, 2), number(d, 2)), (Some(_), Some(1..=12), Some(1..=31))),
+        _ => false,
+    }
 }
 
 fn missing_module() -> String {
@@ -386,7 +585,10 @@ impl State {
             let Some(url) = &site.start_url else { continue };
             let taken = self.modules.iter().any(|m| m.id == site.id || m.name.to_lowercase() == site.name.to_lowercase());
             if !taken && self.modules.len() < MAX_MODULES {
-                self.modules.push(Module { id: site.id.clone(), name: site.name.clone(), start_url: url.clone(), domains: site.allowed_domains.clone() });
+                self.modules.push(Module {
+                    id: site.id.clone(), name: site.name.clone(), start_url: url.clone(), domains: site.allowed_domains.clone(), login_domains: site.login_domains.clone(),
+                    terms_url: site.terms.url.clone(), checked_on: site.terms.checked_on.clone(), upload_folders: site.upload_folders.clone(), agent_max: site.agent_max.clone(),
+                });
             }
         }
         self.platforms_seeded = true;
@@ -402,7 +604,7 @@ impl State {
     /// Add (`id` None) or change a module. Address and domains get the same checks as an address typed for
     /// an account, plus: no public suffix such as `com`, and the start address must be inside the list.
     /// `taken` are the names of the built-in sites that have no fixed address (they cannot be platforms). Accounts are never touched.
-    pub fn save_module(&mut self, id: Option<&str>, name: &str, address: &str, domains: &str, taken: &[&str], is_suffix: impl Fn(&str) -> bool) -> Result<String, String> {
+    pub fn save_module(&mut self, id: Option<&str>, name: &str, address: &str, domains: &str, records: &ModuleRecords, taken: &[&str], is_suffix: impl Fn(&str) -> bool) -> Result<String, String> {
         let name = name.trim();
         if name.is_empty() || name.chars().count() > 60 || name.chars().any(char::is_control) {
             return Err("Nama platform wajib diisi, paling panjang 60 karakter.".into());
@@ -420,11 +622,37 @@ impl State {
         if !domains.iter().any(|d| host == d || host.strip_suffix(d.as_str()).is_some_and(|p| p.ends_with('.'))) {
             return Err("Alamat awal harus berada di dalam daftar domain.".into());
         }
-        let start_url: String = start.into();
+        let login_domains = if records.login_domains.trim().is_empty() { vec![] } else { parse_domains(&records.login_domains, &start)? };
+        if let Some(bad) = login_domains.iter().find(|d| is_suffix(d)) {
+            return Err(format!("Domain login terlalu luas: {bad}"));
+        }
+        let terms_url = match records.terms_url.trim() {
+            "" => None,
+            url => Some(String::from(parse_start_url(url).map_err(|_| "Alamat Terms tidak valid.".to_string())?)),
+        };
+        let checked_on = Some(records.checked_on.trim().to_string()).filter(|d| !d.is_empty());
+        if checked_on.as_deref().is_some_and(|d| !is_date(d)) {
+            return Err("Terms dicek pada ditulis TTTT-BB-HH, misalnya 2026-12-08.".into());
+        }
+        let agent_max = match records.agent_max.trim() {
+            "" | "none" => "none",
+            "read" => "read",
+            "act" => "act",
+            _ => return Err("Batas agent tidak dikenal.".into()),
+        };
+        // As for a site manifest: a claim that agents may use the site needs a dated reading of its terms.
+        if agent_max != "none" && (terms_url.is_none() || checked_on.is_none()) {
+            return Err("Batas agent selain none perlu alamat Terms dan tanggal Terms dicek.".into());
+        }
+        let upload_folders: Vec<String> = records.upload_folders.split([',', '\n']).map(str::trim).filter(|f| !f.is_empty()).map(str::to_string).collect();
+        if upload_folders.len() > 20 || upload_folders.iter().any(|f| f.chars().count() > 260 || f.chars().any(char::is_control) || !Path::new(f).is_absolute()) {
+            return Err("Folder unggah ditulis dengan path lengkap (misalnya C:\\Unggah), paling banyak 20.".into());
+        }
+        let module = Module { id: String::new(), name: name.into(), start_url: start.into(), domains, login_domains, terms_url, checked_on, upload_folders, agent_max: agent_max.into() };
         match id {
             Some(id) => {
                 let m = self.modules.iter_mut().find(|m| m.id == id).ok_or_else(missing_module)?;
-                (m.name, m.start_url, m.domains) = (name.into(), start_url, domains);
+                *m = Module { id: id.into(), ..module };
                 Ok(id.into())
             }
             None => {
@@ -432,7 +660,7 @@ impl State {
                     return Err(format!("Paling banyak {MAX_MODULES} platform."));
                 }
                 let id = format!("u-{}", &new_id()?[..8]);
-                self.modules.push(Module { id: id.clone(), name: name.into(), start_url, domains });
+                self.modules.push(Module { id: id.clone(), ..module });
                 Ok(id)
             }
         }
@@ -462,6 +690,269 @@ impl State {
                 Ok(id)
             }
         }
+    }
+
+    pub fn add_recording(&mut self, name: &str, count: usize, steps: String) -> Result<String, String> {
+        let name = name.trim();
+        if name.is_empty() || name.chars().count() > 40 || name.chars().any(char::is_control) {
+            return Err("Nama rekaman wajib diisi, paling panjang 40 karakter.".into());
+        }
+        if count == 0 {
+            return Err("Rekaman masih kosong: belum ada langkah yang terekam.".into());
+        }
+        if self.recordings.len() >= MAX_SCRIPTS {
+            return Err(format!("Paling banyak {MAX_SCRIPTS} rekaman."));
+        }
+        let id = format!("r-{}", &new_id()?[..8]);
+        self.recordings.push(Recording { id: id.clone(), name: name.into(), count, steps, materials: vec![] });
+        Ok(id)
+    }
+
+    pub fn recording(&self, id: &str) -> Result<&Recording, String> {
+        self.recordings.iter().find(|r| r.id == id).ok_or_else(missing_recording)
+    }
+
+    /// New sealed steps after the user bound a step to a Bahan (or let it go). `materials`: the ids they use now.
+    pub fn rebind_recording(&mut self, id: &str, steps: String, materials: Vec<String>) -> Result<(), String> {
+        for m in &materials {
+            self.material(m)?;
+        }
+        let r = self.recordings.iter_mut().find(|r| r.id == id).ok_or_else(missing_recording)?;
+        (r.steps, r.materials) = (steps, materials);
+        Ok(())
+    }
+
+    pub fn delete_recording(&mut self, id: &str) -> Result<(), String> {
+        let at = self.recordings.iter().position(|r| r.id == id).ok_or_else(missing_recording)?;
+        self.recordings.remove(at);
+        self.schedules.retain(|s| !(s.kind == "rekaman" && s.target == id));
+        Ok(())
+    }
+
+    /// `repeat` "harian", "mingguan" (on `day`) or "jam" (every `every` hours from `time`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_schedule(&mut self, kind: &str, target: &str, accounts: &[String], time: &str, repeat: &str, day: u8, every: u32) -> Result<String, String> {
+        let minute = day_minute(time).ok_or("Jam ditulis JJ:MM, misalnya 08:30.")?;
+        match kind {
+            "tugas" if target.trim().is_empty() || target.trim().chars().count() > 1000 => return Err("Isi tugas wajib diisi, paling panjang 1000 karakter.".into()),
+            "tugas" => {}
+            "rekaman" => {
+                self.recording(target)?;
+                if accounts.is_empty() {
+                    return Err("Pilih akun tempat rekaman diputar.".into());
+                }
+                for id in accounts {
+                    self.account(id)?;
+                }
+            }
+            "data" => {
+                self.table(target)?;
+            }
+            _ => return Err("Jenis jadwal tidak dikenal.".into()),
+        }
+        match repeat {
+            "harian" => {}
+            "mingguan" if day > 6 => return Err("Hari tidak dikenal.".into()),
+            "mingguan" => {}
+            "jam" if !(1..=23).contains(&every) => return Err("Ulang tiap 1 sampai 23 jam.".into()),
+            "jam" => {}
+            _ => return Err("Ulang tidak dikenal.".into()),
+        }
+        if self.schedules.len() >= MAX_SCHEDULES {
+            return Err(format!("Paling banyak {MAX_SCHEDULES} jadwal."));
+        }
+        let id = format!("j-{}", &new_id()?[..8]);
+        let target = if kind == "tugas" { target.trim() } else { target };
+        let accounts = if kind == "rekaman" { accounts.to_vec() } else { Vec::new() };
+        let (day, every) = (if repeat == "mingguan" { day } else { 0 }, if repeat == "jam" { every } else { 0 });
+        let time = format!("{:02}:{:02}", minute / 60, minute % 60);
+        self.schedules.push(Schedule { id: id.clone(), kind: kind.into(), target: target.into(), accounts, time, last_run: None, repeat: repeat.into(), day, every, paused: false });
+        Ok(id)
+    }
+
+    pub fn delete_schedule(&mut self, id: &str) -> Result<(), String> {
+        let at = self.schedules.iter().position(|s| s.id == id).ok_or("Jadwal tidak ada.")?;
+        self.schedules.remove(at);
+        Ok(())
+    }
+
+    /// Pause a schedule, or let it run again. Returns whether it is paused now.
+    pub fn toggle_schedule(&mut self, id: &str) -> Result<bool, String> {
+        let s = self.schedules.iter_mut().find(|s| s.id == id).ok_or("Jadwal tidak ada.")?;
+        s.paused = !s.paused;
+        Ok(s.paused)
+    }
+
+    /// The schedules to run now, each marked as run in this slot. One that is more than SCHEDULE_GRACE minutes
+    /// late waits for its next slot: a PC that was off in the morning does not replay it in the evening.
+    /// `weekday`: 0 Minggu to 6 Sabtu.
+    pub fn take_due(&mut self, today: &str, weekday: u8, minute: u32) -> Vec<Schedule> {
+        let mut due = Vec::new();
+        for s in self.schedules.iter_mut().filter(|s| !s.paused) {
+            let Some(slot) = s.slot(today, weekday, minute) else { continue };
+            if s.last_run.as_deref() != Some(&slot) {
+                s.last_run = Some(slot);
+                due.push(s.clone());
+            }
+        }
+        due
+    }
+
+    /// A file's path is checked by the caller, which can see the disk.
+    pub fn add_material(&mut self, name: &str, kind: &str, value: &str, now: u64) -> Result<String, String> {
+        let name = name.trim();
+        if name.is_empty() || name.chars().count() > 60 || name.chars().any(char::is_control) {
+            return Err("Nama bahan wajib diisi, paling panjang 60 karakter.".into());
+        }
+        let limit = match kind {
+            "teks" | "kumpulan" => 20_000,
+            "file" => 1000,
+            _ => return Err("Jenis bahan tidak dikenal.".into()),
+        };
+        if value.trim().is_empty() || value.chars().count() > limit {
+            return Err(format!("Isi bahan wajib diisi, paling panjang {limit} karakter."));
+        }
+        if self.materials.len() >= MAX_MATERIALS {
+            return Err(format!("Paling banyak {MAX_MATERIALS} bahan."));
+        }
+        let id = format!("b-{}", &new_id()?[..8]);
+        let value = if kind == "file" { value.trim() } else { value };
+        self.materials.push(Material { id: id.clone(), name: name.into(), kind: kind.into(), value: value.into(), updated: now });
+        Ok(id)
+    }
+
+    pub fn material(&self, id: &str) -> Result<&Material, String> {
+        self.materials.iter().find(|m| m.id == id).ok_or_else(|| "Bahan tidak ada.".to_string())
+    }
+
+    /// A Bahan that a recording types cannot go: the recording would stop at that step.
+    pub fn delete_material(&mut self, id: &str) -> Result<(), String> {
+        self.material(id)?;
+        if let Some(r) = self.recordings.iter().find(|r| r.materials.iter().any(|m| m == id)) {
+            return Err(format!("Bahan ini dipakai oleh skrip \"{}\". Lepas dulu dari langkahnya di Skrip.", r.name));
+        }
+        self.materials.retain(|m| m.id != id);
+        Ok(())
+    }
+
+    /// A task for an agent (`run` None), or one the app runs at once: then it starts as "dikerjakan".
+    pub fn add_task(&mut self, title: &str, account: Option<&str>, run: Option<Run>, now: u64) -> Result<String, String> {
+        let title = title.trim();
+        if title.is_empty() || title.chars().count() > 1000 {
+            return Err("Isi tugas wajib diisi, paling panjang 1000 karakter.".into());
+        }
+        if let Some(id) = account {
+            self.account(id)?;
+        }
+        if let Some(run) = &run {
+            match run.kind.as_str() {
+                "rekaman" => {
+                    self.recording(&run.target)?;
+                    if run.accounts.is_empty() {
+                        return Err("Pilih akun tempat skrip dijalankan.".into());
+                    }
+                    for id in &run.accounts {
+                        self.account(id)?;
+                    }
+                }
+                "data" => {
+                    self.table(&run.target)?;
+                }
+                _ => return Err("Tugas hanya bisa menjalankan skrip rekaman atau tabel Data.".into()),
+            }
+        }
+        if self.tasks.len() >= MAX_TASKS {
+            return Err(format!("Paling banyak {MAX_TASKS} tugas. Hapus tugas yang sudah selesai dulu."));
+        }
+        let id = format!("t-{}", &new_id()?[..8]);
+        let status = if run.is_some() { "dikerjakan" } else { "antre" };
+        self.tasks.push(Task { id: id.clone(), title: title.into(), account: account.map(str::to_string), status: status.into(), agent: None, result: None, created: now, updated: now, run });
+        Ok(id)
+    }
+
+    /// The end of a task the app ran itself.
+    pub fn end_run(&mut self, id: &str, ok: bool, result: &str, now: u64) -> Result<(), String> {
+        let task = self.tasks.iter_mut().find(|t| t.id == id && t.run.is_some()).ok_or_else(missing_task)?;
+        task.status = if ok { "selesai" } else { "gagal" }.into();
+        task.result = Some(result.chars().take(4000).collect());
+        task.updated = now;
+        Ok(())
+    }
+
+    pub fn table(&self, id: &str) -> Result<&DataTable, String> {
+        self.tables.iter().find(|t| t.id == id).ok_or_else(|| "Tabel tidak ada.".to_string())
+    }
+
+    pub fn add_table(&mut self, name: &str, account: &str, index: usize) -> Result<String, String> {
+        let name = name.trim();
+        if name.is_empty() || name.chars().count() > 60 || name.chars().any(char::is_control) {
+            return Err("Nama tabel wajib diisi, paling panjang 60 karakter.".into());
+        }
+        self.account(account)?;
+        if !(1..=20).contains(&index) {
+            return Err("Tabel ke- ditulis 1 sampai 20: urutannya di halaman.".into());
+        }
+        if self.tables.len() >= MAX_TABLES {
+            return Err(format!("Paling banyak {MAX_TABLES} tabel."));
+        }
+        let id = format!("d-{}", &new_id()?[..8]);
+        self.tables.push(DataTable { id: id.clone(), name: name.into(), account: account.into(), index, rows: 0, fetched: None });
+        Ok(id)
+    }
+
+    pub fn table_fetched(&mut self, id: &str, rows: usize, now: u64) -> Result<(), String> {
+        let t = self.tables.iter_mut().find(|t| t.id == id).ok_or("Tabel tidak ada.")?;
+        (t.rows, t.fetched) = (rows, Some(now));
+        Ok(())
+    }
+
+    /// Its schedules go with it.
+    pub fn delete_table(&mut self, id: &str) -> Result<(), String> {
+        self.table(id)?;
+        self.tables.retain(|t| t.id != id);
+        self.schedules.retain(|s| !(s.kind == "data" && s.target == id));
+        Ok(())
+    }
+
+    /// The oldest waiting task goes to this agent. `None`: the queue is empty.
+    pub fn take_task(&mut self, agent: &str, now: u64) -> Option<Task> {
+        let task = self.tasks.iter_mut().find(|t| t.status == "antre")?;
+        task.status = "dikerjakan".into();
+        task.agent = Some(agent.into());
+        task.updated = now;
+        Some(task.clone())
+    }
+
+    /// Only the agent that took the task reports on it, once.
+    pub fn finish_task(&mut self, id: &str, agent: &str, ok: bool, result: &str, now: u64) -> Result<(), String> {
+        let task = self.tasks.iter_mut().find(|t| t.id == id).ok_or_else(missing_task)?;
+        if task.status != "dikerjakan" || task.agent.as_deref() != Some(agent) {
+            return Err("Tugas ini tidak sedang dikerjakan oleh agent ini.".into());
+        }
+        task.status = if ok { "selesai" } else { "gagal" }.into();
+        task.result = Some(result.chars().take(4000).collect()).filter(|r: &String| !r.trim().is_empty());
+        task.updated = now;
+        Ok(())
+    }
+
+    /// The tasks an agent of the app itself left half done (the app was closed meanwhile) fail with `reason`.
+    pub fn fail_unfinished(&mut self, agent: &str, reason: &str, now: u64) -> usize {
+        let left = self.tasks.iter_mut().filter(|t| t.status == "dikerjakan" && t.run.is_none() && t.agent.as_deref() == Some(agent));
+        left.map(|t| (t.status, t.result, t.updated) = ("gagal".into(), Some(reason.into()), now)).count()
+    }
+
+    /// Back into the queue, as new. A task the app runs starts again at once: the caller runs it.
+    pub fn retry_task(&mut self, id: &str, now: u64) -> Result<Task, String> {
+        let task = self.tasks.iter_mut().find(|t| t.id == id).ok_or_else(missing_task)?;
+        let status = if task.run.is_some() { "dikerjakan" } else { "antre" };
+        (task.status, task.agent, task.result, task.updated) = (status.into(), None, None, now);
+        Ok(task.clone())
+    }
+
+    pub fn delete_task(&mut self, id: &str) -> Result<(), String> {
+        let at = self.tasks.iter().position(|t| t.id == id).ok_or_else(missing_task)?;
+        self.tasks.remove(at);
+        Ok(())
     }
 
     pub fn delete_script(&mut self, id: &str) -> Result<(), String> {
@@ -879,13 +1370,13 @@ mod tests {
         let dir = temp("modules");
         let path = dir.join("state.json");
         let mut store = Store::open(&path).unwrap().0;
-        let id = store.change(|s| s.save_module(None, " Toko ", "https://toko.example.com/masuk?token=RAHASIA", "toko.example.com, cdn.example.net", &["Situs umum"], suffix)).unwrap();
+        let id = store.change(|s| s.save_module(None, " Toko ", "https://toko.example.com/masuk?token=RAHASIA", "toko.example.com, cdn.example.net", &ModuleRecords::default(), &["Situs umum"], suffix)).unwrap();
         assert!(id.starts_with("u-"));
         let a = store.change(|s| s.add_account_from_module(&id, "Akun satu")).unwrap();
         assert_eq!(store.state.account(&a).unwrap().start_url, "https://toko.example.com/masuk");
         assert!(!serde_json::to_string(&store.state).unwrap().contains("RAHASIA"));
         // Editing: the account keeps its own copy, so nothing widens. A new account gets the new data.
-        store.change(|s| s.save_module(Some(&id), "Toko baru", "https://toko.example.com/", "example.com", &[], suffix)).unwrap();
+        store.change(|s| s.save_module(Some(&id), "Toko baru", "https://toko.example.com/", "example.com", &ModuleRecords::default(), &[], suffix)).unwrap();
         assert_eq!(store.state.account(&a).unwrap().domains, ["toko.example.com", "cdn.example.net"]);
         let b = store.change(|s| s.add_account_from_module(&id, "Akun dua")).unwrap();
         assert_eq!(store.state.account(&b).unwrap().domains, ["example.com"]);
@@ -896,7 +1387,7 @@ mod tests {
         assert!(store.change(|s| s.add_account_from_module(&id, "Lagi")).is_err());
         assert!(store.change(|s| s.delete_module(&id)).is_err());
         // Saved and read back.
-        let kept = store.change(|s| s.save_module(None, "Simpan", "a.example.org", "", &[], suffix)).unwrap();
+        let kept = store.change(|s| s.save_module(None, "Simpan", "a.example.org", "", &ModuleRecords::default(), &[], suffix)).unwrap();
         let again = Store::open(&path).unwrap().0;
         assert_eq!(again.state.modules.iter().map(|m| (m.id.clone(), m.domains.clone())).collect::<Vec<_>>(), [(kept, vec!["a.example.org".to_string()])]);
     }
@@ -904,7 +1395,7 @@ mod tests {
     #[test]
     fn modules_are_checked_as_strictly_as_a_typed_address() {
         let mut s = State::default();
-        let mut add = |name: &str, address: &str, domains: &str| s.save_module(None, name, address, domains, &["Situs umum"], suffix);
+        let mut add = |name: &str, address: &str, domains: &str| s.save_module(None, name, address, domains, &ModuleRecords::default(), &["Situs umum"], suffix);
         assert!(add("Ok", "a.example.org", "").is_ok());
         for (name, address, domains) in [
             ("", "a.example.org", ""), (&"x".repeat(61), "a.example.org", ""), ("a
@@ -918,11 +1409,11 @@ b", "a.example.org", ""),
         }
         assert!(add("Lokal", "http://127.0.0.1:8791/", "127.0.0.1").is_ok(), "this PC may use plain http");
         assert_eq!(s.modules.len(), 2, "a refused module leaves nothing behind");
-        assert!(s.save_module(Some("tidak-ada"), "C", "c.example.org", "", &[], suffix).is_err());
+        assert!(s.save_module(Some("tidak-ada"), "C", "c.example.org", "", &ModuleRecords::default(), &[], suffix).is_err());
         let first = s.modules[0].id.clone();
-        assert!(s.save_module(Some(&first), "Ok", "a.example.org", "", &[], suffix).is_ok(), "keeping its own name is fine");
+        assert!(s.save_module(Some(&first), "Ok", "a.example.org", "", &ModuleRecords::default(), &[], suffix).is_ok(), "keeping its own name is fine");
         for i in 0..MAX_MODULES {
-            let _ = s.save_module(None, &format!("M{i}"), "m.example.org", "", &[], suffix);
+            let _ = s.save_module(None, &format!("M{i}"), "m.example.org", "", &ModuleRecords::default(), &[], suffix);
         }
         assert_eq!(s.modules.len(), MAX_MODULES);
     }
@@ -934,6 +1425,145 @@ b", "a.example.org", ""),
         std::fs::write(&path, r#"{"version":1,"accounts":[{"id":"a","profile":"00000000000000000000000000000000","label":"Lama","site":"generic","startUrl":"https://a.com/","domains":["a.com"]}],"categories":[],"view":{"preset":"2","panels":["a"],"widths":[1,1],"maximized":null}}"#).unwrap();
         let (store, warning) = Store::open(&path).unwrap();
         assert_eq!((warning, store.state.modules.len(), store.state.accounts.len()), (None, 0, 1));
+    }
+
+    #[test]
+    fn weekly_hourly_and_paused_schedules_tasks_that_run_tables_and_kumpulan() {
+        let mut s = State::default();
+        let week = s.add_schedule("tugas", "Laporan", &[], "09:00", "mingguan", 1, 0).unwrap();
+        let hours = s.add_schedule("tugas", "Cek", &[], "06:00", "jam", 0, 6).unwrap();
+        assert!(s.add_schedule("tugas", "x", &[], "06:00", "jam", 0, 0).is_err(), "every 0 hours");
+        assert!(s.add_schedule("tugas", "x", &[], "06:00", "mingguan", 7, 0).is_err(), "no 8th day");
+        assert!(s.take_due("2026-12-08", 2, 540).is_empty(), "Selasa, not Senin; 09:00 is no 6-hour slot");
+        let due: Vec<String> = s.take_due("2026-12-07", 1, 540).into_iter().map(|j| j.id).collect();
+        assert_eq!(due, [week.clone()]);
+        assert_eq!(s.take_due("2026-12-07", 1, 720 + 3).len(), 1, "12:00, the second 6-hour slot");
+        assert!(s.take_due("2026-12-07", 1, 720 + 5).is_empty(), "once per slot");
+        assert!(s.toggle_schedule(&hours).unwrap());
+        assert!(s.take_due("2026-12-07", 1, 1080).is_empty(), "paused");
+        assert!(!s.toggle_schedule(&hours).unwrap());
+        assert_eq!(s.take_due("2026-12-07", 1, 1080).len(), 1);
+
+        let a = s.push_account("x", "A".into(), "https://a.example.org/".into(), vec!["a.example.org".into()]).unwrap();
+        s.add_recording("Posting", 2, "sealed".into()).unwrap();
+        let rec = s.recordings[0].id.clone();
+        let run = |kind: &str, target: &str, accounts: Vec<String>| Some(Run { kind: kind.into(), target: target.into(), accounts });
+        assert!(s.add_task("x", None, run("rekaman", &rec, vec![]), 1).is_err(), "no account");
+        assert!(s.add_task("x", None, run("skrip", &rec, vec![a.clone()]), 1).is_err(), "pasted scripts never run on their own");
+        let t = s.add_task("Posting promo", None, run("rekaman", &rec, vec![a.clone()]), 1).unwrap();
+        assert_eq!(s.tasks[0].status, "dikerjakan");
+        assert!(s.take_task("claude", 2).is_none(), "agents never take what the app runs");
+        s.end_run(&t, false, "berhenti di langkah 2", 3).unwrap();
+        assert_eq!(s.tasks[0].status, "gagal");
+        assert_eq!(s.retry_task(&t, 4).unwrap().status, "dikerjakan");
+
+        assert!(s.add_table("Pesanan", &a, 0).is_err() && s.add_table("Pesanan", "tidak-ada", 1).is_err());
+        let table = s.add_table(" Pesanan ", &a, 2).unwrap();
+        s.table_fetched(&table, 128, 5).unwrap();
+        assert_eq!((s.tables[0].name.as_str(), s.tables[0].rows, s.tables[0].fetched), ("Pesanan", 128, Some(5)));
+        s.add_schedule("data", &table, &[], "08:00", "harian", 0, 0).unwrap();
+        s.delete_table(&table).unwrap();
+        assert!(s.schedules.iter().all(|j| j.kind != "data"), "its schedules go with it");
+
+        let list = s.add_material("Judul", "kumpulan", "Satu\n\n Dua \n", 7).unwrap();
+        let m = s.material(&list).unwrap();
+        assert_eq!((m.text_for(0), m.text_for(1), m.text_for(2), m.updated), (Some("Satu".into()), Some("Dua".into()), Some("Satu".into()), 7));
+        s.rebind_recording(&rec, "sealed2".into(), vec![list.clone()]).unwrap();
+        assert!(s.delete_material(&list).is_err(), "a recording types it");
+        s.rebind_recording(&rec, "sealed3".into(), vec![]).unwrap();
+        s.delete_material(&list).unwrap();
+    }
+
+    #[test]
+    fn module_records_need_a_dated_terms_check_for_agent_access() {
+        let mut s = State::default();
+        let records = |agent_max: &str, terms: &str, on: &str| ModuleRecords { agent_max: agent_max.into(), terms_url: terms.into(), checked_on: on.into(), login_domains: "login.example.org".into(), upload_folders: "C:\\Unggah".into() };
+        let save = |s: &mut State, r: &ModuleRecords| s.save_module(None, "Toko", "https://toko.example.org/", "", r, &[], |_| false);
+        assert!(save(&mut s, &records("act", "", "")).is_err(), "act without terms");
+        assert!(save(&mut s, &records("read", "https://toko.example.org/terms", "2026-13-01")).is_err(), "no 13th month");
+        assert!(save(&mut s, &records("semua", "", "")).is_err());
+        let id = save(&mut s, &records("act", "https://toko.example.org/terms", "2026-12-08")).unwrap();
+        let m = s.modules.iter().find(|m| m.id == id).unwrap();
+        assert_eq!((m.agent_max.as_str(), m.checked_on.as_deref(), m.login_domains.clone(), m.upload_folders.clone()), ("act", Some("2026-12-08"), vec!["login.example.org".to_string()], vec!["C:\\Unggah".to_string()]));
+    }
+
+    #[test]
+    fn schedules_run_once_a_day_and_only_near_their_time() {
+        let mut s = State::default();
+        assert_eq!((day_minute("08:30"), day_minute("8:05"), day_minute("24:00"), day_minute("08:7x"), day_minute("08:300")), (Some(510), Some(485), None, None, None));
+        let task = s.add_schedule("tugas", " Cek pesan ", &[], "8:30", "harian", 0, 0).unwrap();
+        assert_eq!((s.schedules[0].time.as_str(), s.schedules[0].target.as_str()), ("08:30", "Cek pesan"));
+        assert!(s.add_schedule("tugas", "x", &[], "pagi", "harian", 0, 0).is_err());
+        assert!(s.add_schedule("rekaman", "r-tidak", &[], "09:00", "harian", 0, 0).is_err(), "unknown recording");
+        assert!(s.take_due("2026-12-08", 2, 509).is_empty(), "too early");
+        assert_eq!(s.take_due("2026-12-08", 2, 512).len(), 1);
+        assert!(s.take_due("2026-12-08", 2, 513).is_empty(), "once a day");
+        assert!(s.take_due("2026-12-09", 2, 510 + SCHEDULE_GRACE).is_empty(), "too late today, waits for tomorrow");
+        assert_eq!(s.take_due("2026-12-10", 2, 510).len(), 1);
+        s.delete_schedule(&task).unwrap();
+        assert!(s.schedules.is_empty());
+    }
+
+    #[test]
+    fn materials_are_checked_found_and_deleted() {
+        let mut s = State::default();
+        let text = s.add_material(" Salam ", "teks", "Halo, terima kasih sudah menghubungi kami.", 1).unwrap();
+        let file = s.add_material("Logo", "file", "  C:\\gambar\\logo.png ", 1).unwrap();
+        assert!(s.add_material("x", "gambar", "y", 1).is_err(), "unknown kind");
+        assert!(s.add_material("", "teks", "y", 1).is_err());
+        assert!(s.add_material("x", "teks", " ", 1).is_err());
+        assert!(s.add_material("x", "teks", &"a".repeat(20_001), 1).is_err());
+        assert_eq!(s.material(&text).unwrap().name, "Salam");
+        assert_eq!(s.material(&file).unwrap().value, "C:\\gambar\\logo.png");
+        s.delete_material(&text).unwrap();
+        assert!(s.material(&text).is_err());
+        assert!(s.delete_material(&text).is_err());
+    }
+
+    #[test]
+    fn tasks_are_taken_in_order_and_finished_only_by_their_agent() {
+        let mut s = State::default();
+        let first = s.add_task(" Cek pesan baru ", None, None, 1).unwrap();
+        let second = s.add_task("Balas komentar", None, None, 2).unwrap();
+        assert!(s.add_task("  ", None, None, 3).is_err());
+        assert!(s.add_task("x", Some("tidak-ada"), None, 3).is_err());
+        let taken = s.take_task("satu", 4).unwrap();
+        assert_eq!((taken.id.as_str(), taken.title.as_str(), taken.status.as_str()), (first.as_str(), "Cek pesan baru", "dikerjakan"));
+        assert_eq!(s.take_task("dua", 5).unwrap().id, second);
+        assert!(s.take_task("tiga", 6).is_none(), "nothing left in the queue");
+        assert!(s.finish_task(&first, "dua", true, "", 7).is_err(), "another agent's task");
+        s.finish_task(&first, "satu", true, "3 pesan dibalas", 7).unwrap();
+        assert!(s.finish_task(&first, "satu", false, "", 8).is_err(), "only once");
+        s.finish_task(&second, "dua", false, "  ", 8).unwrap();
+        assert_eq!((s.tasks[0].status.as_str(), s.tasks[0].result.as_deref()), ("selesai", Some("3 pesan dibalas")));
+        assert_eq!((s.tasks[1].status.as_str(), s.tasks[1].result.as_deref()), ("gagal", None));
+        s.retry_task(&second, 9).unwrap();
+        assert_eq!((s.tasks[1].status.as_str(), &s.tasks[1].agent), ("antre", &None));
+        // An app closed during the built-in agent's task: that one fails at the next start, others stay as they are.
+        let mine = s.add_task("Punya bawaan", None, None, 10).unwrap();
+        s.take_task("dua", 11);
+        s.take_task("bawaan", 12);
+        assert_eq!(s.fail_unfinished("bawaan", "Aplikasi ditutup saat tugas berjalan.", 13), 1);
+        let t = s.tasks.iter().find(|t| t.id == mine).unwrap();
+        assert_eq!((t.status.as_str(), t.result.as_deref()), ("gagal", Some("Aplikasi ditutup saat tugas berjalan.")));
+        assert_eq!(s.tasks[1].status, "dikerjakan", "another agent's task stays");
+        s.delete_task(&first).unwrap();
+        assert!(s.delete_task(&first).is_err());
+    }
+
+    #[test]
+    fn recordings_are_added_deleted_and_checked() {
+        let mut s = State::default();
+        let id = s.add_recording(" Isi form ", 3, "sealed".into()).unwrap();
+        assert_eq!((s.recordings[0].name.as_str(), s.recordings[0].count), ("Isi form", 3));
+        assert!(s.add_recording("", 1, String::new()).is_err());
+        assert!(s.add_recording("Kosong", 0, String::new()).is_err());
+        s.delete_recording(&id).unwrap();
+        assert!(s.recordings.is_empty() && s.delete_recording(&id).is_err());
+        for i in 0..MAX_SCRIPTS {
+            s.add_recording(&format!("r{i}"), 1, String::new()).unwrap();
+        }
+        assert!(s.add_recording("lagi", 1, String::new()).is_err());
     }
 
     #[test]
@@ -960,7 +1590,7 @@ b", "a.example.org", ""),
 
     #[test]
     fn bulk_account_operations_report_per_row_and_keep_sessions_only_when_asked() {
-        let module = |id: &str| Module { id: id.into(), name: id.to_uppercase(), start_url: format!("https://{id}.example.org/"), domains: vec![format!("{id}.example.org")] };
+        let module = |id: &str| Module { id: id.into(), name: id.to_uppercase(), start_url: format!("https://{id}.example.org/"), domains: vec![format!("{id}.example.org")], ..Default::default() };
         let mut s = State::default();
         s.modules.extend([module("m"), module("n")]);
         let rows: Vec<NewAccount> = ["a", "", "c"].iter().map(|l| NewAccount { label: l.to_string(), username: Some(" u@x ".into()), secret: Some("BLOB".into()) }).collect();
@@ -1028,11 +1658,11 @@ b", "a.example.org", ""),
         let mut s = State::default();
         s.seed_platforms(&built_in);
         // The one without an address (generic) cannot be a platform.
-        assert_eq!(s.modules, [Module { id: "muse-ai".into(), name: "muse.ai".into(), start_url: "https://muse.ai/".into(), domains: vec!["muse.ai".into()] }]);
+        assert_eq!(s.modules, [Module { id: "muse-ai".into(), name: "muse.ai".into(), start_url: "https://muse.ai/".into(), domains: vec!["muse.ai".into()], agent_max: "none".into(), ..Default::default() }]);
         let a = s.add_account_from_module("muse-ai", "Satu").unwrap();
         assert_eq!(s.account(&a).unwrap().domains, ["muse.ai"]);
         // Edited: only accounts made afterwards see it; the old one keeps what it had.
-        s.save_module(Some("muse-ai"), "Muse", "https://muse.example.org/", "muse.example.org", &["Situs umum"], |_| false).unwrap();
+        s.save_module(Some("muse-ai"), "Muse", "https://muse.example.org/", "muse.example.org", &ModuleRecords::default(), &["Situs umum"], |_| false).unwrap();
         assert_eq!(s.account(&a).unwrap().domains, ["muse.ai"]);
         let b = s.add_account_from_module("muse-ai", "Dua").unwrap();
         assert_eq!(s.account(&b).unwrap().start_url, "https://muse.example.org/");

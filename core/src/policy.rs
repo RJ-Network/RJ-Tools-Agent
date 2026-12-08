@@ -117,6 +117,7 @@ pub fn safe_filename(suggested: &str) -> String {
 /// Extensions Windows runs, installs, mounts or follows when such a file is opened, plus the Office types
 /// whose name says they carry macros or add-ins. Not complete: older Office formats that can also hold
 /// macros (for example .doc and .xls), OneNote, disk image .wim, archives and web pages are not listed.
+/// Android's packages are here too: on a phone one tap on such a file starts installing it.
 const RUNS_WHEN_OPENED: &[&str] = &[
     "exe", "com", "scr", "pif", "cpl", "dll", "sys", "drv", "ocx", "msi", "msp", "mst", "msu", "msix", "msixbundle", "appx", "appxbundle",
     "appinstaller", "application", "appref-ms", "gadget", "vsix", "xbap", "diagcab", "bat", "cmd", "ps1", "ps1xml", "ps2", "ps2xml", "psc1",
@@ -124,7 +125,7 @@ const RUNS_WHEN_OPENED: &[&str] = &[
     "wsf", "wsc", "wsh", "sct", "msc", "hta", "jar", "jnlp", "py", "pyw", "pyz", "pyzw", "pl", "rb", "sh", "lnk", "url", "website", "scf",
     "shb", "shs", "library-ms", "search-ms", "searchconnector-ms", "settingcontent-ms", "theme", "themepack", "deskthemepack", "inf", "ins",
     "isp", "reg", "crt", "cer", "der", "chm", "hlp", "iso", "img", "vhd", "vhdx", "docm", "dotm", "xlsm", "xltm", "xlam", "xll", "wll", "xla",
-    "pptm", "potm", "ppam", "ppsm", "sldm", "mde", "ade", "adp", "accde", "mda", "mdb",
+    "pptm", "potm", "ppam", "ppsm", "sldm", "mde", "ade", "adp", "accde", "mda", "mdb", "apk", "apks", "xapk", "apkm",
 ];
 
 /// May opening a file of this name run something? Used to refuse the user's panel downloads (not the agent's `download` call). Windows ignores
@@ -149,17 +150,25 @@ pub enum PathRefusal {
     Unreadable,
 }
 
+#[cfg(windows)]
 #[link(name = "kernel32")]
 extern "system" {
     fn GetDriveTypeW(root: *const u16) -> u32;
 }
 
 /// Asks Windows' drive table; nothing on the drive is opened.
+#[cfg(windows)]
 fn drive_is_remote(letter: u8) -> bool {
     const DRIVE_REMOTE: u32 = 4;
     let root = [u16::from(letter), u16::from(b':'), u16::from(b'\\'), 0];
     // SAFETY: a zero-terminated buffer that lives through the call.
     unsafe { GetDriveTypeW(root.as_ptr()) == DRIVE_REMOTE }
+}
+
+/// Off Windows there is no drive table: no drive counts as local, so every path is refused.
+#[cfg(not(windows))]
+fn drive_is_remote(_letter: u8) -> bool {
+    true
 }
 
 /// `X:\…` on a drive that is not a network drive. Looks at the text and the drive table only.
@@ -311,9 +320,85 @@ pub fn free_path(dir: &Path, name: &str, reserved: &dyn Fn(&Path) -> bool) -> Pa
     candidate
 }
 
+/// Android: a full path to an existing file inside the app's own storage `root`. No drive table there,
+/// so instead of `local_path` the file system itself resolves `..` and links, then the result must lie in `root`.
+pub fn local_path_in(text: &str, root: &Path) -> Result<PathBuf, PathRefusal> {
+    let path = Path::new(text);
+    if !path.is_absolute() {
+        return Err(PathRefusal::NotFull);
+    }
+    let real = std::fs::canonicalize(path).map_err(|_| PathRefusal::Unreadable)?;
+    let root = std::fs::canonicalize(root).map_err(|_| PathRefusal::Unreadable)?;
+    if real.starts_with(&root) { Ok(real) } else { Err(PathRefusal::NotLocal) }
+}
+
+/// Live panels a phone keeps at once (§5.7); the oldest one sleeps to make room.
+pub const PHONE_LIVE_MAX: usize = 4;
+
+/// Which of `live` (account id, last shown) must sleep so at most `max` stay live, oldest first.
+pub fn oldest_to_sleep(live: &[(String, u64)], max: usize) -> Vec<String> {
+    let mut by_age: Vec<&(String, u64)> = live.iter().collect();
+    by_age.sort_by_key(|(_, shown)| *shown);
+    by_age.iter().take(live.len().saturating_sub(max)).map(|(id, _)| id.clone()).collect()
+}
+
+/// Without WebView profiles every panel shares one cookie store. It belongs to the profile that used it first
+/// (`owner`, empty if none) until that profile is deleted; closing the panel or restarting does not free it.
+pub fn shared_store_refusal(multi_profile: bool, owner: &str, profile: &str) -> Option<&'static str> {
+    (!multi_profile && !owner.is_empty() && owner != profile).then_some(
+        "WebView di HP ini belum mendukung profil terpisah, jadi panel hanya untuk satu akun sampai akun itu keluar atau dihapus. Perbarui Android System WebView.",
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn private_path_inside_root_is_accepted() {
+        let root = std::env::temp_dir().join("rj-root-in");
+        std::fs::create_dir_all(root.join("bahan")).unwrap();
+        let f = root.join("bahan/a.png");
+        std::fs::write(&f, b"x").unwrap();
+        assert!(local_path_in(f.to_str().unwrap(), &root).is_ok());
+    }
+
+    #[test]
+    fn private_path_escaping_root_is_refused() {
+        let root = std::env::temp_dir().join("rj-root-out");
+        std::fs::create_dir_all(root.join("bahan")).unwrap();
+        let out = std::env::temp_dir().join("rj-luar.png");
+        std::fs::write(&out, b"x").unwrap();
+        assert_eq!(local_path_in(out.to_str().unwrap(), &root), Err(PathRefusal::NotLocal));
+        let up = format!("{}/bahan/../../rj-luar.png", root.display());
+        assert_eq!(local_path_in(&up, &root), Err(PathRefusal::NotLocal));
+        assert_eq!(local_path_in("bahan/a.png", &root), Err(PathRefusal::NotFull));
+    }
+
+    #[test]
+    fn oldest_live_panels_sleep_first() {
+        let live: Vec<(String, u64)> = [("a", 30), ("b", 10), ("c", 50), ("d", 20), ("e", 40)].iter().map(|(i, t)| (i.to_string(), *t)).collect();
+        assert_eq!(oldest_to_sleep(&live, PHONE_LIVE_MAX), vec!["b"]);
+        assert_eq!(oldest_to_sleep(&live, 2), vec!["b", "d", "a"]);
+        assert!(oldest_to_sleep(&live, 5).is_empty());
+    }
+
+    #[test]
+    fn shared_store_belongs_to_one_profile_until_it_is_deleted() {
+        assert_eq!(shared_store_refusal(true, "a", "b"), None);
+        assert_eq!(shared_store_refusal(false, "", "b"), None);
+        assert_eq!(shared_store_refusal(false, "a", "a"), None);
+        // A closed panel or a restart does not free the store: only deleting a's profile does.
+        assert!(shared_store_refusal(false, "a", "b").unwrap().contains("profil terpisah"));
+    }
+
+    #[test]
+    fn android_packages_count_as_programs() {
+        for name in ["a.apk", "a.APKS", "a.xapk", "a.apkm"] {
+            assert!(runs_when_opened(name), "{name}");
+        }
+        assert!(!runs_when_opened("apk.txt"));
+    }
     fn u(s: &str) -> Url {
         Url::parse(s).unwrap()
     }
@@ -400,7 +485,14 @@ mod tests {
         for (target, leads) in [(r"D:\lain", r"D:\lain"), (r"\??\C:\lain", r"C:\lain"), ("saudara", r"C:\data\saudara"), (r"\dari-akar", r"C:\dari-akar")] {
             assert_eq!(link_target(folder, Path::new(target), &mapped), Ok(PathBuf::from(leads)), "{target}");
         }
+        #[cfg(windows)]
         assert!(!drive_is_remote(b'C'), "the system drive is local");
+    }
+
+    #[test]
+    #[cfg(not(windows))]
+    fn off_windows_no_path_is_local() {
+        assert_eq!(local_path("/data/user/0/x/files/a.txt"), Err(PathRefusal::NotLocal));
     }
 
     #[test]

@@ -126,10 +126,28 @@ fn code(result: Result<Value, Denial>) -> &'static str {
 }
 
 const PAGE_TOOLS: [&str; 10] = ["snapshot", "screenshot", "wait_for", "media_info", "click", "type", "press", "navigate", "upload_file", "download"];
-const APP_TOOLS: [&str; 12] = [
+const APP_TOOLS: [&str; 16] = [
     "add_account", "delete_account", "logout_account", "set_view", "sleep_panel", "wake_panel", "close_panel", "panel_action",
-    "add_category", "rename_category", "delete_category", "set_category",
+    "add_category", "rename_category", "delete_category", "set_category", "take_task", "finish_task", "list_materials", "get_material",
 ];
+
+#[test]
+fn task_commands_act_for_the_caller_and_stop_holds_them() {
+    let (fake, gate, _) = fake("tasks");
+    let call = |agent: &str, tool: &str, args: Value| code(gate.call(&fake, agent, tool, None, &args));
+    assert_eq!(call("satu", "take_task", json!({ "agent": "orang-lain" })), "ok");
+    assert_eq!(call("satu", "finish_task", json!({ "task": "t1", "ok": true, "result": "beres", "agent": "orang-lain" })), "ok");
+    for args in [json!({ "task": "t1" }), json!({ "ok": true }), json!({ "task": "t1", "ok": "ya" }), json!({ "task": "t1", "ok": true, "result": "x".repeat(4001) })] {
+        assert_eq!(call("satu", "finish_task", args.clone()), "argumen_salah", "{args}");
+    }
+    let commands: Vec<Manage> = fake.managed.borrow().iter().map(|(_, c)| c.clone()).collect();
+    assert_eq!(commands, [
+        Manage::TakeTask { agent: "satu".into() },
+        Manage::FinishTask { task: "t1".into(), ok: true, result: "beres".into(), agent: "satu".into() },
+    ]);
+    gate.stop_all();
+    assert_eq!(call("satu", "take_task", json!({})), "dihentikan");
+}
 
 #[test]
 fn category_commands_are_validated_and_listed() {
@@ -179,6 +197,8 @@ fn args_for(fake: &Fake, tool: &str) -> Value {
         "rename_category" => json!({ "category": "c1", "name": "Lain" }),
         "delete_category" => json!({ "category": "c1" }),
         "panel_action" => json!({ "action": "reload" }),
+        "finish_task" => json!({ "task": "t1", "ok": true }),
+        "get_material" => json!({ "material": "b1" }),
         _ => json!({}),
     }
 }
@@ -207,7 +227,7 @@ fn any_caller_controls_every_account_and_the_app_without_registration_or_grant()
     assert_eq!((&listed["download_folder"], &listed["sites"][0]["needs_address"]), (&json!(fake.dir("unduhan")), &json!(true)));
     // Built-in sites with a fixed address are not listed: only the user's platforms are.
     assert_eq!(listed["sites"].as_array().unwrap().len(), 1);
-    fake.data.borrow_mut().modules.push(crate::store::Module { id: "u-1".into(), name: "Toko".into(), start_url: "https://toko.example.org/".into(), domains: vec!["toko.example.org".into()] });
+    fake.data.borrow_mut().modules.push(crate::store::Module { id: "u-1".into(), name: "Toko".into(), start_url: "https://toko.example.org/".into(), domains: vec!["toko.example.org".into()], ..Default::default() });
     let again = gate.call(&fake, "siapa-saja", "list_panels", None, &json!({})).unwrap();
     assert_eq!((again["sites"][0]["site"].clone(), again["sites"][0]["needs_address"].clone(), again["sites"].as_array().unwrap().len()), (json!("u-1"), json!(false), 2));
     // The page may be anywhere: there is no domain or port list any more.
