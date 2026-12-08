@@ -1128,6 +1128,19 @@ const HEADS = {
   agents: 'Log perintah agent AI lewat MCP.',
 };
 
+/** The head's count beside the tool name, as in the prototype ("4 panel · 6 akun"). */
+const n = list => list?.length ?? 0;
+const COUNTS = {
+  accounts: s => `${n(s?.accounts.filter(a => a.live))} panel · ${n(s?.accounts)} akun`,
+  sites: s => `${n(s?.sites)} platform`,
+  scripts: s => `${n(s?.recordings) + n(s?.scripts)} skrip`,
+  tasks: s => ui.taskView === 'jadwal' ? `${n(s?.schedules?.filter(j => !j.paused))} jadwal aktif` : `${n(s?.tasks?.filter(t => t.status !== 'selesai'))} tugas`,
+  materials: s => `${n(s?.materials)} bahan`,
+  data: s => `${n(s?.tables)} tabel`,
+  downloads: s => `${n(s?.downloads)} unduhan`,
+  agents: () => 'Akses agent AI',
+};
+
 /** A head button: on a narrow window only its icon stays, so it always carries its name for screen readers. */
 const HeadButton = ({ icon, text, primary, ...props }) => <button type="button" className={`btn btn--sm${primary ? ' btn--primary' : ''}`} aria-label={text} title={text} {...props}><Icon name={icon} size="sm" /><span className="head__word">{text}</span></button>;
 
@@ -1136,8 +1149,8 @@ function HeadTools({ state }) {
     case 'accounts': return (
       <>
         <Seg view={state?.view} />
-        <button type="button" id="layouts" className="btn btn--sm picker" data-do="layouts" aria-haspopup="menu" aria-expanded={ui.menu?.kind === 'layouts'} aria-label="Tata letak"><Icon name="panel" size="sm" /><span className="head__word">Tata letak</span><Icon name="chevD" size="sm" /></button>
-        <HeadButton id="manager-btn" icon="all" text="Kelola akun" data-do="mgr-open" aria-haspopup="dialog" />
+        <button type="button" id="layouts" className="btn btn--sm picker" data-do="layouts" aria-haspopup="menu" aria-expanded={ui.menu?.kind === 'layouts'} aria-label="Tata letak"><Icon name="layers" size="sm" /><span className="head__word">Tata letak</span><Icon name="chevD" size="sm" /></button>
+        <HeadButton id="manager-btn" icon="users" text="Kelola akun" data-do="mgr-open" aria-haspopup="dialog" />
         {Boolean(state?.scripts?.length) && (
           <div id="scriptbar" className="scriptbar" role="group" aria-label="Skrip: jalankan di panel yang dipilih">
             {state.scripts.map(x => <button type="button" className="btn btn--sm" data-do="script-run" data-id={x.id} title={`Jalankan di panel terpilih: ${x.name}`} key={x.id}><Icon name="code" size="sm" /><span>{x.name}</span></button>)}
@@ -1163,7 +1176,7 @@ function Head({ state }) {
   useLayoutEffect(() => { revealList([...node.current.querySelectorAll('h1, p, .head__tools > *')], { y: 8, stagger: 0.03 }); }, [ui.tab]);
   return (
     <header className="pagehead" ref={node}>
-      <div className="pagehead__text"><h1>{TABS.find(([id]) => id === ui.tab)[1]}</h1><p>{HEADS[ui.tab]}</p></div>
+      <div className="pagehead__text" title={HEADS[ui.tab]}><h1>{TABS.find(([id]) => id === ui.tab)[1]}</h1><p>{COUNTS[ui.tab](state)}</p></div>
       <div className="head__tools" role="toolbar" aria-label={`Tindakan ${TABS.find(([id]) => id === ui.tab)[1]}`}><HeadTools state={state} /></div>
     </header>
   );
@@ -1185,12 +1198,12 @@ function StatusBar({ state }) {
       <span className={`status__dot status__dot--${tone}`} aria-hidden="true" />
       <span ref={agentNode} id="agent-state" role="status">{agent || 'Agent: akses mati'}</span>
       <span className="status__where">{state && `${live} panel hidup dari ${state.accounts.length} akun`}</span>
-      {running > 0 && <button type="button" ref={runningNode} className="status__chip" data-tab="tasks">{`${running} tugas berjalan`}</button>}
+      {running > 0 && <><span className="status__sep" aria-hidden="true" /><button type="button" ref={runningNode} className="status__link" data-tab="tasks">{`${running} tugas berjalan`}</button></>}
       <span className="status__space" />
-      <button type="button" ref={waitingNode} id="needs-btn" className={`status__chip status__needs${waiting ? ' is-on' : ''}`} data-do="needs" aria-haspopup="menu" aria-expanded={ui.menu?.kind === 'needs'} title="Yang menunggu Anda">Perlu Anda<b>{waiting}</b></button>
-      <button type="button" className="status__chip" data-do="palette" title="Palet perintah"><Icon name="search" size="sm" /><span className="head__word">Cari perintah</span><kbd>Ctrl K</kbd></button>
+      <button type="button" ref={waitingNode} id="needs-btn" className={`status__chip status__needs${waiting ? ' is-on' : ''}`} data-do="needs" aria-haspopup="menu" aria-expanded={ui.menu?.kind === 'needs'} title="Yang menunggu Anda"><Icon name="bell" size="sm" />Perlu Anda<b>{waiting}</b></button>
+      <button type="button" className="status__chip status__find" data-do="palette" title="Palet perintah"><Icon name="search" size="sm" /><span className="head__word">Cari akun, skrip, perintah</span><kbd>Ctrl K</kbd></button>
       {state?.agentAccess && state.agentsStopped && <button type="button" className="btn btn--sm" data-do="resume-all">Lanjutkan semua</button>}
-      <button type="button" className="btn btn--sm btn--danger" data-do="stop-all" id="stop-all" hidden={!state?.agentAccess || state.agentsStopped}>Stop semua agent</button>
+      <button type="button" className="btn btn--sm btn--danger" data-do="stop-all" id="stop-all" hidden={!state?.agentAccess || state.agentsStopped}><Icon name="pause" size="sm" />Stop semua agent</button>
     </footer>
   );
 }
