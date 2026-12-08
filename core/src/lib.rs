@@ -5,6 +5,7 @@ pub mod agentlog;
 pub mod csv;
 pub mod downloads;
 pub mod gate;
+pub mod mcp;
 pub mod policy;
 pub mod protocol;
 pub mod sites;

@@ -2,7 +2,7 @@
 //! through the same gate (Stop, human check, queue, parallel limit, log) as a single one. Every requested
 //! panel is named in the result with what happened to it.
 
-use crate::{content, trim_snapshot, Ask};
+use super::{content, trim_snapshot, Ask};
 use serde_json::{json, Map, Value};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex};

@@ -18,13 +18,15 @@
 !/core/src/gate.rs
 !/core/src/gate_tests.rs
 !/core/src/lib.rs
+!/core/src/mcp/batch.rs
+!/core/src/mcp/mod.rs
+!/core/src/mcp/tools.snapshot.json
 !/core/src/policy.rs
 !/core/src/protocol.rs
 !/core/src/sites.rs
 !/core/src/store.rs
 
 !/adapters/mcp/Cargo.toml
-!/adapters/mcp/src/batch.rs
 !/adapters/mcp/src/main.rs
 
 !/tests/hp/cdp.mjs
