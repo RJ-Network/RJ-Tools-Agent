@@ -644,3 +644,42 @@ body[data-room] :is(#grid, #pending, #rail) { display: none !important; }
 .hpsheet__item svg { width: 20px; height: 20px; color: var(--accent-text); }
 .hpsheet__item--danger, .hpsheet__item--danger svg { color: var(--bad); }
 .hpsheet__item:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+
+/* ---------- Obrolan agent (Terang/Gelap 01): a column right of the tool, under the head; on a phone (HP 05)
+   a sheet from the bottom. Opening it narrows the grid, and the ResizeObserver re-places the panels. ---------- */
+.head__sep { flex: none; width: 1px; height: 20px; margin: 0 2px; background: var(--line-2); }
+.chat { grid-area: chat; display: flex; flex-direction: column; min-width: 0; min-height: 0; padding: 16px; border-radius: 24px; background: var(--card); box-shadow: inset 0 0 0 1px var(--line), var(--shadow); transform-origin: right center; }
+:root:not([data-device="hp"]) body.chat-open .shell { grid-template: "dock head head head" auto "dock side main chat" minmax(0, 1fr) "dock status status status" auto / 72px 248px minmax(0, 1fr) 288px; }
+:root:not([data-device="hp"]) body.chat-open.rail-mini .shell { grid-template-columns: 72px 72px minmax(0, 1fr) 288px; }
+:root:not([data-device="hp"]) body[data-room].chat-open .shell { grid-template: "dock head head" auto "dock side chat" minmax(0, 1fr) "dock status status" auto / 72px minmax(0, 1fr) 288px; }
+@media (max-width: 1000px) {
+  :root:not([data-device="hp"]) body.chat-open .shell { grid-template-columns: 48px 220px minmax(0, 1fr) 260px; }
+  :root:not([data-device="hp"]) body.chat-open.rail-mini .shell { grid-template-columns: 48px 64px minmax(0, 1fr) 260px; }
+  :root:not([data-device="hp"]) body[data-room].chat-open .shell { grid-template-columns: 48px minmax(0, 1fr) 260px; }
+  .chat { padding: 12px; border-radius: var(--r-lg); }
+}
+@media (max-width: 880px) {
+  :root:not([data-device="hp"]) body.chat-open.rail-mini .shell { grid-template-columns: 48px 64px minmax(0, 1fr) 240px; }
+  :root:not([data-device="hp"]) body[data-room].chat-open .shell { grid-template-columns: 48px minmax(0, 1fr) 240px; }
+}
+.chat__head { display: flex; flex: none; align-items: center; gap: 8px; min-width: 0; }
+.chat__head h2 { margin: 0; font-size: 15px; font-weight: 600; white-space: nowrap; }
+.chat__head small { overflow: hidden; color: var(--muted); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+.chat__space { flex: 1; }
+.chat__head .ibtn { flex: none; width: 28px; height: 28px; background: none; box-shadow: none; }
+.chat__head .ibtn:hover { background: var(--card-2); }
+.chat__list { display: flex; flex: 1; flex-direction: column; gap: 10px; min-height: 0; margin: 16px 0 12px; padding: 0; overflow-y: auto; list-style: none; scrollbar-width: thin; scrollbar-color: var(--line-2) transparent; }
+.chat__msg { flex: none; padding: 10px 12px; border-radius: 14px; background: var(--card-2); font-size: var(--fs-md); line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
+.chat__msg--user { background: var(--accent-soft); color: var(--accent-text); }
+.chat__msg--step { padding: 0 4px; background: none; color: var(--muted); font-size: 12px; }
+.chat__msg--end { padding: 0; background: none; }
+.chat .chat__msg--end .pill { display: block; height: auto; padding: 8px 10px; border-radius: 12px; font-size: 12px; line-height: 1.45; white-space: normal; }
+.chat__setup { flex: none; margin: 16px 0; }
+.chat__setup p { margin: 0; font-size: var(--fs-sm); }
+.chat__setup .btn { align-self: flex-start; }
+.chat__foot { display: flex; flex: none; align-items: flex-end; gap: 8px; margin-top: auto; }
+.room .chat__input, .chat__input { flex: 1; min-width: 0; height: 36px; min-height: 36px; max-height: 160px; padding: 8px 12px; line-height: 20px; resize: none; scrollbar-width: none; }
+.chat__send { flex: none; height: 36px; }
+.chat__send--icon { width: 36px; padding: 0; justify-content: center; }
+:root[data-device="hp"] .chat { position: fixed; inset: auto 0 0; z-index: 40; height: 85vh; padding-bottom: calc(16px + env(safe-area-inset-bottom)); border-radius: 24px 24px 0 0; }
+.chat__grip { flex: none; align-self: center; width: 40px; height: 4px; margin: -6px 0 10px; border-radius: 2px; background: var(--line-2); }

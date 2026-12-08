@@ -29,6 +29,7 @@ export const ui = {
   pick: {},            // the item open in a list-and-detail room, by room: { sites, scripts, data }
   openRow: null,
   category: 'all',   // the sidebar filter: 'all', 'uncategorized', or a category id
+  chat: false,       // the Obrolan agent panel is open
   menu: null,        // the open menu: { kind: 'card' | 'context' | 'category' | 'layouts', id?, anchor?, x?, y?, key }
   selected: new Set(), // ids of the selected grid panels
   search: '',
@@ -852,6 +853,22 @@ function cookieDialog(a) {
   });
 }
 
+// ---------- Obrolan agent ----------
+function applyChat(open) {
+  document.body.classList.toggle('chat-open', open);
+  update({ chat: open });
+}
+/** The grid narrows when the panel opens: the native panels wait behind still pictures meanwhile. */
+async function toggleChat() {
+  if (asking || drag || marquee?.active || motion) return;
+  const open = !ui.chat;
+  if (PHONE) return applyChat(open); // a sheet over the screen, nothing moves under it
+  localStorage.setItem('rj-chat', open ? 'buka' : 'tutup');
+  await freeze();
+  applyChat(open);
+  await unfreeze();
+}
+
 // ---------- sidebar ----------
 function applyRail(mini) {
   mini &&= document.documentElement.dataset.device !== 'hp'; // a phone has no sidebar to fold
@@ -1048,6 +1065,38 @@ const actions = {
   'set-ui': (_, id, d) => update({ [d.key]: id }),
   pick: (_, id, d) => update({ pick: { ...ui.pick, [d.room]: id } }),
   palette: () => toggleMenu({ kind: 'palette' }),
+  chat: () => toggleChat(),
+  'chat-menu': () => toggleMenu({ kind: 'chat-menu', anchor: '#chat-more' }),
+  'chat-send': async () => {
+    const box = $('chat-input');
+    if (!box?.value.trim()) return;
+    await invoke('chat_send', { text: box.value });
+    box.value = '';
+    box.style.height = '';
+    await refresh();
+  },
+  'chat-stop': async () => { await invoke('chat_stop'); say('Agent bawaan berhenti sebelum langkah berikutnya.'); },
+  'chat-clear': async () => { await invoke('chat_clear'); await refresh(); },
+  'agent-settings': () => {
+    const a = ui.state?.agentSettings ?? {};
+    return ask({
+      title: 'Pengaturan agent', ok: 'Simpan',
+      text: 'Setiap perintah memakai kuota API berbayar dari akun penyedia Anda. API key disimpan terenkripsi di PC ini dan tidak pernah ditampilkan lagi.',
+      fields: [
+        { name: 'provider', label: 'Penyedia', value: a.provider ?? 'anthropic', options: [{ value: 'anthropic', label: 'Anthropic' }, { value: 'openai', label: 'Kompatibel OpenAI' }] },
+        { name: 'baseUrl', label: 'Alamat dasar (kosong: alamat bawaan penyedia)', value: a.baseUrl ?? '', placeholder: 'https://api.contoh.com/v1', max: 500 },
+        { name: 'model', label: 'Model', value: a.model ?? '', max: 200 },
+        { name: 'maxSteps', label: 'Batas langkah', value: String(a.maxSteps ?? 40), max: 3 },
+        { name: 'apiKey', label: a.keySet ? 'API key baru (kosong = tetap)' : 'API key', type: 'password', max: 500 },
+        ...(a.keySet ? [{ name: 'clearKey', label: 'Hapus API key', type: 'check' }] : []),
+      ],
+      submit: async v => {
+        await invoke('set_agent_settings', { provider: v.provider, baseUrl: v.baseUrl, model: v.model, maxSteps: Number(v.maxSteps), apiKey: v.apiKey || null, clearKey: v.clearKey === 'on' });
+        await refresh();
+        say('Pengaturan agent disimpan.');
+      },
+    });
+  },
   needs: () => toggleMenu({ kind: 'needs', anchor: '#needs-btn' }),
   'task-menu': () => toggleMenu({ kind: 'add-task', anchor: '#task-add' }),
   'schedule-menu': () => toggleMenu({ kind: 'add-schedule', anchor: '#schedule-add' }),
@@ -1665,6 +1714,7 @@ export function init() {
   const start = setTimeout(() => {
     applyTheme(savedTheme());
     applyRail(narrow.matches || localStorage.getItem('rj-rail') === 'mini');
+    applyChat(!PHONE && localStorage.getItem('rj-chat') === 'buka');
     observer.observe(grid);
     refresh();
   });

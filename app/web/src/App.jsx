@@ -4,7 +4,8 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { gsap } from 'gsap';
 import { Icon } from './demo/Icons';
-import { clipIndicator, flash, initMagnetic, motionDur, popIn, pressPop, revealList, shake } from './demo/motion';
+import { clipIndicator, flash, growIn, initMagnetic, motionDur, popIn, pressPop, revealCards, revealList, shake } from './demo/motion';
+import { chatKeyAction, chatStatusText } from './chat';
 import { Manager } from './Manager';
 import { DAYS, G, TOAST_OUT, bindStep, ghostOut, cancelDialog, charCount, closeDialog, closeMenu, hpList, PHONE, releasePanel, stepPanel, columnsOf, rowsOf, connect, connectDialog, invoke, pill, connectMenu, dialogClosed, init, saveSite, status, stillFor, submitDialog, toggleTheme, ui, update } from './controller';
 
@@ -689,7 +690,7 @@ const menuProps = { role: 'menuitem', tabIndex: -1 };
 /** Palet perintah (Ctrl+K): scripts, materials, tools, commands and accounts in one filtered list, grouped
  *  as in the prototype. Its rows are the same data-tab / data-do buttons as elsewhere, so the shell's click
  *  handler runs them. */
-const COMMANDS = [['add', 'Tambah akun'], ['search', 'Cari akun'], ['mgr-open', 'Kelola akun'], ['site-add', 'Tambah platform'], ['script-add', 'Tambah skrip'], ['record-start', 'Rekam aksi'], ['task-agent', 'Tambah tugas untuk agent'], ['material-add', 'Tambah bahan'], ['table-add', 'Tambah tabel'], ['rail', 'Lipat atau lebarkan sidebar'], ['stop-all', 'Stop semua agent'], ['resume-all', 'Lanjutkan semua agent'], ['settings', 'Pengaturan']];
+const COMMANDS = [['add', 'Tambah akun'], ['search', 'Cari akun'], ['mgr-open', 'Kelola akun'], ['site-add', 'Tambah platform'], ['script-add', 'Tambah skrip'], ['record-start', 'Rekam aksi'], ['task-agent', 'Tambah tugas untuk agent'], ['material-add', 'Tambah bahan'], ['table-add', 'Tambah tabel'], ['rail', 'Lipat atau lebarkan sidebar'], ['stop-all', 'Stop semua agent'], ['resume-all', 'Lanjutkan semua agent'], ['settings', 'Pengaturan'], ['chat', 'Obrolan agent'], ['agent-settings', 'Pengaturan agent']];
 function Palette({ state }) {
   const node = useRef(null), input = useRef(null);
   const [query, setQuery] = useState('');
@@ -756,6 +757,7 @@ function Needs({ state, menu }) {
 
 const ADD_MENUS = {
   'add-task': ['Tambah tugas', [['task-agent', 'bot', 'Tugas untuk agent'], ['task-recording', 'record', 'Jalankan skrip rekaman'], ['task-data', 'grid', 'Ambil tabel Data']]],
+  'chat-menu': ['Obrolan agent', [['agent-settings', 'gear', 'Pengaturan agent'], ['chat-clear', 'trash', 'Kosongkan obrolan']]],
   'add-schedule': ['Tambah jadwal', [['schedule-task', 'bot', 'Jadwalkan tugas agent'], ['schedule-recording', 'record', 'Jadwalkan skrip rekaman'], ['schedule-data', 'grid', 'Jadwalkan tabel Data']]],
 };
 
@@ -1268,7 +1270,11 @@ function Head({ state }) {
   return (
     <header className="pagehead" ref={node}>
       <div className="pagehead__text" title={HEADS[ui.tab]}><h1>{TABS.find(([id]) => id === ui.tab)[1]}</h1><p>{COUNTS[ui.tab](state)}</p></div>
-      <div className="head__tools" role="toolbar" aria-label={`Tindakan ${TABS.find(([id]) => id === ui.tab)[1]}`}><HeadTools state={state} /></div>
+      <div className="head__tools" role="toolbar" aria-label={`Tindakan ${TABS.find(([id]) => id === ui.tab)[1]}`}>
+        <HeadTools state={state} />
+        <span className="head__sep" aria-hidden="true" />
+        <HeadButton icon="chat" text="Obrolan agent" primary={ui.chat} data-do="chat" aria-expanded={ui.chat} aria-controls="chat" />
+      </div>
     </header>
   );
 }
@@ -1278,12 +1284,13 @@ function StatusBar({ state }) {
   const used = state?.accounts.filter(a => a.agent.busy) ?? [];
   const busy = used[0];
   const stopped = state?.accounts.filter(a => a.agent.stopped).length;
-  const agent = !state?.agentAccess ? '' : state.agentsStopped ? 'Semua agent dihentikan' : busy ? `Agent ${busy.agent.busy} memakai ${used.length > 1 ? `${used.length} akun` : busy.label}` : `Agent: akses penuh${stopped ? `, ${stopped} akun dihentikan` : ''}`;
+  const own = chatStatusText(state?.builtin);
+  const agent = own && !state.agentsStopped ? own : !state?.agentAccess ? '' : state.agentsStopped ? 'Semua agent dihentikan' : busy ? `Agent ${busy.agent.busy} memakai ${used.length > 1 ? `${used.length} akun` : busy.label}` : `Agent: akses penuh${stopped ? `, ${stopped} akun dihentikan` : ''}`;
   const live = state?.accounts.filter(a => a.live).length ?? 0;
   const running = state?.tasks?.filter(t => t.status === 'dikerjakan').length ?? 0;
   const waiting = (state?.accounts.filter(a => a.agent.needsUser).length ?? 0) + (state?.downloads.filter(d => d.status === 'failed').length ?? 0) + (state?.tasks?.filter(t => t.status === 'gagal').length ?? 0);
   const agentNode = useFlash(agent), waitingNode = useFlash(waiting), runningNode = useFlash(running);
-  const tone = !state?.agentAccess ? 'off' : state.agentsStopped ? 'warn' : busy ? 'busy' : 'on';
+  const tone = own && !state.agentsStopped ? 'busy' : !state?.agentAccess ? 'off' : state.agentsStopped ? 'warn' : busy ? 'busy' : 'on';
   return (
     <footer className="status" aria-label="Status">
       <span className={`status__dot status__dot--${tone}`} aria-hidden="true" />
@@ -1296,6 +1303,62 @@ function StatusBar({ state }) {
       {state?.agentAccess && state.agentsStopped && <button type="button" className="btn btn--sm" data-do="resume-all">Lanjutkan semua</button>}
       <button type="button" className="btn btn--sm btn--danger" data-do="stop-all" id="stop-all" hidden={!state?.agentAccess || state.agentsStopped}><Icon name="pause" size="sm" />Stop semua agent</button>
     </footer>
+  );
+}
+
+/** Terang/Gelap 01: the Obrolan agent beside the tool; on a phone (HP 05) a sheet from the bottom. */
+function ChatPanel({ state }) {
+  const node = useRef(null), list = useRef(null), seen = useRef(0);
+  const open = ui.chat, built = state?.builtin, settings = state?.agentSettings;
+  const lines = built?.chat ?? [], ready = Boolean(settings?.keySet), running = Boolean(built?.running);
+  useLayoutEffect(() => {
+    if (!open || !node.current) return;
+    seen.current = lines.length; // what is there on opening comes in with the panel
+    const tween = PHONE ? revealCards([node.current], { y: 40 }) : growIn([node.current], { axis: 'x', duration: 0.6 });
+    return () => tween.kill();
+  }, [open]);
+  useLayoutEffect(() => {
+    if (!open || !list.current) return;
+    const items = [...list.current.children];
+    if (items.length < seen.current) seen.current = 0; // cleared
+    const fresh = items.slice(seen.current);
+    seen.current = items.length;
+    if (fresh.length) revealList(fresh, { y: 8 });
+    list.current.scrollTop = list.current.scrollHeight;
+  });
+  if (!open) return null;
+  const grow = e => { e.target.style.height = ''; e.target.style.height = `${Math.min(e.target.scrollHeight, 160)}px`; };
+  const key = e => {
+    if (chatKeyAction(e) !== 'send') return;
+    e.preventDefault();
+    if (!running) document.getElementById('chat-send')?.click();
+  };
+  return (
+    <aside id="chat" className="chat" ref={node} aria-label="Obrolan agent">
+      {PHONE && <span className="chat__grip" aria-hidden="true" />}
+      <header className="chat__head">
+        <h2>Obrolan agent</h2>
+        {ready && <small>{settings.model}</small>}
+        <span className="chat__space" />
+        <button type="button" id="chat-more" className="ibtn" data-do="chat-menu" aria-haspopup="menu" aria-expanded={ui.menu?.kind === 'chat-menu'} aria-label="Menu obrolan"><Icon name="more" size="sm" /></button>
+        <button type="button" className="ibtn" data-do="chat" aria-label="Tutup obrolan"><Icon name="close" size="sm" /></button>
+      </header>
+      {ready
+        ? <ol className="chat__list" ref={list} aria-live="polite">
+            {lines.map((l, i) => <li className={`chat__msg chat__msg--${l.kind}`} key={i}>{l.kind === 'end' ? <Pill tone="warn">{l.text}</Pill> : l.text}</li>)}
+          </ol>
+        : <div className="chat__setup tcard">
+            <b>Agent bawaan belum diatur.</b>
+            <p className="muted">Pilih penyedia model dan isi API key. Setiap perintah memakai kuota API berbayar dari akun penyedia Anda.</p>
+            <button type="button" className="btn btn--sm btn--primary" data-do="agent-settings"><Icon name="gear" size="sm" />Pengaturan agent</button>
+          </div>}
+      <div className="chat__foot">
+        <textarea id="chat-input" className="textarea chat__input" rows={1} maxLength={8000} placeholder="Tulis perintah untuk agent" aria-label="Tulis perintah untuk agent" disabled={!ready} onInput={grow} onKeyDown={key} />
+        {running
+          ? <button type="button" id="chat-send" className="btn btn--danger chat__send" data-do="chat-stop"><Icon name="pause" size="sm" />Stop</button>
+          : <button type="button" id="chat-send" className="btn btn--primary chat__send chat__send--icon" data-do="chat-send" aria-label="Kirim" disabled={!ready}><Icon name="send" size="sm" /></button>}
+      </div>
+    </aside>
   );
 }
 
@@ -1443,6 +1506,7 @@ export function App() {
         <Grid state={state} />
         <MessageBar state={state} />
       </main>
+      <ChatPanel state={state} />
       <StatusBar state={state} />
       {PHONE && <BottomNav state={state} more={more} setMore={setMore} />}
       {PHONE && <MoreSheet open={more} setMore={setMore} />}

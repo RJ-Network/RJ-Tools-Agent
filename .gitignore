@@ -80,6 +80,7 @@
 !/app/web/src/app.css
 !/app/web/src/main.jsx
 !/app/web/src/controller.js
+!/app/web/src/chat.js
 !/app/web/src/Manager.jsx
 !/app/web/src/demo/Icons.tsx
 !/app/web/src/demo/base.css
@@ -94,6 +95,7 @@
 !/tests/server.js
 !/tests/ui/grid.test.mjs
 !/tests/ui/sync-capture.test.mjs
+!/tests/ui/chat.test.mjs
 !/tests/pages/agent.html
 !/tests/pages/app-attack.html
 !/tests/pages/app.html
