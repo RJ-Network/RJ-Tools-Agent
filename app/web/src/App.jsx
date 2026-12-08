@@ -118,7 +118,17 @@ const categoryChoices = (categories, accounts) => {
 
 /** A themed drop-down instead of the system list, which cannot be styled or animated. */
 function CategoryBar({ categories, accounts, selected }) {
-  const current = categoryChoices(categories, accounts).find(c => c.id === selected);
+  const choices = categoryChoices(categories, accounts);
+  const current = choices.find(c => c.id === selected);
+  // On a phone the categories are chips to tap, as in the FigCraft HP screens; "Tanpa kategori" only when it has accounts.
+  if (PHONE) return (
+    <div className="catbar catbar--chips" role="group" aria-label="Filter kategori">
+      {choices.filter(c => c.id !== 'uncategorized' || c.count).map(c => (
+        <button type="button" className="chip" data-do="filter" data-id={c.id} aria-pressed={c.id === selected} key={c.id}>{c.name}</button>
+      ))}
+      <button type="button" className="ibtn ibtn--sm ibtn--ring" data-do="categories" aria-label="Kelola kategori" title="Buat atau kelola kategori"><Icon name="plus" /></button>
+    </div>
+  );
   return (
     <div className="catbar">
       <button type="button" id="category-filter" className="btn btn--sm picker" data-do="category-menu" value={selected} aria-haspopup="menu" aria-expanded={ui.menu?.kind === 'category'} aria-label={`Filter kategori: ${current.name} (${current.count})`}>
@@ -157,7 +167,7 @@ function Accounts({ state }) {
       <li className={open ? 'open' : ''} data-account={a.id} data-st={STATUS_KEY[now]} key={a.id}>
         <button type="button" className="sitem" title={`${a.label} · ${a.siteName} · ${now}`} data-do="row" data-id={a.id} aria-expanded={open} aria-label={`${a.label}, ${text}. Tindakan akun`}>
           <Tile account={a} accounts={accounts} />
-          <span className="cell__text meta"><b>{a.label}</b>{sync && <span className={`sync-chip sync-chip--${sync.tone}`}>{sync.label}</span>}</span>
+          <span className="cell__text meta"><b>{a.label}</b><small className="sitem__sub">{a.siteName}</small>{sync && <span className={`sync-chip sync-chip--${sync.tone}`}>{sync.label}</span>}</span>
           <span className={`pill pill--${tone} sitem__pill`}>{text}</span>
         </button>
         <div className="detail">
