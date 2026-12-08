@@ -448,20 +448,25 @@ pub fn record_stop(app: &AppHandle) -> Option<Vec<Value>> {
     steps
 }
 
-/// Play a recording in each panel, each on its own thread. Returns at once; every panel reports in a notice.
-pub fn play(app: &AppHandle, name: &str, steps: Vec<Value>, accounts: Vec<String>) {
+/// Play a recording in each panel (each with its own steps: a Bahan kumpulan types another line per panel),
+/// each on its own thread. Returns at once; every panel reports in a notice, and its thread says whether it finished.
+pub fn play(app: &AppHandle, name: &str, runs: Vec<(String, Vec<Value>)>) -> Vec<std::thread::JoinHandle<bool>> {
     let generation = with(app, |s| s.playback);
-    for account in accounts {
-        let (app, name, steps) = (app.clone(), name.to_string(), steps.clone());
-        std::thread::spawn(move || {
-            let label = lock(&app.state::<Shared>().store).state.account(&account).map(|a| a.label.clone()).unwrap_or_default();
-            let outcome = play_in(&app, &account, &steps, generation);
-            panels::notice(&app, match outcome {
-                Ok(()) => format!("Rekaman \"{name}\" selesai di \"{label}\": {} langkah.", steps.len()),
-                Err((at, why)) => format!("Rekaman \"{name}\" berhenti di \"{label}\" pada langkah {at} dari {}: {why}.", steps.len()),
-            });
-        });
-    }
+    runs.into_iter()
+        .map(|(account, steps)| {
+            let (app, name) = (app.clone(), name.to_string());
+            std::thread::spawn(move || {
+                let label = lock(&app.state::<Shared>().store).state.account(&account).map(|a| a.label.clone()).unwrap_or_default();
+                let outcome = play_in(&app, &account, &steps, generation);
+                let finished = outcome.is_ok();
+                panels::notice(&app, match outcome {
+                    Ok(()) => format!("Rekaman \"{name}\" selesai di \"{label}\": {} langkah.", steps.len()),
+                    Err((at, why)) => format!("Rekaman \"{name}\" berhenti di \"{label}\" pada langkah {at} dari {}: {why}.", steps.len()),
+                });
+                finished
+            })
+        })
+        .collect()
 }
 
 pub fn play_stop(app: &AppHandle) {

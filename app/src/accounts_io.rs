@@ -149,7 +149,7 @@ mod tests {
 
     fn state() -> State {
         let mut s = State::default();
-        s.modules.push(Module { id: "m".into(), name: "Toko".into(), start_url: "https://toko.example.org/".into(), domains: vec!["toko.example.org".into()] });
+        s.modules.push(Module { id: "m".into(), name: "Toko".into(), start_url: "https://toko.example.org/".into(), domains: vec!["toko.example.org".into()], ..Default::default() });
         s.categories.push(Category { id: "c".into(), name: "Kerja".into() });
         let made = s.add_accounts("m", Some("c"), &[rj_core::store::NewAccount { label: "Satu".into(), username: Some("u@x".into()), secret: Some("BLOB".into()) }]).unwrap();
         assert!(made[0].is_ok());

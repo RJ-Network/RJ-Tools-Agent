@@ -56,13 +56,26 @@ pub async fn get_state(app: AppHandle, shared: State<'_, Shared>) -> R<Value> {
         "tasks": data.tasks,
         "schedules": data.schedules,
         // The content stays in the store: the shell asks for one text when the user copies it.
-        "materials": data.materials.iter().map(|m| json!({ "id": m.id, "name": m.name, "kind": m.kind,
-            "detail": if m.kind == "file" { m.value.clone() } else { format!("{} karakter", m.value.chars().count()) } })).collect::<Vec<_>>(),
-        "recordings": data.recordings.iter().map(|r| json!({ "id": r.id, "name": r.name, "steps": r.count })).collect::<Vec<_>>(),
-        "sites": data.modules.iter().map(|m| json!({ "id": m.id, "name": m.name, "startUrl": m.start_url, "domains": m.domains })).collect::<Vec<_>>(),
+        "materials": data.materials.iter().map(|m| json!({ "id": m.id, "name": m.name, "kind": m.kind, "updated": m.updated, "usedBy": used_by(&data, &m.id),
+            "detail": match m.kind.as_str() {
+                "file" => m.value.clone(),
+                "kumpulan" => format!("{} baris", m.value.lines().filter(|l| !l.trim().is_empty()).count()),
+                _ => format!("{} karakter", m.value.chars().count()),
+            } })).collect::<Vec<_>>(),
+        "recordings": data.recordings.iter().map(|r| json!({ "id": r.id, "name": r.name, "steps": r.count, "materials": r.materials })).collect::<Vec<_>>(),
+        "tables": data.tables,
+        "sites": data.modules.iter().map(|m| json!({ "id": m.id, "name": m.name, "startUrl": m.start_url, "domains": m.domains, "loginDomains": m.login_domains,
+            "termsUrl": m.terms_url, "checkedOn": m.checked_on, "uploadFolders": m.upload_folders, "agentMax": if m.agent_max.is_empty() { "none" } else { &m.agent_max } })).collect::<Vec<_>>(),
         "downloadDir": shared.download_dir().to_string_lossy(), "pendingDeletion": data.trash.len(),
         "dataDir": shared.data_dir.to_string_lossy(), "pendingDataDir": settings::load(&shared.boot_dir).move_data_to.map(|p| p.to_string_lossy().into_owned()),
     }))
+}
+
+/// Where a Bahan is typed: the recordings bound to it and the schedules that play them.
+fn used_by(data: &store::State, material: &str) -> Vec<String> {
+    let scripts: Vec<&store::Recording> = data.recordings.iter().filter(|r| r.materials.iter().any(|m| m == material)).collect();
+    let schedules = data.schedules.iter().filter(|j| j.kind == "rekaman" && scripts.iter().any(|r| r.id == j.target)).map(|j| format!("Jadwal: {}", j.time));
+    scripts.iter().map(|r| format!("Skrip: {}", r.name)).chain(schedules).collect()
 }
 
 /// The first 8 characters of the profile id. A damaged state file must not make `get_state` panic.
@@ -376,7 +389,7 @@ pub async fn apply_import(shared: State<'_, Shared>, text: String, passphrase: O
         for p in &missing {
             if !create_platforms {
                 platform_errors.insert(p.name.to_lowercase(), "Platform belum ada (buat platformnya dulu atau izinkan dibuat).".into());
-            } else if let Err(e) = s.save_module(None, &p.name, &p.start_url, &p.domains.join(", "), &taken, cookie_import::is_public_suffix) {
+            } else if let Err(e) = s.save_module(None, &p.name, &p.start_url, &p.domains.join(", "), &store::ModuleRecords::default(), &taken, cookie_import::is_public_suffix) {
                 platform_errors.insert(p.name.to_lowercase(), e);
             }
         }
@@ -442,9 +455,9 @@ pub fn create_account(shared: &Shared, site: &str, label: &str, address: &str, d
 
 /// The platforms (name, address, domains), only from the shell. `id` None adds one. Accounts are never changed.
 #[tauri::command]
-pub async fn save_site(shared: State<'_, Shared>, id: Option<String>, name: String, address: String, domains: String) -> R<String> {
+pub async fn save_site(shared: State<'_, Shared>, id: Option<String>, name: String, address: String, domains: String, records: store::ModuleRecords) -> R<String> {
     let built_in: Vec<&str> = shared.sites.iter().filter(|s| s.start_url.is_none()).map(|s| s.name.as_str()).collect();
-    lock(&shared.store).change(|s| s.save_module(id.as_deref(), &name, &address, &domains, &built_in, cookie_import::is_public_suffix))
+    lock(&shared.store).change(|s| s.save_module(id.as_deref(), &name, &address, &domains, &records, &built_in, cookie_import::is_public_suffix))
 }
 
 /// Returns how many accounts were made from it: they stay as they are.
@@ -485,47 +498,90 @@ pub async fn record_stop(app: AppHandle, shared: State<'_, Shared>, name: Option
     lock(&shared.store).change(|s| s.add_recording(&name, steps.len(), sealed)).map(|_| ())
 }
 
-/// Data: every table on the picked panels into one CSV in the download folder, listed in Unduhan.
-/// Columns: Akun, Tabel (its number on that page), then the cells. Returns a line for the user.
+/// The file that holds a Data table's rows. `id` comes from the store, never from the shell as a path.
+fn rows_file(shared: &Shared, id: &str) -> std::path::PathBuf {
+    shared.data_dir.join("tables").join(format!("{id}.json"))
+}
+
+/// Read the table from its account's page again and keep its rows. Returns how many.
+fn fetch_rows(app: &AppHandle, shared: &Shared, id: &str) -> R<usize> {
+    let table = lock(&shared.store).state.table(id)?.clone();
+    let found = agent::read_tables(app, &table.account)?;
+    let count = found.len();
+    let rows = found.into_iter().nth(table.index - 1).ok_or_else(|| match count {
+        0 => "Tidak ada tabel di halaman akun ini sekarang.".to_string(),
+        n => format!("Halaman akun ini sekarang hanya punya {n} tabel."),
+    })?;
+    let file = rows_file(shared, id);
+    std::fs::create_dir_all(file.parent().unwrap_or(&shared.data_dir)).map_err(|e| e.to_string())?;
+    std::fs::write(&file, serde_json::to_vec(&rows).map_err(|e| e.to_string())?).map_err(|e| format!("Tabel tidak bisa disimpan: {e}"))?;
+    lock(&shared.store).change(|s| s.table_fetched(id, rows.len(), agent::now()))?;
+    Ok(rows.len())
+}
+
+/// Data: keep a table of an account's page by name, and fetch it at once.
 #[tauri::command]
-pub async fn export_tables(app: AppHandle, shared: State<'_, Shared>, accounts: Vec<String>) -> R<String> {
-    let mut csv = String::from("\u{feff}"); // so Excel reads the file as UTF-8
-    let (mut tables, mut rows, mut failed) = (0, 0, Vec::new());
-    for id in &accounts {
-        let label = lock(&shared.store).state.account(id)?.label.clone();
-        match agent::read_tables(&app, id) {
-            Ok(found) => {
-                for (n, table) in found.iter().enumerate() {
-                    tables += 1;
-                    for cells in table {
-                        rows += 1;
-                        csv += &rj_core::csv::line(&[vec![label.clone(), (n + 1).to_string()], cells.clone()].concat());
-                    }
-                }
-            }
-            Err(err) => failed.push(format!("{label} ({err})")),
-        }
+pub async fn add_table(app: AppHandle, shared: State<'_, Shared>, name: String, account: String, index: usize) -> R<usize> {
+    let id = lock(&shared.store).change(|s| s.add_table(&name, &account, index))?;
+    fetch_rows(&app, &shared, &id)
+}
+
+/// Ambil ulang.
+#[tauri::command]
+pub async fn fetch_table(app: AppHandle, shared: State<'_, Shared>, id: String) -> R<usize> {
+    fetch_rows(&app, &shared, &id)
+}
+
+/// The kept rows: none before the first fetch.
+#[tauri::command]
+pub async fn get_table(shared: State<'_, Shared>, id: String) -> R<Vec<Vec<String>>> {
+    lock(&shared.store).state.table(&id)?;
+    match std::fs::read(rows_file(&shared, &id)) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| e.to_string()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(vec![]),
+        Err(e) => Err(e.to_string()),
     }
-    if tables == 0 {
-        return Err(if failed.is_empty() { "Tidak ada tabel di panel yang dipilih.".into() } else { format!("Tabel tidak terbaca: {}", failed.join("; ")) });
-    }
+}
+
+/// Ekspor: the kept rows as a CSV in the download folder, listed in Unduhan. Returns the file's path.
+#[tauri::command]
+pub async fn export_table(shared: State<'_, Shared>, id: String) -> R<String> {
+    let name = lock(&shared.store).state.table(&id)?.name.clone();
+    let bytes = std::fs::read(rows_file(&shared, &id)).map_err(|_| "Tabel ini belum pernah diambil. Tekan Ambil ulang dulu.".to_string())?;
+    let rows: Vec<Vec<String>> = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    let csv: String = std::iter::once("\u{feff}".to_string()).chain(rows.iter().map(|cells| rj_core::csv::line(cells))).collect(); // the mark makes Excel read UTF-8
     let dir = shared.download_dir();
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let file = dir.join(format!("data-{}.csv", agent::now()));
     std::fs::write(&file, csv).map_err(|e| format!("CSV tidak bisa disimpan: {e}"))?;
     let path = file.to_string_lossy().into_owned();
     lock(&shared.store).change(|s| {
-        let id = s.start_download("Data", "tabel", &path, agent::now());
+        let id = s.start_download("Data", &name, &path, agent::now());
         s.finish_download(id, true);
         Ok::<_, String>(())
     })?;
-    let skipped = if failed.is_empty() { String::new() } else { format!(" Dilewati: {}.", failed.join("; ")) };
-    Ok(format!("{tables} tabel, {rows} baris disimpan ke {path}.{skipped}"))
+    Ok(path)
 }
 
 #[tauri::command]
-pub async fn add_schedule(shared: State<'_, Shared>, kind: String, target: String, accounts: Vec<String>, time: String) -> R<()> {
-    lock(&shared.store).change(|s| s.add_schedule(&kind, &target, &accounts, &time)).map(|_| ())
+pub async fn delete_table(shared: State<'_, Shared>, id: String) -> R<()> {
+    lock(&shared.store).change(|s| s.delete_table(&id))?;
+    match std::fs::remove_file(rows_file(&shared, &id)) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("File tabel tidak bisa dihapus: {e}")),
+        _ => Ok(()),
+    }
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn add_schedule(shared: State<'_, Shared>, kind: String, target: String, accounts: Vec<String>, time: String, repeat: String, day: u8, every: u32) -> R<()> {
+    lock(&shared.store).change(|s| s.add_schedule(&kind, &target, &accounts, &time, &repeat, day, every)).map(|_| ())
+}
+
+/// Pause a schedule or let it run again.
+#[tauri::command]
+pub async fn toggle_schedule(shared: State<'_, Shared>, id: String) -> R<bool> {
+    lock(&shared.store).change(|s| s.toggle_schedule(&id))
 }
 
 #[tauri::command]
@@ -540,7 +596,8 @@ pub fn run_schedules(app: AppHandle) {
         let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
         let today = format!("{:04}-{:02}-{:02}", t.wYear, t.wMonth, t.wDay);
         let shared = tauri::Manager::state::<Shared>(&app);
-        let due = lock(&shared.store).change(|s| Ok::<_, String>(s.take_due(&today, u32::from(t.wHour) * 60 + u32::from(t.wMinute))));
+        let minute = u32::from(t.wHour) * 60 + u32::from(t.wMinute);
+        let due = lock(&shared.store).change(|s| Ok::<_, String>(s.take_due(&today, t.wDayOfWeek as u8, minute)));
         for schedule in due.unwrap_or_default() {
             if let Err(err) = run_schedule(&app, &shared, &schedule) {
                 panels::notice(&app, format!("Jadwal {} tidak berjalan: {err}", schedule.time));
@@ -549,16 +606,135 @@ pub fn run_schedules(app: AppHandle) {
     }
 }
 
+/// A schedule's run is a task: one for agents ("tugas"), or one the app runs at once.
 fn run_schedule(app: &AppHandle, shared: &Shared, schedule: &store::Schedule) -> R<()> {
     if schedule.kind == "tugas" {
-        lock(&shared.store).change(|s| s.add_task(&schedule.target, None, agent::now()))?;
+        lock(&shared.store).change(|s| s.add_task(&schedule.target, None, None, agent::now()))?;
         panels::notice(app, format!("Jadwal {}: tugas \"{}\" masuk antrean.", schedule.time, schedule.target));
         return Ok(());
     }
-    let recording = lock(&shared.store).state.recordings.iter().find(|r| r.id == schedule.target).cloned().ok_or_else(store::missing_recording)?;
-    let steps: Vec<serde_json::Value> = serde_json::from_str(&secret::unprotect(&recording.steps)?).map_err(|e| e.to_string())?;
-    crate::sync::play(app, &recording.name, steps, schedule.accounts.clone());
+    let run = store::Run { kind: schedule.kind.clone(), target: schedule.target.clone(), accounts: schedule.accounts.clone() };
+    let title = run_title(&lock(&shared.store).state, &run)?;
+    let task = lock(&shared.store).change(|s| {
+        let id = s.add_task(&title, None, Some(run), agent::now())?;
+        s.tasks.iter().find(|t| t.id == id).cloned().ok_or_else(store::missing_task)
+    })?;
+    start_run(app, task);
     Ok(())
+}
+
+/// "Skrip: Posting promo" or "Data: Pesanan", as the Menjalankan column shows it.
+fn run_title(state: &store::State, run: &store::Run) -> R<String> {
+    Ok(match run.kind.as_str() {
+        "rekaman" => format!("Skrip: {}", state.recording(&run.target)?.name),
+        _ => format!("Data: {}", state.table(&run.target)?.name),
+    })
+}
+
+/// Run a task the app does itself on its own thread. It ends "selesai" or "gagal", with what happened.
+fn start_run(app: &AppHandle, task: store::Task) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let shared = tauri::Manager::state::<Shared>(&app);
+        let outcome = run_task(&app, &shared, &task);
+        let (ok, text) = match outcome {
+            Ok(text) => (true, text),
+            Err(err) => (false, err),
+        };
+        if let Err(err) = lock(&shared.store).change(|s| s.end_run(&task.id, ok, &text, agent::now())) {
+            panels::notice(&app, format!("Tugas \"{}\" selesai, tetapi hasilnya tidak tersimpan: {err}", task.title));
+        }
+        panels::changed(&app);
+    });
+}
+
+fn run_task(app: &AppHandle, shared: &Shared, task: &store::Task) -> R<String> {
+    let run = task.run.as_ref().ok_or_else(store::missing_task)?;
+    if run.kind == "data" {
+        return fetch_rows(app, shared, &run.target).map(|rows| format!("{rows} baris diambil."));
+    }
+    let (name, runs) = recording_runs(shared, &run.target, &run.accounts)?;
+    let total = runs.len();
+    let done = sync::play(app, &name, runs).into_iter().map(|h| h.join().unwrap_or(false)).filter(|ok| *ok).count();
+    if done == total {
+        Ok(format!("Selesai di {total} akun."))
+    } else {
+        Err(format!("Selesai di {done} dari {total} akun. Lihat pesan di bilah bawah untuk langkah yang berhenti."))
+    }
+}
+
+/// A recording's steps for each account, with every step bound to a Bahan filled in: a kumpulan gives the
+/// account at place `i` its `i`-th line.
+fn recording_runs(shared: &Shared, id: &str, accounts: &[String]) -> R<(String, Vec<(String, Vec<Value>)>)> {
+    let (recording, materials) = {
+        let store = lock(&shared.store);
+        (store.state.recording(id)?.clone(), store.state.materials.clone())
+    };
+    let steps: Vec<Value> = serde_json::from_str(&secret::unprotect(&recording.steps)?).map_err(|e| e.to_string())?;
+    let runs = accounts
+        .iter()
+        .enumerate()
+        .map(|(i, account)| {
+            let steps = steps
+                .iter()
+                .map(|step| match step["material"].as_str() {
+                    None => Ok(step.clone()),
+                    Some(m) => {
+                        let text = materials.iter().find(|x| x.id == m).and_then(|x| x.text_for(i)).ok_or("Bahan untuk salah satu langkah sudah tidak ada atau kosong.")?;
+                        let mut step = step.clone();
+                        step["value"] = json!(text);
+                        Ok(step)
+                    }
+                })
+                .collect::<R<Vec<Value>>>()?;
+            Ok((account.clone(), steps))
+        })
+        .collect::<R<Vec<_>>>()?;
+    Ok((recording.name, runs))
+}
+
+/// A recording's steps as the Skrip room lists them. Typed text is the user's own (secret fields are never
+/// recorded), so it is shown.
+#[tauri::command]
+pub async fn get_recording(shared: State<'_, Shared>, id: String) -> R<Vec<Value>> {
+    let sealed = lock(&shared.store).state.recording(&id)?.steps.clone();
+    let steps: Vec<Value> = serde_json::from_str(&secret::unprotect(&sealed)?).map_err(|e| e.to_string())?;
+    Ok(steps
+        .iter()
+        .map(|step| {
+            let t = &step["target"];
+            let target = [&t["name"], &t["role"], &t["tag"]].into_iter().find_map(|v| v.as_str().filter(|v| !v.is_empty())).unwrap_or("");
+            json!({ "kind": step["kind"], "target": target, "value": step["value"], "material": step["material"] })
+        })
+        .collect())
+}
+
+/// Let a typing step type a Bahan (teks or kumpulan) instead of what was recorded, or (`material` None) go back.
+#[tauri::command]
+pub async fn bind_step(shared: State<'_, Shared>, id: String, index: usize, material: Option<String>) -> R<()> {
+    let sealed = lock(&shared.store).state.recording(&id)?.steps.clone();
+    let mut steps: Vec<Value> = serde_json::from_str(&secret::unprotect(&sealed)?).map_err(|e| e.to_string())?;
+    let step = steps.get_mut(index).ok_or("Langkah tidak ada.")?;
+    if step["kind"] != "fill" {
+        return Err("Hanya langkah ketik yang bisa memakai Bahan.".into());
+    }
+    match &material {
+        Some(m) => {
+            let kind = lock(&shared.store).state.material(m)?.kind.clone();
+            if kind == "file" {
+                return Err("Langkah ketik memakai Bahan teks atau kumpulan, bukan file.".into());
+            }
+            step["material"] = json!(m);
+        }
+        None => {
+            step.as_object_mut().map(|o| o.remove("material"));
+        }
+    }
+    let mut used: Vec<String> = steps.iter().filter_map(|s| s["material"].as_str().map(str::to_string)).collect();
+    used.sort();
+    used.dedup();
+    let sealed = secret::protect(&serde_json::to_string(&steps).map_err(|e| e.to_string())?)?;
+    lock(&shared.store).change(|s| s.rebind_recording(&id, sealed, used))
 }
 
 #[tauri::command]
@@ -567,7 +743,24 @@ pub async fn add_material(shared: State<'_, Shared>, name: String, kind: String,
     if kind == "file" && !(path.is_absolute() && path.is_file()) {
         return Err("File tidak ditemukan. Tulis path lengkapnya, misalnya C:\\Users\\Anda\\Pictures\\logo.png.".into());
     }
-    lock(&shared.store).change(|s| s.add_material(&name, &kind, &value)).map(|_| ())
+    lock(&shared.store).change(|s| s.add_material(&name, &kind, &value, agent::now())).map(|_| ())
+}
+
+/// Impor: files the user picks in the Windows file box become Bahan file, named after the file.
+/// Returns how many were added (0: cancelled).
+#[tauri::command]
+pub async fn import_materials(app: AppHandle, shared: State<'_, Shared>) -> R<usize> {
+    let owner = tauri::Manager::get_window(&app, "main").and_then(|w| w.hwnd().ok()).unwrap_or_default();
+    let owner = owner.0 as isize; // a window handle is not Send; its number is
+    let files = tauri::async_runtime::spawn_blocking(move || webview2::open_files(windows::Win32::Foundation::HWND(owner as _), true)).await.map_err(|e| e.to_string())?;
+    let Some(files) = files else { return Ok(0) };
+    lock(&shared.store).change(|s| {
+        for file in &files {
+            let name: String = file.file_name().map(|n| n.to_string_lossy().chars().take(60).collect()).unwrap_or_default();
+            s.add_material(&name, "file", &file.to_string_lossy(), agent::now())?;
+        }
+        Ok(files.len())
+    })
 }
 
 #[tauri::command]
@@ -580,14 +773,30 @@ pub async fn delete_material(shared: State<'_, Shared>, id: String) -> R<()> {
     lock(&shared.store).change(|s| s.delete_material(&id))
 }
 
+/// A task for agents, or (`run`) one the app starts at once: a recording in the chosen accounts, or a Data table.
 #[tauri::command]
-pub async fn add_task(shared: State<'_, Shared>, title: String, account: Option<String>) -> R<()> {
-    lock(&shared.store).change(|s| s.add_task(&title, account.as_deref(), agent::now())).map(|_| ())
+pub async fn add_task(app: AppHandle, shared: State<'_, Shared>, title: String, account: Option<String>, run: Option<store::Run>) -> R<()> {
+    let title = match (&run, title.trim()) {
+        (Some(run), "") => run_title(&lock(&shared.store).state, run)?,
+        _ => title,
+    };
+    let task = lock(&shared.store).change(|s| {
+        let id = s.add_task(&title, account.as_deref(), run, agent::now())?;
+        s.tasks.iter().find(|t| t.id == id).cloned().ok_or_else(store::missing_task)
+    })?;
+    if task.run.is_some() {
+        start_run(&app, task);
+    }
+    Ok(())
 }
 
 #[tauri::command]
-pub async fn retry_task(shared: State<'_, Shared>, id: String) -> R<()> {
-    lock(&shared.store).change(|s| s.retry_task(&id, agent::now()))
+pub async fn retry_task(app: AppHandle, shared: State<'_, Shared>, id: String) -> R<()> {
+    let task = lock(&shared.store).change(|s| s.retry_task(&id, agent::now()))?;
+    if task.run.is_some() {
+        start_run(&app, task);
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -603,12 +812,11 @@ pub async fn delete_recording(shared: State<'_, Shared>, id: String) -> R<()> {
 /// Replay a recording in the panels the user picked. Each panel reports its own result in a notice.
 #[tauri::command]
 pub async fn play_recording(app: AppHandle, shared: State<'_, Shared>, id: String, accounts: Vec<String>) -> R<()> {
-    let recording = lock(&shared.store).state.recordings.iter().find(|r| r.id == id).cloned().ok_or_else(store::missing_recording)?;
     if accounts.is_empty() {
         return Err("Pilih panel tempat rekaman diputar.".into());
     }
-    let steps: Vec<serde_json::Value> = serde_json::from_str(&secret::unprotect(&recording.steps)?).map_err(|e| e.to_string())?;
-    crate::sync::play(&app, &recording.name, steps, accounts);
+    let (name, runs) = recording_runs(&shared, &id, &accounts)?;
+    sync::play(&app, &name, runs);
     Ok(())
 }
 
