@@ -149,17 +149,25 @@ pub enum PathRefusal {
     Unreadable,
 }
 
+#[cfg(windows)]
 #[link(name = "kernel32")]
 extern "system" {
     fn GetDriveTypeW(root: *const u16) -> u32;
 }
 
 /// Asks Windows' drive table; nothing on the drive is opened.
+#[cfg(windows)]
 fn drive_is_remote(letter: u8) -> bool {
     const DRIVE_REMOTE: u32 = 4;
     let root = [u16::from(letter), u16::from(b':'), u16::from(b'\\'), 0];
     // SAFETY: a zero-terminated buffer that lives through the call.
     unsafe { GetDriveTypeW(root.as_ptr()) == DRIVE_REMOTE }
+}
+
+/// Off Windows there is no drive table: no drive counts as local, so every path is refused.
+#[cfg(not(windows))]
+fn drive_is_remote(_letter: u8) -> bool {
+    true
 }
 
 /// `X:\…` on a drive that is not a network drive. Looks at the text and the drive table only.
@@ -400,7 +408,14 @@ mod tests {
         for (target, leads) in [(r"D:\lain", r"D:\lain"), (r"\??\C:\lain", r"C:\lain"), ("saudara", r"C:\data\saudara"), (r"\dari-akar", r"C:\dari-akar")] {
             assert_eq!(link_target(folder, Path::new(target), &mapped), Ok(PathBuf::from(leads)), "{target}");
         }
+        #[cfg(windows)]
         assert!(!drive_is_remote(b'C'), "the system drive is local");
+    }
+
+    #[test]
+    #[cfg(not(windows))]
+    fn off_windows_no_path_is_local() {
+        assert_eq!(local_path("/data/user/0/x/files/a.txt"), Err(PathRefusal::NotLocal));
     }
 
     #[test]

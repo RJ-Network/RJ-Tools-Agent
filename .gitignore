@@ -36,6 +36,7 @@
 !/app/src/commands.rs
 !/app/src/cookie_import.rs
 !/app/src/e2e.rs
+!/app/src/lib.rs
 !/app/src/main.rs
 !/app/src/panels.rs
 !/app/src/pipe.rs
