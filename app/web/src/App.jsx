@@ -58,7 +58,7 @@ function Seg({ view }) {
   return (
     <div className="seg seg--accent" ref={root} role="group" aria-label="Preset grid">
       <span className="seg__thumb" ref={thumb} />
-      {PRESETS.map(([id, text, short]) => <button type="button" data-preset={id} aria-pressed={id === preset} aria-label={text} title={text} key={id}>{short}{id !== '2x2' && <span className="seg__word">kolom</span>}</button>)}
+      {PRESETS.map(([id, text, short]) => <button type="button" data-preset={id} aria-pressed={id === preset} aria-label={text} title={text} key={id}>{short}</button>)}
       <button type="button" id="columns-btn" data-do="columns-menu" aria-pressed={custom > 0} aria-haspopup="menu" aria-expanded={ui.menu?.kind === 'columns'} aria-label={custom ? `Kolom kustom: ${custom} kolom` : 'Jumlah kolom kustom'} title="Pilih 1 sampai 9 kolom">{custom || 'Lain'}<Icon name="chevD" size="sm" /></button>
     </div>
   );
@@ -161,11 +161,11 @@ function Accounts({ state }) {
   useLayoutEffect(() => { if (loaded && ui.tab === 'accounts') revealList([...list.current.querySelectorAll('.section-label, li, :scope > p')].slice(0, 14), { x: -10, y: 0, stagger: 0.03 }); }, [loaded, ui.tab, ui.category, listed]);
   useLayoutEffect(() => { const open = list.current.querySelector('li.open .detail__clip'); if (open) revealList([open.firstElementChild, ...open.querySelectorAll('.menu__item, .menu__sep')], { y: 12 }); }, [ui.openRow]);
   const row = a => {
-    const now = status(a, shown), open = ui.openRow === a.id, sync = syncInfo(state, a.id);
+    const now = status(a, shown), open = PHONE ? ui.openRow === a.id : ui.menu?.kind === 'row' && ui.menu.id === a.id, sync = syncInfo(state, a.id);
     const [text, tone] = a.live ? pill(a) : ['Tersimpan', 'plain'];
     return (
-      <li className={open ? 'open' : ''} data-account={a.id} data-st={STATUS_KEY[now]} key={a.id}>
-        <button type="button" className="sitem" title={`${a.label} · ${a.siteName} · ${now}`} data-do="row" data-id={a.id} aria-expanded={open} aria-label={`${a.label}, ${text}. Tindakan akun`}>
+      <li className={open && PHONE ? 'open' : ''} data-account={a.id} data-st={STATUS_KEY[now]} key={a.id}>
+        <button type="button" className="sitem" title={`${a.label} · ${a.siteName} · ${now}`} data-do="row" data-id={a.id} aria-expanded={open} aria-haspopup={PHONE ? undefined : 'menu'} aria-label={`${a.label}, ${text}. Tindakan akun`}>
           <Tile account={a} accounts={accounts} />
           <span className="cell__text meta"><b>{a.label}</b><small className="sitem__sub">{a.siteName}</small>{sync && <span className={`sync-chip sync-chip--${sync.tone}`}>{sync.label}</span>}</span>
           <span className={`pill pill--${tone} sitem__pill`}>{text}</span>
@@ -1084,7 +1084,7 @@ function Dialog() {
   );
 }
 
-const TOOL_ICON = { accounts: 'users', sites: 'globe', scripts: 'code', tasks: 'clipboard', materials: 'box', data: 'grid', downloads: 'download', agents: 'bot' };
+const TOOL_ICON = { accounts: 'users', sites: 'globe', scripts: 'code', tasks: 'clipboard', materials: 'box', data: 'grid', downloads: 'download', agents: 'activity' };
 
 /** The prototype's left dock: the eight tools, a thumb that slides to the open one, then theme and settings. */
 function Dock({ state }) {

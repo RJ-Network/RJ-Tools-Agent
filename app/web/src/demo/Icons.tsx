@@ -30,7 +30,7 @@ export const ICONS: Record<string, string> = {
   record: `<circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="3.5"/>`,
   expand: `<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>`,
   shower: `<path d="M5 20V8a4 4 0 0 1 4-4h0a4 4 0 0 1 4 4"/><path d="M10 8h6M9.5 12l-.5 1.5M13 12v1.5M16.5 12l.5 1.5M11 16l-.5 1.5M15 16l.5 1.5"/>`,
-  logo: `<rect x="8" y="2.8" width="8" height="18.4" rx="4" transform="rotate(38 12 12)"/><path d="m8.3 9.2 7.4 5.6"/>`,
+  logo: `<path d="M16.6 7.2C15.7 5.6 14 4.6 12 4.6c-2.7 0-4.8 1.6-4.8 3.7 0 4.9 9.8 2.9 9.8 7.9 0 2.1-2.2 3.8-5 3.8-2.1 0-3.9-1-4.8-2.6"/><circle cx="18.6" cy="4.6" r="1.2"/>`,
   pill: `<rect x="3" y="8.5" width="18" height="7" rx="3.5"/><path d="M12 8.5v7"/>`,
   capsule: `<rect x="8" y="2.8" width="8" height="18.4" rx="4" transform="rotate(38 12 12)"/><path d="m8.3 9.2 7.4 5.6"/>`,
   rx: `<path d="M6.5 20V4.5h5a4 4 0 0 1 0 8h-5M10.5 12.5l8 8M18.5 13.5l-5 6"/>`,

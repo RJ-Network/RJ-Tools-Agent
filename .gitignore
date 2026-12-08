@@ -126,6 +126,6 @@ node_modules/
 *.pem
 .env
 .env.*
-# Exception to the *.woff2 rule above: the Urbanist font (SIL OFL, redistributable) that app.css loads.
-!/app/web/src/urbanist-latin.woff2
+# Exception to the *.woff2 rule above: the Inter font (SIL OFL, redistributable) that app.css loads.
+!/app/web/src/inter-latin.woff2
 !/app/icons/icon.png

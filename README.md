@@ -291,6 +291,6 @@ Versi Android (APK): panel akun sudah ada (lihat [Versi Android](#versi-android)
 
 Kode proyek ini berlisensi [MIT](LICENSE), © 2026 RJ_Network.
 
-- Font Urbanist (`app/web/src/urbanist-latin.woff2`) berlisensi SIL Open Font License 1.1.
+- Font Inter (`app/web/src/inter-latin.woff2`, The Inter Project Authors) berlisensi SIL Open Font License 1.1.
 - Dependensi dari crates.io dan npm tunduk pada lisensinya masing-masing, termasuk loader WebView2 milik Microsoft yang dibawa `webview2-com-sys`.
 - Nama dan merek situs yang disebut di modul adalah milik pemiliknya.

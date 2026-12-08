@@ -2,7 +2,7 @@
    segmented control, pills, fields and the modal come from the demo; this file sizes them around the native
    panels. Anything that decides where a panel is drawn lives here. */
 
-@font-face { font-family: "Urbanist"; src: url("./urbanist-latin.woff2") format("woff2"); font-weight: 400 700; font-display: swap; }
+@font-face { font-family: "Inter"; src: url("./inter-latin.woff2") format("woff2"); font-weight: 100 900; font-display: swap; }
 
 html, body { height: 100%; overflow: hidden; }
 body { --gap: 12px; }
@@ -15,8 +15,8 @@ ul { list-style: none; margin: 0; padding: 0; }
 body.rail-mini .shell { grid-template-columns: 72px 72px minmax(0, 1fr); }
 
 .tooldock { grid-area: dock; display: flex; flex-direction: column; align-items: center; gap: 4px; min-height: 0; padding: 12px 8px; overflow-y: auto; scrollbar-width: none; border-radius: var(--r-lg); background: var(--dock); color: var(--on-dock); }
-.tooldock__logo { display: grid; flex: none; place-items: center; width: 40px; height: 40px; border-radius: 12px; background: color-mix(in srgb, var(--on-dock) 16%, transparent); }
-.tooldock__logo svg { width: 22px; height: 22px; }
+.tooldock__logo { display: grid; flex: none; place-items: center; width: 40px; height: 40px; }
+.tooldock__logo svg { width: 24px; height: 24px; }
 .tooldock__line { flex: none; width: 40px; height: 1px; margin: 4px 0; background: color-mix(in srgb, var(--on-dock) 25%, transparent); }
 .tooldock__tools { position: relative; display: flex; flex: none; flex-direction: column; gap: 4px; width: 100%; }
 .tooldock__thumb { position: absolute; top: 0; right: 0; left: 0; height: 0; opacity: 0; border-radius: 14px; background: var(--on-dock); pointer-events: none; }
@@ -280,7 +280,7 @@ dialog.modal[open]::backdrop { animation: fade-in .3s ease both; }
 :root[data-theme="gelap"] { --danger: #ff8b74; }
 
 /* a narrow label keeps its name for screen readers: only its icon stays on screen */
-@media (max-width: 1240px) { .seg__word { display: none; } .head__tools .seg button { min-width: 34px; } }
+.head__tools .seg button { min-width: 34px; }
 @media (max-width: 1000px) {
   body { --gap: 8px; }
   .shell { grid-template-columns: 48px 220px minmax(0, 1fr); gap: 8px; padding: 8px; }
@@ -577,9 +577,9 @@ body[data-room] :is(#grid, #pending, #rail) { display: none !important; }
 .moresheet__tile:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 /* Akun tab on a phone (FigCraft HP 01): count beside the title, category chips, the platform under each name */
-.sitem__sub { display: none; }
+.sitem .sitem__sub { display: none; }
 :root[data-device="hp"] .pagehead p { display: block; }
-:root[data-device="hp"] .sitem__sub { display: block; overflow: hidden; color: var(--muted); font-size: var(--fs-xs); white-space: nowrap; text-overflow: ellipsis; }
+:root[data-device="hp"] .sitem .sitem__sub { display: block; overflow: hidden; color: var(--muted); font-size: var(--fs-xs); white-space: nowrap; text-overflow: ellipsis; }
 :root[data-device="hp"] .sitem .meta b { font-size: var(--fs-base); }
 .catbar--chips { gap: 8px; overflow-x: auto; scrollbar-width: none; padding: 2px 0; }
 .catbar--chips .chip { flex: none; height: 34px; padding: 0 14px; border: 0; border-radius: 99px; background: var(--card); box-shadow: inset 0 0 0 1px var(--line-2); color: var(--ink-2); font: 600 var(--fs-sm) var(--font); cursor: pointer; transition: background-color .2s var(--ease), color .2s var(--ease); }

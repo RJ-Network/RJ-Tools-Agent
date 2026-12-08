@@ -1029,6 +1029,8 @@ const actions = {
     $('search').focus();
   },
   row: async (_, id) => {
+    // On the PC the actions open as a menu beside the row, as in the FigCraft Akun screen; the phone keeps the open row of HP 01.
+    if (!PHONE) return toggleMenu({ kind: 'row', id, anchor: `#accounts li[data-account="${id}"] .sitem` });
     update({ openRow: ui.openRow === id ? null : id });
     // In the narrow sidebar a row has no room for actions: open the sidebar first.
     if (ui.mini) { update({ openRow: id }); await toggleRail(); }
