@@ -99,9 +99,18 @@ Halaman ini cocok untuk mencoba agent tanpa menyentuh situs sungguhan.
 
 ## Versi Android
 
-Versi Android masih tahap awal. Yang sudah jalan: antarmuka, Platform, Bahan teks, Tugas, dan Jadwal (mengikuti jam HP). Panel akun, sandi, Kendali bersama, impor file, dan agent AI belum ada; aplikasi menolaknya dengan pesan "Belum tersedia di Android." Data disimpan di penyimpanan aplikasi di HP dan tetap ada saat APK diperbarui.
+Versi Android masih tahap awal. Yang sudah jalan: antarmuka, Platform, Bahan, Tugas, Jadwal (mengikuti jam HP), dan **panel akun**:
 
-Yang dibutuhkan: Android SDK (platform 36, build-tools 36), NDK r28c, JDK, Tauri CLI 2.13 (`cargo install tauri-cli --version 2.13.0 --locked`), dan target Rust `aarch64-linux-android`. Sesuaikan path di bawah dengan letak SDK Anda.
+- Tiap akun membuka halamannya di WebView sendiri dengan profil terpisah, jadi cookie tidak tercampur. Butuh Android System WebView yang mendukung profil; tanpa itu hanya satu panel yang bisa dibuka.
+- **Tampilkan** di baris akun membuka layar panel penuh. Geser di kepala atau di baris titik untuk pindah panel; tombol ⋯ berisi Muat ulang, Beranda, Popup, Tidurkan, Tutup, dan Keluar akun. Tombol Back HP menutup layar panel.
+- Paling banyak 4 panel hidup; yang paling lama tidak dilihat ditidurkan.
+- Tautan ke aplikasi lain, ke file, dan ke halaman aplikasi sendiri ditolak dengan pemberitahuan. Popup tidak dibuka sendiri; alamatnya menjadi tawaran di panel.
+- Unduhan masuk ke folder `Download/RJ Tools` di HP dan tidak pernah dibuka otomatis. Unduhan `blob:` dan `data:` belum bisa disimpan.
+- **Impor** di Bahan membuka pemilih berkas sistem dan menyalin berkas ke penyimpanan aplikasi. **Data** membaca tabel dari halaman panel.
+
+Sandi, Kendali bersama, impor cookie, DevTools, dan agent AI belum ada; aplikasi menolaknya dengan pesan "Belum tersedia di Android." Data disimpan di penyimpanan aplikasi di HP dan tetap ada saat APK diperbarui.
+
+Yang dibutuhkan: Android SDK (platform 36 dan 37, build-tools 36), NDK r28c, JDK, Tauri CLI 2.13 (`cargo install tauri-cli --version 2.13.0 --locked`), dan target Rust `aarch64-linux-android`. Sesuaikan path di bawah dengan letak SDK Anda.
 
 ```powershell
 $env:ANDROID_HOME = 'E:\Android\sdk'
@@ -121,6 +130,12 @@ cargo tauri android build --debug --target aarch64 --apk --ci
 
 # 4. Pasang ke HP yang tersambung lewat USB (USB debugging menyala).
 adb install -r gen\android\app\build\outputs\apk\universal\debug\app-universal-debug.apk
+```
+
+Uji panel di HP: buka RJ Tools di HP yang tersambung (tepat satu HP di `adb devices`), lalu jalankan dari akar repositori lewat Git Bash. Skrip ini menyalakan server halaman uji, memakai akun "Panel uji" di platform `uji-lokal`, dan mencetak `ok <nama>` atau `GAGAL <nama>: <sebab>` untuk tiap cek. Cek unduhan menulis file `uji-*.txt` di `Download/RJ Tools`.
+
+```bash
+bash tests/hp/panel.sh
 ```
 
 ## Menyambungkan agent AI
@@ -270,7 +285,7 @@ Belum:
 1. Isian `loginDomains`, `terms`, `agentMax`, dan `uploadFolders` di Platform dipakai gate. Sekarang semuanya hanya catatan.
 2. Obrolan agent di dalam aplikasi. Perlu memilih penyedia model dan kunci API-nya.
 
-Versi Android (APK) sedang dikaji di jalur terpisah. Langkah pertamanya uji kelayakan: apakah WebView Android bisa memberi profil terpisah per akun.
+Versi Android (APK): panel akun sudah ada (lihat [Versi Android](#versi-android)). Berikutnya agent bawaan di HP.
 
 ## Lisensi
 

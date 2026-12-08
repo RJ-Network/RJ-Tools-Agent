@@ -94,6 +94,13 @@ app "await invoke('place_panels', { places: { '$del': { x: 0, y: 120, w: 360, h:
 app "return await invoke('delete_account', { id: '$del' })" > /dev/null
 [ -n "$(adb shell pidof local.rjtools.app | tr -d '\r')" ] && ok hapus || bad hapus "aplikasi berhenti"
 
+# platform: a platform is saved and deleted again (stage 1, kept working).
+site=$(app "const records = { loginDomains: '', termsUrl: '', checkedOn: '', uploadFolders: '', agentMax: '' };
+  const id = await invoke('save_site', { id: null, name: 'Platform HP uji', address: 'http://127.0.0.1:8791/', domains: '', records });
+  const saved = (await invoke('get_state')).sites.some(s => s.id === id); await invoke('delete_site', { id });
+  return [saved, (await invoke('get_state')).sites.some(s => s.id === id)].join()")
+[ "$site" = '"true,false"' ] && ok platform || bad platform "$site"
+
 # sisa: profiles the WebView still held are deleted when the app starts again.
 app "await invoke('place_panels', { places: {} }); return 1" > /dev/null
 adb shell am force-stop local.rjtools.app; adb shell am start -n local.rjtools.app/.MainActivity > /dev/null; sleep 5
