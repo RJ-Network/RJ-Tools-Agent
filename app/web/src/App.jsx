@@ -6,7 +6,7 @@ import { gsap } from 'gsap';
 import { Icon } from './demo/Icons';
 import { clipIndicator, flash, initMagnetic, motionDur, popIn, pressPop, revealList, shake } from './demo/motion';
 import { Manager } from './Manager';
-import { DAYS, G, TOAST_OUT, bindStep, ghostOut, cancelDialog, charCount, closeDialog, closeMenu, columnsOf, rowsOf, connect, connectDialog, invoke, pill, connectMenu, dialogClosed, init, saveSite, status, stillFor, submitDialog, toggleTheme, ui, update } from './controller';
+import { DAYS, G, TOAST_OUT, bindStep, ghostOut, cancelDialog, charCount, closeDialog, closeMenu, hpList, PHONE, releasePanel, stepPanel, columnsOf, rowsOf, connect, connectDialog, invoke, pill, connectMenu, dialogClosed, init, saveSite, status, stillFor, submitDialog, toggleTheme, ui, update } from './controller';
 
 /** What full access means. The user chose it; the app must not make it sound smaller. */
 const WARNING = 'Peringatan, akses penuh tanpa izin per akun: program apa pun di akun Windows Anda bisa tersambung tanpa didaftarkan, lalu membaca dan mengendalikan semua akun di semua situs. Termasuk mengirim, memposting, membayar, dan menghapus; mengisi password, kode, dan kartu; menambah, logout, dan menghapus akun; mengunggah file apa pun yang bisa Anda baca di PC ini, termasuk kunci dan data sesi; dan menyimpan unduhan, termasuk file program, ke folder mana pun kecuali folder Startup Windows. File program di tempat lain masih bisa dijalankan oleh Anda, Windows, atau aplikasi lain (misalnya lewat profil PowerShell atau folder XLSTART), jadi agent yang tertipu masih bisa mengambil alih PC ini. Halaman penipu bisa memancing agent melakukan semua itu, dan situs bisa membatasi akun Anda. Isi panel (teks dan gambar) dikirim ke aplikasi agent dan bisa diteruskan ke penyedia model AI-nya. Yang masih ada: tombol Stop, log, dan CAPTCHA tetap harus Anda selesaikan. RJ Tools tidak pernah membuka atau menjalankan file unduhan.';
@@ -81,7 +81,7 @@ function AccountActions({ a, state, props, inCard }) {
   const item = (act, icon, label, danger) => <MenuItem a={a} act={act} icon={icon} label={label} danger={danger} {...props} />;
   return (
     <>
-      {!isShown && item('show', 'eye', a.live && !inGrid ? 'Pulihkan' : 'Tampilkan')}
+      {(PHONE || !isShown) && item('show', 'eye', PHONE ? 'Tampilkan' : a.live && !inGrid ? 'Pulihkan' : 'Tampilkan')}
       {inGrid && item('hide', 'minus', 'Minimalkan')}
       {isShown && item('toggle-select', 'check', ui.selected.has(a.id) ? 'Batal pilih' : 'Pilih panel')}
       {item('cookie-import-account', 'cookie', 'Impor cookie')}
@@ -1128,7 +1128,6 @@ function Dock({ state }) {
 }
 
 /** On a phone the dock becomes a bottom bar: four tools and "Lain", which opens a sheet with the rest. */
-export const PHONE = /Android/i.test(navigator.userAgent);
 if (PHONE) document.documentElement.dataset.device = 'hp';
 const NAV = [['accounts', 'Akun'], ['tasks', 'Tugas'], ['materials', 'Bahan'], ['data', 'Data']];
 const MORE = [['sites', 'Platform'], ['scripts', 'Skrip'], ['downloads', 'Unduhan'], ['agents', 'Agent']];
@@ -1313,6 +1312,97 @@ function useEntrance(root) {
   }, []);
 }
 
+/** Phone (HP 02): one account's panel over the screen. The native panel sits in `.body`; the head and the dots swipe. */
+function PanelScreen({ state }) {
+  const node = useRef(null), start = useRef(null);
+  const a = state?.accounts.find(x => x.id === ui.hpPanel);
+  const list = hpList(), at = list.indexOf(ui.hpPanel), open = Boolean(a);
+  useLayoutEffect(() => {
+    if (!open) return;
+    // The native panel waits for the end: it cannot move with the HTML.
+    const timeline = gsap.timeline({ onComplete: () => requestAnimationFrame(() => releasePanel()) });
+    timeline.fromTo(node.current, { y: 24, opacity: 0 }, { y: 0, opacity: 1, duration: motionDur(0.45), ease: 'expo.out', clearProps: 'transform,opacity' });
+    timeline.add(revealList([...node.current.querySelectorAll('.hp__head > *')], { y: 8, stagger: 0.04 }), motionDur(0.08));
+    return () => timeline.kill();
+  }, [open]);
+  if (!a) return null;
+  // Not on the panel itself: a native view gets those touches, not the page.
+  const swipe = {
+    onPointerDown: e => { start.current = e.clientX; },
+    onPointerUp: e => { const dx = e.clientX - (start.current ?? e.clientX); start.current = null; if (Math.abs(dx) >= 60) stepPanel(dx < 0 ? 1 : -1); },
+    onPointerCancel: () => { start.current = null; },
+  };
+  const [text, tone] = pill(a);
+  return (
+    <section id="hp-panel" className="hp" ref={node} aria-label={`Panel ${a.label}`}>
+      <header className="hp__head" {...swipe}>
+        <button type="button" className="ibtn" data-do="hp-back" aria-label="Kembali ke Akun"><Icon name="chevL" /></button>
+        <span className="hp__title hp__swap"><b>{a.label}</b><small><bdi dir="ltr">{a.origin}</bdi></small></span>
+        <span className={`pill pill--${tone} hp__swap`}>{text}</span>
+        <button type="button" className="ibtn" data-do="hp-more" aria-haspopup="dialog" aria-expanded={ui.hpSheet} aria-label={`Tindakan panel ${a.label}`}><Icon name="more" /></button>
+      </header>
+      <div className="body hp__swap">
+        {a.asleep
+          ? <div className="hp__note"><p>Panel ini sedang tidur.</p><button type="button" className="btn btn--sm" data-do="wake" data-id={a.id}><Icon name="sun" size="sm" />Bangunkan</button></div>
+          : !a.live && <p className="hp__note muted">Memuat panel…</p>}
+      </div>
+      <div className="hp__dots" {...swipe} role="status">
+        {list.map((id, i) => <span className={i === at ? 'is-on' : ''} key={id} aria-hidden="true" />)}
+        <small>{`${at + 1} dari ${list.length} panel`}</small>
+      </div>
+    </section>
+  );
+}
+
+/** The panel screen's ⋯ sheet. The native panel stays hidden until the sheet has gone. */
+function PanelSheet({ state }) {
+  const [shown, setShown] = useState(false);
+  const sheet = useRef(null), dim = useRef(null);
+  const a = state?.accounts.find(x => x.id === ui.hpPanel), open = ui.hpSheet && Boolean(a);
+  useEffect(() => { if (open) setShown(true); }, [open]);
+  useLayoutEffect(() => {
+    if (!shown || !sheet.current) return;
+    if (open) {
+      gsap.fromTo(dim.current, { opacity: 0 }, { opacity: 1, duration: motionDur(0.25) });
+      gsap.fromTo(sheet.current, { yPercent: 100 }, { yPercent: 0, duration: motionDur(0.5), ease: 'expo.out' });
+      revealList([...sheet.current.querySelectorAll('.hpsheet__item')], { y: 10, stagger: 0.03 });
+      sheet.current.querySelector('.hpsheet__item')?.focus();
+    } else {
+      gsap.to(dim.current, { opacity: 0, duration: motionDur(0.2) });
+      gsap.to(sheet.current, { yPercent: 100, duration: motionDur(0.3), ease: 'power2.in', onComplete: () => { setShown(false); releasePanel(); } });
+    }
+  }, [open, shown]);
+  useEffect(() => {
+    if (!open) return;
+    const key = e => e.key === 'Escape' && update({ hpSheet: false });
+    document.addEventListener('keydown', key);
+    return () => document.removeEventListener('keydown', key);
+  }, [open]);
+  if (!shown || !a) return null;
+  // The click also reaches the app's own handler, which runs the item's action.
+  const close = () => update({ hpSheet: false, hpHold: true });
+  const item = (act, icon, label, danger) => (
+    <button type="button" className={`hpsheet__item${danger ? ' hpsheet__item--danger' : ''}`} data-do={act} data-id={a.id} onClick={close}><Icon name={icon} /><span>{label}</span></button>
+  );
+  return (
+    <div className="moresheet" role="dialog" aria-modal="true" aria-label={`Tindakan panel ${a.label}`}>
+      <div className="moresheet__dim" ref={dim} onClick={() => update({ hpSheet: false, hpHold: true })} />
+      <div className="moresheet__sheet" ref={sheet}>
+        <span className="moresheet__grip" aria-hidden="true" />
+        <h2>{a.label}</h2>
+        <div className="hpsheet__list">
+          {item('reload', 'refresh', 'Muat ulang')}
+          {item('home', 'home', 'Beranda')}
+          {a.popup && item('popup', 'external', `Popup (${a.popup})`)}
+          {a.live && item(a.asleep ? 'wake' : 'sleep', a.asleep ? 'sun' : 'moon', a.asleep ? 'Bangunkan' : 'Tidurkan')}
+          {item('close', 'close', 'Tutup')}
+          {item('logout', 'logout', 'Keluar akun', true)}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export function App() {
   const [, setVersion] = useState(0);
   const [more, setMore] = useState(false);
@@ -1334,7 +1424,7 @@ export function App() {
   useEntrance(root);
   const state = ui.state;
   return (
-    <div className="shell" ref={root}>
+    <div className={`shell${ui.hpPanel ? ' is-hp-panel' : ''}`} ref={root}>
       <Dock state={state} />
       <Head state={state} />
       <aside className="side" aria-label={TABS.find(([id]) => id === ui.tab)[1]}>
@@ -1356,6 +1446,8 @@ export function App() {
       <StatusBar state={state} />
       {PHONE && <BottomNav state={state} more={more} setMore={setMore} />}
       {PHONE && <MoreSheet open={more} setMore={setMore} />}
+      {PHONE && <PanelScreen state={state} />}
+      {PHONE && <PanelSheet state={state} />}
       <Menus state={state} />
       <div id="marquee" className="marquee-box" hidden />
       <Dialog />

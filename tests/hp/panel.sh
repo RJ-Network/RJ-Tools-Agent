@@ -66,6 +66,15 @@ table=$(app "for (const t of (await invoke('get_state')).tables.filter(t => t.na
 material=$(app "try { await invoke('add_material', { name: 'uji', kind: 'file', value: '/sdcard/Download/a.png' }); return 'diterima' } catch (e) { return String(e) }")
 [[ "$material" == *"Pakai Impor"* ]] && ok bahan || bad bahan "$material"
 
+# layar: Tampilkan on the account's row opens the panel screen (HP 02) without the bottom bar; Back closes it.
+app "document.querySelector('#accounts li[data-account=\"$id\"] .sitem').click(); await new Promise(r => setTimeout(r, 700));
+  document.querySelector('[data-do=\"show\"][data-id=\"$id\"]').click(); return 1" > /dev/null; sleep 3
+opened=$(app "const nav = document.querySelector('.botnav'); const s = await invoke('get_state');
+  return [!!document.getElementById('hp-panel'), getComputedStyle(nav).display, s.accounts.find(a => a.id === '$id').live].join()")
+app "history.back(); return 1" > /dev/null; sleep 2
+closed=$(app "return [!!document.getElementById('hp-panel'), getComputedStyle(document.querySelector('.botnav')).display].join()")
+[ "$opened" = '"true,none,true"' ] && [ "$closed" = '"false,flex"' ] && ok layar || bad layar "opened=$opened closed=$closed"
+
 # latar: after the home screen and back, the panel is still live.
 adb shell input keyevent KEYCODE_HOME; sleep 2
 adb shell am start -n local.rjtools.app/.MainActivity > /dev/null; sleep 2

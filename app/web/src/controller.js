@@ -42,7 +42,14 @@ export const ui = {
   // The full-screen account manager. `sel` and `shown` hold ids only: a revealed password is kept just while shown.
   mgr: { open: false, view: 'list', search: '', platform: '', category: '', sort: 'name', sel: new Set(), shown: {} },
   submitting: false,
+  // Phone (HP 02): the account whose panel fills the screen, its ⋯ sheet, and a hold that keeps the native
+  // panel hidden while the screen moves (it cannot move with the HTML).
+  hpPanel: null,
+  hpSheet: false,
+  hpHold: false,
 };
+
+export const PHONE = /Android/i.test(navigator.userAgent);
 
 /** Set by <App>: re-render synchronously, so the DOM can be measured on the next line. */
 let paint = () => {};
@@ -168,6 +175,7 @@ let rendered = '';
 
 function render() {
   rendered = signature(ui.state);
+  if (ui.hpPanel && !hpList().includes(ui.hpPanel)) closePanelScreen();
   // Any change of the layout glides, also one that comes from a closed dialog or from an agent.
   if (!ui.frozen && !motion && ui.grid && drawnLayout !== layoutKey(ui.state.view) && startGlide()) return paint();
   paint();
@@ -188,7 +196,14 @@ function place() {
     const places = {};
     const tooSmall = new Set();
     // Every tool but Akun is a room that covers the grid: an empty list hides the native panels.
-    if (!ui.frozen && ui.tab === 'accounts') {
+    if (PHONE) {
+      // One panel at a time, in the screen's body; none under the ⋯ sheet or while the screen moves.
+      const a = account(ui.hpPanel), body = document.querySelector('#hp-panel .body');
+      if (!ui.frozen && !ui.hpHold && !ui.hpSheet && ui.tab === 'accounts' && a && !a.asleep && body && hpList().includes(a.id)) {
+        const r = body.getBoundingClientRect();
+        places[a.id] = { x: r.x, y: r.y, w: r.width, h: r.height, clip: null };
+      }
+    } else if (!ui.frozen && ui.tab === 'accounts') {
       const wanted = new Set(G.shownIds(ui.state.view));
       // The grid scrolls but a native panel does not clip itself: each one is cut to the grid's visible box.
       const grid = $('grid'), box = grid.getBoundingClientRect();
@@ -209,6 +224,40 @@ function place() {
     if (fresh.length) update({ placed: new Set([...ui.placed, ...fresh]) });
   }).catch(problem);
   return queue;
+}
+
+// ---------- phone panel screen (HP 02) ----------
+/** The panels the phone screen steps through: the ones in the view, in its order. */
+export const hpList = () => G.shownIds(ui.state?.view ?? { panels: [] });
+
+/** The screen gets a history entry, so Android's Back (which goes back in the app's page) closes it. */
+function openPanelScreen(id) {
+  if (!ui.hpPanel) history.pushState({ hp: true }, '');
+  update({ hpPanel: id, hpHold: true, hpSheet: false, openRow: null }); // <PanelScreen> releases the hold when it is in
+}
+export function closePanelScreen() {
+  if (history.state?.hp) history.back(); else onPanelBack();
+}
+function onPanelBack() {
+  if (!ui.hpPanel) return;
+  update({ hpPanel: null, hpSheet: false, hpHold: false });
+  place();
+}
+/** Called by <PanelScreen> once its entrance or a sheet's exit is over: the native panel may show again. */
+export function releasePanel(patch = {}) {
+  update({ hpHold: false, ...patch });
+  return place();
+}
+/** Swipe: the head and body slide out, the next live panel slides in from the other side. */
+export async function stepPanel(dir) {
+  const list = hpList(), i = list.indexOf(ui.hpPanel);
+  if (list.length < 2 || i < 0 || ui.hpHold) return;
+  update({ hpHold: true });
+  await place();
+  await gsap.to('#hp-panel .hp__swap', { x: -40 * dir, opacity: 0, duration: motionDur(0.16), ease: 'power2.in' });
+  update({ hpPanel: list[(i + dir + list.length) % list.length] });
+  await gsap.fromTo('#hp-panel .hp__swap', { x: 40 * dir, opacity: 0 }, { x: 0, opacity: 1, duration: motionDur(0.32), ease: 'expo.out', clearProps: 'transform,opacity' });
+  await releasePanel();
 }
 
 /** Scrolling moves every card: place again at most once per frame and keep at most one call waiting. */
@@ -1162,7 +1211,13 @@ const actions = {
     },
   }),
   close: a => { const group = followersOf(a); return closePanels([a.id, ...group], group.length); },
-  show: async a => setView([a.id, ...followersOf(a)].reduce(restored, ui.state.view), { glide: true }),
+  show: async a => {
+    if (!PHONE) return setView([a.id, ...followersOf(a)].reduce(restored, ui.state.view), { glide: true });
+    if (!hpList().includes(a.id)) await setView([a.id].reduce(restored, ui.state.view));
+    openPanelScreen(a.id);
+  },
+  'hp-back': () => closePanelScreen(),
+  'hp-more': async () => { update({ hpSheet: true }); await place(); },
   hide: a => minimize([a.id, ...followersOf(a)]),
   left: async a => setView(G.move(ui.state.view, a.id, -1), { glide: true }),
   right: async a => setView(G.move(ui.state.view, a.id, 1), { glide: true }),
@@ -1594,7 +1649,7 @@ export function init() {
   // Below 880px the account list becomes a rail of avatars, as the prototype has it; wider, the user's choice.
   const onNarrow = () => { if (ui.state && !ui.frozen) applyRail(narrow.matches || localStorage.getItem('rj-rail') === 'mini'); };
   const listeners = [
-    [document, 'click', onClick], [document, 'keydown', onKeyDown], [document, 'contextmenu', onContextMenu], [dark, 'change', onTheme], [narrow, 'change', onNarrow],
+    [document, 'click', onClick], [document, 'keydown', onKeyDown], [window, 'popstate', onPanelBack], [document, 'contextmenu', onContextMenu], [dark, 'change', onTheme], [narrow, 'change', onNarrow],
     [$('search'), 'input', e => update({ search: e.target.value })],
     [window, 'pointermove', onMarqueeMove], [window, 'pointerup', endMarquee], [window, 'pointercancel', endMarquee],
     [grid, 'pointerdown', onPointerDown], [grid, 'pointermove', onPointerMove],

@@ -587,3 +587,26 @@ body[data-room] :is(#grid, #pending, #rail) { display: none !important; }
 .catbar--chips .ibtn { margin-left: auto; }
 :root[data-device="hp"] :is(.sidetab, #accounts) { flex: none; } /* the list grows; the page scrolls, not the list */
 :root[data-device="hp"] .side { padding-bottom: 140px; } /* the last row's menu scrolls clear of the floating add button and the message bar */
+
+/* Panel screen on a phone (FigCraft HP 02): compact head, the panel's body, "1 dari N panel" dots. The status row stays. */
+.shell.is-hp-panel :is(.pagehead, .side, .botnav) { display: none !important; }
+/* Notices get their own row under the dots: over the panel they would sit under the native view, unseen. */
+:root[data-device="hp"] .shell.is-hp-panel { grid-template: "head" auto "side" minmax(0, 1fr) "msg" auto "status" auto / minmax(0, 1fr); }
+:root[data-device="hp"] .shell.is-hp-panel main { grid-area: msg; align-self: auto; }
+.hp { grid-row: head-start / side-end; grid-column: 1; display: flex; flex-direction: column; gap: 8px; min-height: 0; }
+.hp__head { display: flex; align-items: center; gap: 8px; min-height: 48px; touch-action: pan-y; } /* sideways moves stay ours: they swipe */
+.hp__title { display: flex; flex: 1; flex-direction: column; min-width: 0; }
+.hp__title b { overflow: hidden; font-size: 18px; font-weight: 700; white-space: nowrap; text-overflow: ellipsis; }
+.hp__title small { overflow: hidden; color: var(--muted); font-size: var(--fs-xs); white-space: nowrap; text-overflow: ellipsis; }
+.hp .body { position: relative; display: grid; flex: 1; place-items: center; min-height: 0; border-radius: var(--r-lg); background: var(--card-2); box-shadow: inset 0 0 0 1px var(--line-2); }
+.hp__note { display: flex; flex-direction: column; align-items: center; gap: 10px; margin: 0; color: var(--muted); text-align: center; }
+.hp__note p { margin: 0; }
+.hp__dots { display: flex; align-items: center; justify-content: center; gap: 5px; min-height: 28px; touch-action: pan-y; color: var(--muted); }
+.hp__dots span { width: 6px; height: 6px; border-radius: 3px; background: var(--line-2); transition: width .3s var(--ease), background-color .3s var(--ease); }
+.hp__dots span.is-on { width: 22px; background: var(--accent); }
+.hp__dots small { margin-left: 6px; font-size: var(--fs-xs); }
+.hpsheet__list { display: flex; flex-direction: column; align-self: stretch; }
+.hpsheet__item { display: flex; align-items: center; gap: 14px; height: 52px; padding: 0 6px; border: 0; border-radius: 12px; background: none; color: var(--ink); font: 600 15px var(--font); text-align: left; cursor: pointer; }
+.hpsheet__item svg { width: 20px; height: 20px; color: var(--accent-text); }
+.hpsheet__item--danger, .hpsheet__item--danger svg { color: var(--bad); }
+.hpsheet__item:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
