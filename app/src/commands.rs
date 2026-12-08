@@ -72,6 +72,7 @@ pub async fn get_state(app: AppHandle, shared: State<'_, Shared>) -> R<Value> {
         "dataDir": shared.data_dir.to_string_lossy(), "pendingDataDir": stored.move_data_to.map(|p| p.to_string_lossy().into_owned()),
         // Never the key itself: the shell only learns that one is set.
         "agentSettings": agent_settings,
+        "builtin": { "running": shared.builtin.running.load(Ordering::SeqCst), "task": lock(&shared.builtin.task).clone(), "chat": lock(&shared.builtin.chat).clone() },
     }))
 }
 

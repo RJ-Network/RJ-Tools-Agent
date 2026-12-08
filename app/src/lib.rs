@@ -17,13 +17,14 @@ macro_rules! handlers {
             commands::add_category, commands::rename_category, commands::delete_category, commands::set_account_category, commands::save_categories,
             commands::set_view, commands::save_slot, commands::load_slot, commands::place_panels, commands::sleep_panel,
             commands::wake_panel, commands::close_panel, commands::panel_action, commands::snapshot_panels, commands::reveal_download,
-            commands::dismiss_notice, commands::stop_agents, commands::set_download_dir, commands::set_data_dir, commands::set_agent_settings,
+            commands::dismiss_notice, commands::stop_agents, commands::set_download_dir, commands::set_data_dir, commands::set_agent_settings, builtin::chat_send, builtin::chat_stop, builtin::chat_clear,
             commands::resume_agents, commands::get_agent_log
         ]
     };
 }
 
 mod agent;
+mod builtin;
 mod commands;
 mod cookie_import;
 mod llm_http;
@@ -195,6 +196,7 @@ pub fn run() {
             sync::start(app.handle());
             let clock = app.handle().clone();
             std::thread::spawn(move || commands::run_schedules(clock));
+            builtin::watch_tasks(app.handle().clone());
             let handle = app.handle().clone();
             // Own thread: creating a child webview from an event handler deadlocks on Windows.
             std::thread::spawn(move || {
@@ -235,6 +237,7 @@ fn build_shared(data: PathBuf, boot: PathBuf, store: Store, sites: Vec<Site>, no
         download_dir: RwLock::new(download_dir),
         data_dir: data,
         boot_dir: boot,
+        builtin: Default::default(),
     }
 }
 

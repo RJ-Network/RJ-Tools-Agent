@@ -40,11 +40,6 @@ impl Default for AgentSettings {
     }
 }
 
-pub fn store_key(agent: &mut AgentSettings, plain: &str) -> Result<(), String> {
-    agent.key = Some(crate::secret::protect(plain)?);
-    Ok(())
-}
-
 /// The address of an OpenAI-compatible provider: https, or plain http to this PC only.
 pub fn check_base_url(text: &str) -> Result<String, String> {
     let url = text.trim().trim_end_matches('/');
@@ -237,7 +232,7 @@ mod tests {
     fn key_is_stored_protected() {
         let boot = temp("key");
         assert!(agent_config(&boot).err().unwrap().contains("Pengaturan agent")); // Config has no Debug: it holds the key
-        update(&boot, |s| store_key(&mut s.agent, "sk-rahasia").unwrap()).unwrap();
+        update(&boot, |s| s.agent.key = Some(crate::secret::protect("sk-rahasia").unwrap())).unwrap();
         let written = std::fs::read_to_string(boot.join(FILE)).unwrap();
         assert!(!written.contains("sk-rahasia"));
         let config = agent_config(&boot).unwrap();

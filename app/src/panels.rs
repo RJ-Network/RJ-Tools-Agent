@@ -89,6 +89,8 @@ pub struct Shared {
     pub agent_access: AtomicBool,
     /// `None` when the log file cannot be opened: agent commands are then refused.
     pub agent_log: Mutex<Option<Log>>,
+    /// The Obrolan agent and its runs.
+    pub builtin: crate::builtin::Builtin,
 }
 
 impl Shared {
