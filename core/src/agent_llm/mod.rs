@@ -95,8 +95,31 @@ fn result_entry(id: &str, reply: &Value) -> Value {
         .filter(|c| c["type"] == "image")
         .map(|c| json!({ "data": c["data"], "mime": c["mimeType"] }))
         .collect();
-    let text = if error || text.is_empty() { text } else { format!("{OPEN}\n{text}\n{CLOSE}") };
+    let text = if error || text.is_empty() { text } else { format!("{OPEN}\n{}\n{CLOSE}", defuse(&text)) };
     json!({ "role": "tool", "id": id, "text": text, "error": error, "images": images })
+}
+
+/// Page text that closes the wrapper itself (any case) would put what follows outside it.
+fn defuse(text: &str) -> String {
+    let lower = text.to_ascii_lowercase(); // same byte offsets as `text`
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    while let Some(found) = lower[at..].find(CLOSE) {
+        out.push_str(&text[at..at + found]);
+        out.push_str("</ data_halaman>");
+        at += found + CLOSE.len();
+    }
+    out.push_str(&text[at..]);
+    out
+}
+
+/// Keep the history within `budget` characters by dropping whole old turns (from one user prompt to the next), so
+/// every tool call keeps its result. The latest turn always stays.
+pub fn trim_history(history: &mut Vec<Value>, budget: usize) {
+    let sizes: Vec<usize> = history.iter().map(|entry| entry.to_string().len()).collect();
+    let starts: Vec<usize> = history.iter().enumerate().filter(|(_, e)| e["role"] == "user").map(|(i, _)| i).collect();
+    let keep = starts.iter().copied().find(|&i| sizes[i..].iter().sum::<usize>() <= budget).or(starts.last().copied()).unwrap_or(0);
+    history.drain(..keep);
 }
 
 fn failure(text: &str) -> Value {

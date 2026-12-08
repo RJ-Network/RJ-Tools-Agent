@@ -935,6 +935,12 @@ impl State {
         Ok(())
     }
 
+    /// The tasks an agent of the app itself left half done (the app was closed meanwhile) fail with `reason`.
+    pub fn fail_unfinished(&mut self, agent: &str, reason: &str, now: u64) -> usize {
+        let left = self.tasks.iter_mut().filter(|t| t.status == "dikerjakan" && t.run.is_none() && t.agent.as_deref() == Some(agent));
+        left.map(|t| (t.status, t.result, t.updated) = ("gagal".into(), Some(reason.into()), now)).count()
+    }
+
     /// Back into the queue, as new. A task the app runs starts again at once: the caller runs it.
     pub fn retry_task(&mut self, id: &str, now: u64) -> Result<Task, String> {
         let task = self.tasks.iter_mut().find(|t| t.id == id).ok_or_else(missing_task)?;
@@ -1533,6 +1539,14 @@ b", "a.example.org", ""),
         assert_eq!((s.tasks[1].status.as_str(), s.tasks[1].result.as_deref()), ("gagal", None));
         s.retry_task(&second, 9).unwrap();
         assert_eq!((s.tasks[1].status.as_str(), &s.tasks[1].agent), ("antre", &None));
+        // An app closed during the built-in agent's task: that one fails at the next start, others stay as they are.
+        let mine = s.add_task("Punya bawaan", None, None, 10).unwrap();
+        s.take_task("dua", 11);
+        s.take_task("bawaan", 12);
+        assert_eq!(s.fail_unfinished("bawaan", "Aplikasi ditutup saat tugas berjalan.", 13), 1);
+        let t = s.tasks.iter().find(|t| t.id == mine).unwrap();
+        assert_eq!((t.status.as_str(), t.result.as_deref()), ("gagal", Some("Aplikasi ditutup saat tugas berjalan.")));
+        assert_eq!(s.tasks[1].status, "dikerjakan", "another agent's task stays");
         s.delete_task(&first).unwrap();
         assert!(s.delete_task(&first).is_err());
     }

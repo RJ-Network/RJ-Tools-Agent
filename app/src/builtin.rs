@@ -14,6 +14,8 @@ use tauri::{AppHandle, Manager};
 
 const MAX_LINES: usize = 200;
 const MAX_PROMPT: usize = 8000;
+/// Characters of past chat sent again with each prompt: each one is paid for, and the model's context is finite.
+const HISTORY_BUDGET: usize = 200_000;
 
 #[derive(Default)]
 pub struct Builtin {
@@ -112,6 +114,7 @@ pub async fn chat_send(app: AppHandle, text: String) -> Result<(), String> {
         let shared = app.state::<Shared>();
         let _busy = Busy(&shared.builtin.running);
         let mut history = std::mem::take(&mut *lock(&shared.builtin.history));
+        agent_llm::trim_history(&mut history, HISTORY_BUDGET);
         run(&app, &config, &mut history, &text);
         *lock(&shared.builtin.history) = history;
         drop(_busy);
@@ -163,7 +166,12 @@ pub fn watch_tasks(app: AppHandle) {
         let end = run(&app, &config, &mut Vec::new(), &prompt);
         let (ok, result) = end_to_finish(&end);
         let result: String = result.chars().take(4000).collect();
-        call(&app, "finish_task", json!({ "task": id, "ok": ok, "result": result }));
+        // Straight into the store: the gate refuses every command after Stop semua, and the task must not stay
+        // "dikerjakan" for ever. The app owns this agent, so no other agent's task can be touched here.
+        let finished = lock(&shared.store).change(|s| s.finish_task(id, AGENT, ok, &result, agent::now()));
+        if let Err(error) = finished {
+            push(&mut lock(&shared.builtin.chat), "end", error);
+        }
         *lock(&shared.builtin.task) = None;
         drop(_busy);
         panels::changed(&app);

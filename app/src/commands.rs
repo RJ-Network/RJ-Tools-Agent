@@ -239,6 +239,10 @@ pub async fn set_agent_settings(shared: State<'_, Shared>, provider: String, bas
     if key.as_ref().is_some_and(|k| k.chars().count() > 500 || k.chars().any(char::is_control)) {
         return Err("API key tidak valid.".into());
     }
+    let old = settings::load(&shared.boot_dir).agent;
+    if old.key.is_some() && key.is_none() && !clear_key && !settings::key_may_stay(&old, &provider, &base_url) {
+        return Err("Penyedia atau alamat berubah: isi API key untuk penyedia ini, atau centang Hapus API key.".into());
+    }
     // Sealed before the file is touched: a failed seal changes nothing.
     let sealed = key.map(|k| secret::protect(&k)).transpose()?;
     settings::update(&shared.boot_dir, |s| {

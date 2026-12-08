@@ -8,9 +8,9 @@ fn client() -> Result<&'static reqwest::blocking::Client, String> {
     static CLIENT: OnceLock<Result<reqwest::blocking::Client, String>> = OnceLock::new();
     CLIENT
         .get_or_init(|| {
-            // ring, not aws-lc-rs: no CMake or NASM needed to build.
+            // ring, not aws-lc-rs: no CMake or NASM needed to build. No redirects: they would carry the key elsewhere.
             let _ = rustls::crypto::ring::default_provider().install_default();
-            reqwest::blocking::Client::builder().timeout(Duration::from_secs(120)).build().map_err(|e| format!("Klien HTTP tidak bisa dibuat: {e}"))
+            reqwest::blocking::Client::builder().timeout(Duration::from_secs(120)).redirect(reqwest::redirect::Policy::none()).build().map_err(|e| format!("Klien HTTP tidak bisa dibuat: {e}"))
         })
         .as_ref()
         .map_err(Clone::clone)
@@ -52,6 +52,33 @@ fn error_text(status: u16, body: &str, key: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    /// A provider's redirect would carry `x-api-key` to wherever it points: the reply is an error, the other host
+    /// is never asked.
+    #[test]
+    fn redirects_are_not_followed() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        let (first, other) = (TcpListener::bind("127.0.0.1:0").unwrap(), TcpListener::bind("127.0.0.1:0").unwrap());
+        let (from, target) = (first.local_addr().unwrap(), other.local_addr().unwrap());
+        let reply = |mut stream: std::net::TcpStream, head: String| {
+            let _ = stream.read(&mut [0u8; 8192]);
+            let _ = stream.write_all(head.as_bytes());
+        };
+        std::thread::spawn(move || reply(first.accept().unwrap().0, format!("HTTP/1.1 307 Temporary Redirect\r\nLocation: http://{target}/v1\r\nContent-Length: 0\r\n\r\n")));
+        let asked = std::sync::Arc::new(AtomicBool::new(false));
+        let seen = asked.clone();
+        std::thread::spawn(move || {
+            let stream = other.accept().unwrap().0;
+            seen.store(true, Ordering::SeqCst);
+            reply(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}".into());
+        });
+        let result = post(&format!("http://{from}/v1"), &[("x-api-key", "sk-rahasia-123".into())], &serde_json::json!({}));
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(result.is_err(), "a redirect is not an answer");
+        assert!(!asked.load(Ordering::SeqCst), "the key went to the other host");
+    }
 
     #[test]
     fn error_text_never_holds_the_key() {

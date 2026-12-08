@@ -57,6 +57,11 @@ pub fn check_base_url(text: &str) -> Result<String, String> {
     if ok { Ok(url.to_string()) } else { Err("Alamat harus https:// (http hanya untuk 127.0.0.1 atau localhost).".into()) }
 }
 
+/// A stored key is only kept for the provider and address it was given for: never sent on to a new host.
+pub fn key_may_stay(old: &AgentSettings, provider: &str, base_url: &str) -> bool {
+    old.provider == provider && old.base_url == base_url
+}
+
 /// What a run of the built-in agent needs, the key opened.
 pub fn agent_config(boot: &Path) -> Result<rj_core::agent_llm::Config, String> {
     use rj_core::agent_llm::{Config, Kind};
@@ -219,6 +224,14 @@ mod tests {
         for bad in ["http://api.x.com", "http://127.0.0.1.contoh.com/v1", "http://localhost.contoh.com", "ftp://x", "api.x.com"] {
             assert!(check_base_url(bad).unwrap_err().contains("https://"), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_kept_key_goes_only_to_the_same_provider() {
+        let old = AgentSettings { key: Some("x".into()), ..AgentSettings::default() };
+        assert!(key_may_stay(&old, "anthropic", ""));
+        assert!(!key_may_stay(&old, "openai", "https://api.lain.com/v1"));
+        assert!(!key_may_stay(&old, "anthropic", "https://proxy.lain.com"));
     }
 
     #[test]

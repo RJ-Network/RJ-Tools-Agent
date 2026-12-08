@@ -86,6 +86,24 @@ try {
     await idle();
   });
 
+  await check('Stop semua saat tugas berjalan: tugas gagal "Dihentikan.", tidak macet', async () => {
+    await must('add_task', { title: 'Cek lambat', account: null, run: null });
+    await until(async () => (await state()).tasks.some(t => t.title === 'Cek lambat' && t.status === 'dikerjakan'), 'tugas diambil', 15000);
+    await until(async () => (await state()).builtin.chat.at(-1)?.kind === 'step', 'langkah tugas', 15000);
+    await must('stop_agents', { account: null });
+    await until(async () => (await state()).tasks.find(t => t.title === 'Cek lambat').status !== 'dikerjakan', 'tugas dilepas', 15000);
+    const task = (await state()).tasks.find(t => t.title === 'Cek lambat');
+    assert.deepEqual([task.status, task.result], ['gagal', 'Dihentikan.']);
+    await idle();
+    await must('resume_agents', { account: null });
+  });
+
+  await check('key lama tidak dibawa ke penyedia atau alamat baru', async () => {
+    const r = await invoke('set_agent_settings', settings({ baseUrl: `http://localhost:${fake.port}/v1` }));
+    assert.match(r.error ?? '', /isi API key/);
+    assert.equal((await state()).agentSettings.baseUrl, `http://127.0.0.1:${fake.port}/v1`);
+  });
+
   await check('tugas tidak diambil tanpa key', async () => {
     await must('set_agent_settings', settings({ clearKey: true }));
     assert.equal((await state()).agentSettings.keySet, false);
