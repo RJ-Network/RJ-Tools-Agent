@@ -110,6 +110,19 @@ pub fn pick_file_input(snapshot: &Value) -> Result<String, String> {
 }
 
 /// Unduh: the newest real download link; without one, the last link or button named for downloading.
+/// What an Agent node may do: page commands in its own panel only, and upload only the file wired to it, so
+/// text on a page cannot steer it into sending another local file to the site.
+pub fn agent_may(tool: &str, panel: &str, args: &Value, account: &str, file: Option<&str>) -> Result<(), &'static str> {
+    const PAGE: [&str; 10] = ["snapshot", "screenshot", "wait_for", "media_info", "click", "type", "press", "navigate", "upload_file", "download"];
+    if !PAGE.contains(&tool) || panel != account {
+        return Err("Node Agent hanya boleh memakai perintah halaman di panelnya sendiri.");
+    }
+    if tool == "upload_file" && (file.is_none() || args["path"].as_str() != file) {
+        return Err("Node Agent hanya boleh mengunggah file yang disambungkan ke node ini.");
+    }
+    Ok(())
+}
+
 pub fn pick_download(snapshot: &Value) -> Result<String, String> {
     let named = |e: &&Value| {
         let name = e["name"].as_str().unwrap_or_default().to_lowercase();

@@ -243,7 +243,9 @@ const pointer = n => !!n && n.nodeType === 1 && getComputedStyle(n).cursor === '
 const ownText = n => [...n.childNodes].some(c => c.nodeType === 3 && c.textContent.trim());
 const loose = nodes.filter(n => !semantic.has(n) && !(n.parentElement && n.parentElement.closest(wanted)) && pointer(n) && (!pointer(n.parentElement) || ownText(n)) && visible(n));
 const clickable = new Set(loose.filter(n => !loose.some(m => m !== n && n.contains(m)) && ![...semantic].some(m => n.contains(m))));
-const list = nodes.filter(n => semantic.has(n) || clickable.has(n)).slice(0, 300);
+// File fields and download links stay past the limit: a workflow picks the only field and the newest link.
+const kept = n => (n.tagName === 'INPUT' && n.type === 'file') || (n.tagName === 'A' && n.hasAttribute('download'));
+const list = nodes.filter(n => semantic.has(n) || clickable.has(n)).filter((n, i) => i < 300 || kept(n));
 // The text next to a control without a label of its own (a checkbox or switch whose name is a generated id).
 const near = n => { for (let p = n.parentElement, i = 0; p && i < 5; p = p.parentElement, i++) { const t = (p.innerText || '').trim(); if (t) return t; } return ''; };
 // An element keeps its id for as long as its document lives, and a number is never used for a second element
@@ -282,7 +284,8 @@ return { url: location.origin + location.pathname, title: short(document.title),
 
 const MEDIA: &str = r#"
 const source = n => { try { return new URL(n.currentSrc || n.src, location.href).origin; } catch { return ''; } };
-return { media: all(document, []).filter(n => /^(VIDEO|AUDIO|IMG)$/.test(n.tagName)).slice(0, 100).map(n => n.tagName === 'IMG'
+const found = all(document, []).filter(n => /^(VIDEO|AUDIO|IMG)$/.test(n.tagName));
+return { total: found.length, media: found.slice(0, 100).map(n => n.tagName === 'IMG'
   ? { kind: 'img', origin: source(n), alt: String(n.alt || '').slice(0, 120), width: n.naturalWidth, height: n.naturalHeight }
   : { kind: n.tagName.toLowerCase(), origin: source(n), duration: Number.isFinite(n.duration) ? n.duration : null, paused: n.paused, ready: n.readyState >= 3, ended: n.ended, time: Math.round(n.currentTime), width: n.videoWidth || 0, height: n.videoHeight || 0 }) };
 "#;

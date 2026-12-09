@@ -17,7 +17,15 @@ fs.writeFileSync(upload, 'gambar kaos');
 const page = `<!doctype html><meta charset="utf-8"><title>uji workflow</title><body style="margin:20px">
 <input type="file" id="f" aria-label="Gambar"> <button id="buat" style="width:120px;height:30px">Buat</button><div id="out"></div>
 <script>document.getElementById('buat').onclick = () => setTimeout(() => { document.getElementById('out').innerHTML = '<p>Hasil siap</p><a href="/hasil.txt" download="hasil.txt">Unduh hasil</a>'; }, 300); window.ready = true;</script>`;
+// A busy page: 350 buttons and 120 pictures before the one file field; picking a file adds a picture and a
+// fresh download link at the bottom, below an old one at the top.
+const busy = `<!doctype html><meta charset="utf-8"><title>sibuk</title><body>
+<a href="/lama.txt" download="lama.txt">Unduh lama</a>${'<button>x</button>'.repeat(350)}${'<img alt="g">'.repeat(120)}
+<input type="file" id="f" aria-label="Gambar"><div id="out"></div>
+<script>document.getElementById('f').onchange = () => setTimeout(() => { document.getElementById('out').innerHTML = '<img alt="baru"><a href="/hasil.txt" download="hasil.txt">Unduh hasil</a>'; }, 500); window.ready = true;</script>`;
 const site = http.createServer((q, r) => {
+  if (q.url === '/lama.txt') { r.writeHead(200, { 'content-type': 'text/plain', 'content-disposition': 'attachment; filename="lama.txt"' }); return r.end('isi lama'); }
+  if (q.url === '/sibuk') { r.setHeader('content-type', 'text/html'); return r.end(busy); }
   if (q.url === '/hasil.txt') { r.writeHead(200, { 'content-type': 'text/plain', 'content-disposition': 'attachment; filename="hasil.txt"' }); return r.end('isi hasil'); }
   r.setHeader('content-type', 'text/html'); r.end(page);
 });
@@ -167,6 +175,20 @@ try {
     assert.match((await task(id)).result, /Dihentikan/);
     await invoke('resume_agents', {});
     assert.equal((await state()).accounts.find(a => a.id === p).agent.busy, null);
+  });
+
+  await check('on a busy page the file field, new media and the newest download past the snapshot limits are found', async () => {
+    await ev(p, `location.href = ${JSON.stringify(base + 'sibuk')}`);
+    await sleep(500);
+    await until(() => ev(p, 'window.ready === true && location.pathname === "/sibuk"'), 'busy page', 60000);
+    const big = await invoke('add_workflow', { name: 'Sibuk' });
+    await invoke('save_workflow', { id: big, name: 'Sibuk', nodes: [node('a', 'akun'), node('f', 'bahan', { bahan: file }, 1), node('u', 'unggah', {}, 2), node('h', 'tunggu_hasil', { tunggu: 'media', batas: 15 }, 3), node('d', 'unduh', {}, 4)],
+      edges: [wire('a', 'panel', 'u', 'panel'), wire('f', 'file', 'u', 'file'), wire('u', 'panel', 'h', 'panel'), wire('h', 'panel', 'd', 'panel')] });
+    const id = await invoke('run_workflow', { id: big, accounts: [p] });
+    await ended(id);
+    const t = await task(id);
+    assert.equal(t.status, 'selesai', t.result);
+    assert.equal(fs.readFileSync(t.progress.accounts[p].outputs.d.file, 'utf8'), 'isi hasil');
   });
 
   await check('a workflow in use keeps its Bahan; deleting it frees the Bahan', async () => {

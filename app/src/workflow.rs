@@ -22,9 +22,6 @@ pub const AGENT: &str = "workflow";
 /// Bumped by Stop: every run started before it ends before its next node.
 static STOP: AtomicU64 = AtomicU64::new(0);
 
-/// What a node of an Agent may do: page commands in its own panel, nothing about accounts or the app.
-const PAGE_TOOLS: [&str; 10] = ["snapshot", "screenshot", "wait_for", "media_info", "click", "type", "press", "navigate", "upload_file", "download"];
-
 /// Stop every workflow run before its next node, and the recording one may be playing now.
 pub fn stop(app: &AppHandle) {
     STOP.fetch_add(1, Ordering::SeqCst);
@@ -279,7 +276,7 @@ fn wait_for_result(ctx: &Ctx, node: &Node) -> Result<(), String> {
         }
         return Err(format!("Teks \"{wanted}\" tidak muncul sampai batas waktu."));
     }
-    let count = || ctx.gate("media_info", json!({})).map(|v| v["media"].as_array().map_or(0, Vec::len));
+    let count = || ctx.gate("media_info", json!({})).map(|v| v["total"].as_u64().map_or_else(|| v["media"].as_array().map_or(0, Vec::len), |n| n as usize));
     let before = count()?;
     while !left().is_zero() {
         ctx.pause(left().min(Duration::from_secs(2)))?;
@@ -328,8 +325,8 @@ fn ask_agent(ctx: &Ctx, inputs: &Map<String, Value>) -> Result<String, String> {
     let ask = |request: &Value| {
         let tool = request["tool"].as_str().unwrap_or("");
         let panel = request["panel"].as_str().unwrap_or(ctx.account);
-        if !PAGE_TOOLS.contains(&tool) || panel != ctx.account {
-            return Ok(json!({ "denied": "tidak_diizinkan", "message": "Node Agent hanya boleh memakai perintah halaman di panelnya sendiri." }));
+        if let Err(message) = rj_core::workflow::run::agent_may(tool, panel, &request["args"], ctx.account, text(inputs, "file").as_deref()) {
+            return Ok(json!({ "denied": "tidak_diizinkan", "message": message }));
         }
         Ok(agent::call(ctx.app, AGENT, tool, Some(ctx.account), &request["args"]))
     };
