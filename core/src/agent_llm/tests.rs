@@ -214,3 +214,29 @@ fn complete_asks_for_text_without_page_tools() {
     let sent: Sent = RefCell::new(vec![]);
     assert!(complete(&config(Kind::OpenAi, "http://x/v1", 40), &fake(&replies, &sent), "s", "p").unwrap_err().contains("kosong"));
 }
+
+fn slow(_: &str, headers: &[(&str, String)], _: &Value) -> Result<Value, String> {
+    std::thread::sleep(std::time::Duration::from_secs(if headers.is_empty() { 0 } else { 5 }));
+    Ok(json!({ "ok": true }))
+}
+
+#[test]
+fn post_until_answers_or_gives_up_at_once_on_stop() {
+    assert_eq!(post_until(slow, &|| false, "u", &[], &json!({})), Ok(json!({ "ok": true })));
+    let at = std::time::Instant::now();
+    let cancelled = || at.elapsed() > std::time::Duration::from_millis(150);
+    assert_eq!(post_until(slow, &cancelled, "u", &[("x", "lambat".into())], &json!({})), Err(STOPPED.to_string()));
+    assert!(at.elapsed() < std::time::Duration::from_secs(1), "Stop does not wait for the reply");
+}
+
+#[test]
+fn a_provider_call_cut_by_stop_ends_the_run_as_stopped() {
+    let stopped = std::cell::Cell::new(false);
+    let post = |_: &str, _: &[(&str, String)], _: &Value| -> Result<Value, String> {
+        stopped.set(true);
+        Err(STOPPED.into())
+    };
+    let ask = |_: &Value| Ok(json!({}));
+    let end = run(&config(Kind::OpenAi, "http://x/v1", 5), &post, &ask, &mut vec![], "p", &|| stopped.get(), &mut |_| {});
+    assert_eq!(end, End::Stopped);
+}
