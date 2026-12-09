@@ -118,7 +118,9 @@ try {
   await check('a draft saves with its problems per node, and a broken one cannot run', async () => {
     const issues = await invoke('save_workflow', { id: wf, name: 'Video kaos', nodes: [node('u', 'unggah')], edges: [] });
     assert.ok(issues.u?.some(i => i.code === 'port_wajib'), JSON.stringify(issues));
+    const before = (await state()).tasks.length;
     await assert.rejects(invoke('run_workflow', { id: wf, accounts: [p] }), /Workflow belum siap/);
+    assert.equal((await state()).tasks.length, before, 'no task is recorded for a graph that cannot run');
   });
 
   await check('the graph runs in the panel: upload, Teks AI, agent, wait, download', async () => {

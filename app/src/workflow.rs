@@ -101,10 +101,7 @@ pub fn run_task(app: &AppHandle, shared: &Shared, task: &store::Task) -> Result<
         let store = lock(&shared.store);
         let w = store.state.workflow(&run.target)?.clone();
         // The graph may have been edited since the task was made.
-        if let Err(issues) = validate::validate(&w, &store.state) {
-            let first = issues.values().flatten().next().map_or("graf tidak valid.".to_string(), |i| i.message.clone());
-            return Err(format!("Workflow belum siap: {first}"));
-        }
+        validate::ready(&w, &store.state)?;
         w
     };
     let plan = plan::plan(&w);

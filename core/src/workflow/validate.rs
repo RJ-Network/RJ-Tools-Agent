@@ -38,6 +38,15 @@ fn is_empty(value: &Value) -> bool {
     }
 }
 
+/// Whether the workflow may run now, with the first problem as the message: what a run and the Jalankan
+/// command check before anything is recorded.
+pub fn ready(w: &Workflow, state: &State) -> Result<(), String> {
+    validate(w, state).map_err(|issues| {
+        let first = issues.values().flatten().next().map_or_else(|| "graf tidak valid.".to_string(), |i| i.message.clone());
+        format!("Workflow belum siap: {first}")
+    })
+}
+
 pub fn validate(w: &Workflow, state: &State) -> Result<(), Issues> {
     let mut issues = Issues::new();
     // Every later check looks nodes up by id, so two nodes sharing one would be checked against each other's
