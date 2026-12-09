@@ -925,6 +925,11 @@ pub async fn delete_workflow(shared: State<'_, Shared>, id: String) -> R<()> {
 /// Runs a workflow in the chosen panels as one task in Tugas, so Riwayat and resuming work as for any task.
 #[tauri::command]
 pub async fn run_workflow(app: AppHandle, shared: State<'_, Shared>, id: String, accounts: Vec<String>) -> R<String> {
+    // A graph that cannot run leaves no failed task behind: the canvas already shows why.
+    {
+        let store = lock(&shared.store);
+        rj_core::workflow::validate::ready(store.state.workflow(&id)?, &store.state)?;
+    }
     let run = store::Run { kind: "workflow".into(), target: id, accounts };
     let title = run_title(&lock(&shared.store).state, &run)?;
     let task = lock(&shared.store).change(|s| {
