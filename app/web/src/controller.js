@@ -66,7 +66,7 @@ const reducedMotion = () => matchMedia('(prefers-reduced-motion: reduce)').match
 let asking = false;
 let toast = 0;
 /** Short message in the bottom bar. Lasting warnings (pending deletion) are not messages. */
-function say(text) {
+export function say(text) {
   clearTimeout(toast);
   update({ status: { text, seq: ui.status.seq + 1 } });
   if (!text) return;
@@ -744,6 +744,38 @@ function runDialog(kind, target) {
     },
   });
 }
+/** Run a workflow now (`schedule` false) or on a schedule, in the checked accounts. */
+function workflowDialog(schedule, target) {
+  const list = ui.state.workflows ?? [];
+  if (!list.length) throw new Error('Belum ada workflow. Buat dulu di Workflow.');
+  return ask({
+    title: schedule ? 'Jadwalkan workflow' : 'Jalankan workflow', ok: schedule ? 'Simpan' : 'Jalankan',
+    text: schedule ? 'Pada jam ini, workflow berjalan di akun yang dicentang. Panelnya harus terbuka dan aktif saat itu.' : 'Langsung berjalan di akun yang dicentang. Panelnya harus terbuka dan aktif. Hasilnya tercatat di Tugas.',
+    fields: [{ name: 'target', label: 'Workflow', options: list.map(w => ({ value: w.id, label: w.name })), value: target ?? list[0].id }, ...(schedule ? REPEAT_FIELDS() : []), ...accountChecks()],
+    submit: async v => {
+      const accounts = checkedAccounts(v);
+      if (!accounts.length) throw new Error('Centang minimal satu akun.');
+      if (schedule) return addSchedule('workflow', v.target, accounts, v);
+      await invoke('run_workflow', { id: v.target, accounts });
+      say('Workflow berjalan. Lihat kemajuannya di canvas atau di Tugas.');
+      await refresh();
+    },
+  });
+}
+export const runWorkflowDialog = id => workflowDialog(false, id);
+/** A new workflow opens in the editor at once. */
+async function openNewWorkflow(id, text) {
+  await refresh();
+  update({ pick: { ...ui.pick, workflow: id } });
+  await showTab('workflow');
+  say(text);
+}
+/** Leave the editor; with unsaved changes only after a yes. */
+export function closeWorkflow(dirty) {
+  const close = async () => update({ pick: { ...ui.pick, workflow: '' } });
+  if (!dirty) return close();
+  return ask({ title: 'Tinggalkan tanpa menyimpan?', ok: 'Tinggalkan', danger: true, text: 'Perubahan sejak Simpan terakhir hilang.', submit: close });
+}
 
 // ---------- scripts ----------
 /** Characters as the backend counts them: a surrogate pair is one. */
@@ -894,8 +926,8 @@ async function toggleRail() {
   await unfreeze();
 }
 
-/** The dock's tools, in order (Ctrl+1 to Ctrl+8). */
-export const TOOLS = ['accounts', 'sites', 'scripts', 'tasks', 'materials', 'data', 'downloads', 'agents'];
+/** The dock's tools, in order (Ctrl+1 to Ctrl+9). */
+export const TOOLS = ['accounts', 'sites', 'scripts', 'tasks', 'materials', 'data', 'downloads', 'agents', 'workflow'];
 
 /** Switch tools. Into a room the panels are hidden before the room is drawn, or they would float over it
  *  for a frame; back to Akun the grid is drawn first and the panels placed on it. */
@@ -1221,6 +1253,30 @@ const actions = {
       submit: v => addSchedule('rekaman', v.target, checkedAccounts(v), v),
     });
   },
+  'task-workflow': () => workflowDialog(false),
+  'schedule-workflow': () => workflowDialog(true),
+  'wf-new': () => ask({
+    title: 'Workflow baru', ok: 'Buat',
+    fields: [{ name: 'name', label: 'Nama', max: 80, placeholder: 'mis. Video produk' }],
+    submit: async v => openNewWorkflow(await invoke('add_workflow', { name: v.name }), 'Workflow dibuat.'),
+  }),
+  'wf-template': () => {
+    const list = ui.state.workflowTemplates ?? [];
+    if (!list.length) throw new Error('Belum ada templat.');
+    return ask({
+      title: 'Workflow dari templat', ok: 'Buat',
+      text: `${list.map(t => `${t.name}: ${t.about}`).join(' ')} Bahan, rekaman, dan akun dikosongkan: isi dulu di canvas, lalu Simpan.`,
+      fields: [{ name: 'template', label: 'Templat', options: list.map(t => ({ value: t.id, label: t.name })), value: list[0].id }],
+      submit: async v => openNewWorkflow(await invoke('add_workflow_template', { template: v.template }), 'Workflow dibuat dari templat.'),
+    });
+  },
+  'wf-duplicate': async (_, id) => { await invoke('duplicate_workflow', { id }); say('Workflow diduplikat.'); await refresh(); },
+  'wf-delete': (_, id) => ask({
+    title: `Hapus workflow "${ui.state.workflows.find(w => w.id === id)?.name}"?`, ok: 'Hapus', danger: true,
+    text: 'Workflow ini hilang dari PC ini dan tidak bisa dikembalikan.',
+    submit: async () => { await invoke('delete_workflow', { id }); say('Workflow dihapus.'); await refresh(); },
+  }),
+  'wf-stop': async () => { await invoke('stop_workflow'); say('Workflow dihentikan.'); await refresh(); },
   'schedule-delete': (_, id) => ask({
     title: 'Hapus jadwal ini?', ok: 'Hapus', danger: true,
     submit: async () => { await invoke('delete_schedule', { id }); say('Jadwal dihapus.'); await refresh(); },
@@ -1411,8 +1467,8 @@ async function onKeyDown(event) {
     event.preventDefault();
     return update({ selected: new Set() });
   }
-  // Ctrl+1 to Ctrl+8: the tools in the dock's order.
-  if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && /^[1-8]$/.test(event.key) && !$('dialog').open && !ui.menu) {
+  // Ctrl+1 to Ctrl+9: the tools in the dock's order.
+  if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && /^[1-9]$/.test(event.key) && !$('dialog').open && !ui.menu) {
     event.preventDefault();
     return showTab(TOOLS[Number(event.key) - 1]).catch(problem);
   }
