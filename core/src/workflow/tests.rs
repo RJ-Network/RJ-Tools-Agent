@@ -474,3 +474,10 @@ fn agent_hanya_unggah_file_yang_disambung() {
     assert!(run::agent_may("upload_file", "p1", &up("C:/x/kaos.png"), "p1", Some("C:/x/kaos.png")).is_ok());
     assert!(run::agent_may("upload_file", "p1", &up("C:/Users/a/.ssh/id_rsa"), "p1", Some("C:/x/kaos.png")).is_err(), "a page cannot pick the file");
 }
+
+#[test]
+fn siap_jalan_atau_pesan_masalah_pertama() {
+    assert_eq!(super::validate::ready(&contoh(), &state_contoh()), Ok(()));
+    let why = super::validate::ready(&graf(vec![], vec![]), &State::default()).unwrap_err();
+    assert!(why.starts_with("Workflow belum siap: "), "{why}");
+}

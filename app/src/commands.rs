@@ -68,6 +68,7 @@ pub async fn get_state(app: AppHandle, shared: State<'_, Shared>) -> R<Value> {
         "tables": data.tables,
         "workflows": data.workflows,
         "workflowCatalog": rj_core::workflow::catalog::catalog_json(),
+        "workflowNameMax": rj_core::workflow::NAME_MAX,
         "workflowTemplates": rj_core::workflow::templates::templates_json(),
         "sites": data.modules.iter().map(|m| json!({ "id": m.id, "name": m.name, "startUrl": m.start_url, "domains": m.domains, "loginDomains": m.login_domains,
             "termsUrl": m.terms_url, "checkedOn": m.checked_on, "uploadFolders": m.upload_folders, "agentMax": if m.agent_max.is_empty() { "none" } else { &m.agent_max } })).collect::<Vec<_>>(),
@@ -720,7 +721,12 @@ fn start_run(app: &AppHandle, task: store::Task) {
             Ok(text) => (true, text),
             Err(err) => (false, err),
         };
-        if let Err(err) = lock(&shared.store).change(|s| s.end_run(&task.id, ok, &text, agent::now())) {
+        let mut store = lock(&shared.store);
+        // A task deleted while it ran has nowhere to keep its result, and that is no news to the user.
+        let ended = store.change(|s| s.end_run(&task.id, ok, &text, agent::now()));
+        let exists = store.state.tasks.iter().any(|t| t.id == task.id);
+        drop(store);
+        if let (Err(err), true) = (ended, exists) {
             panels::notice(&app, format!("Tugas \"{}\" selesai, tetapi hasilnya tidak tersimpan: {err}", task.title));
         }
         panels::changed(&app);
@@ -925,6 +931,11 @@ pub async fn delete_workflow(shared: State<'_, Shared>, id: String) -> R<()> {
 /// Runs a workflow in the chosen panels as one task in Tugas, so Riwayat and resuming work as for any task.
 #[tauri::command]
 pub async fn run_workflow(app: AppHandle, shared: State<'_, Shared>, id: String, accounts: Vec<String>) -> R<String> {
+    // A graph that cannot run leaves no failed task behind: the canvas already shows why.
+    {
+        let store = lock(&shared.store);
+        rj_core::workflow::validate::ready(store.state.workflow(&id)?, &store.state)?;
+    }
     let run = store::Run { kind: "workflow".into(), target: id, accounts };
     let title = run_title(&lock(&shared.store).state, &run)?;
     let task = lock(&shared.store).change(|s| {

@@ -1,7 +1,8 @@
 //! The workflow runner: runs a saved graph in each chosen panel, one account after another. The order and
 //! the values between nodes come from `rj_core::workflow`; this file does what touches a panel. Every page
 //! action goes through the gate as agent `workflow`, which holds the panel for the whole chain (`Gate::lease`)
-//! so no other agent steps in halfway, and the agent log shows each node.
+//! so no other agent steps in halfway, and the agent log shows each node. The gate knows the run by its lease
+//! id, not by the name: an outside agent may call itself "workflow" too.
 
 use crate::panels::{self, lock, Shared};
 use crate::{agent, llm_http, secret, settings, sync};
@@ -39,11 +40,18 @@ struct Ctx<'a> {
     /// The account's place in the run: a Bahan kumpulan gives it that line.
     index: usize,
     generation: u64,
+    /// The id of the lease on the panel (0 until `run_account` takes it).
+    lease: u64,
+}
+
+/// The task was deleted from Tugas: its run ends, with nothing more to save or report per node.
+fn deleted(shared: &Shared, task: &str) -> bool {
+    lock(&shared.store).state.tasks.iter().all(|t| t.id != task)
 }
 
 impl Ctx<'_> {
     fn cancelled(&self) -> bool {
-        STOP.load(Ordering::SeqCst) != self.generation || self.shared.gate.is_stopped(self.account)
+        STOP.load(Ordering::SeqCst) != self.generation || self.shared.gate.is_stopped(self.account) || deleted(self.shared, self.task)
     }
 
     /// Sleep in short slices, so Stop ends a long wait at once.
@@ -60,7 +68,7 @@ impl Ctx<'_> {
 
     /// One page command through the gate. A refusal (Stop, CAPTCHA, closed panel) comes back as its message.
     fn gate(&self, tool: &str, args: Value) -> Result<Value, String> {
-        let reply = agent::call(self.app, AGENT, tool, Some(self.account), &args);
+        let reply = agent::call_held(self.app, AGENT, self.lease, tool, Some(self.account), &args);
         match reply.get("ok") {
             Some(ok) => Ok(ok.clone()),
             None => Err(reply["message"].as_str().unwrap_or("Perintah ditolak.").to_string()),
@@ -68,8 +76,11 @@ impl Ctx<'_> {
     }
 
     fn save(&self, log: &Log) {
-        if let Err(err) = lock(&self.shared.store).change(|s| s.set_progress(self.task, self.account, log.clone())) {
-            panels::notice(self.app, format!("Catatan jalan workflow tidak tersimpan: {err}"));
+        let saved = lock(&self.shared.store).change(|s| s.set_progress(self.task, self.account, log.clone()));
+        if let Err(err) = saved {
+            if !deleted(self.shared, self.task) {
+                panels::notice(self.app, format!("Catatan jalan workflow tidak tersimpan: {err}"));
+            }
         }
         panels::changed(self.app);
     }
@@ -98,10 +109,7 @@ pub fn run_task(app: &AppHandle, shared: &Shared, task: &store::Task) -> Result<
         let store = lock(&shared.store);
         let w = store.state.workflow(&run.target)?.clone();
         // The graph may have been edited since the task was made.
-        if let Err(issues) = validate::validate(&w, &store.state) {
-            let first = issues.values().flatten().next().map_or("graf tidak valid.".to_string(), |i| i.message.clone());
-            return Err(format!("Workflow belum siap: {first}"));
-        }
+        validate::ready(&w, &store.state)?;
         w
     };
     let plan = plan::plan(&w);
@@ -114,9 +122,14 @@ pub fn run_task(app: &AppHandle, shared: &Shared, task: &store::Task) -> Result<
             continue;
         }
         let name = lock(&shared.store).state.account(account).map(|a| a.label.clone()).unwrap_or_else(|_| "akun terhapus".into());
-        let ctx = Ctx { app, shared, task: &task.id, w: &w, plan: &plan, account, index, generation };
-        match run_account(&ctx, &mut log) {
+        let ctx = Ctx { app, shared, task: &task.id, w: &w, plan: &plan, account, index, generation, lease: 0 };
+        match run_account(ctx, &mut log) {
             Ok(()) => panels::notice(app, format!("Workflow \"{}\" selesai di \"{name}\".", w.name)),
+            // Once for the whole run, not per account or node.
+            Err(_) if deleted(shared, &task.id) => {
+                panels::notice(app, format!("Tugas workflow \"{}\" dihapus; jalannya dihentikan.", w.name));
+                return Err("Tugas dihapus.".into());
+            }
             Err(why) => {
                 panels::notice(app, format!("Workflow \"{}\" berhenti di \"{name}\": {why}", w.name));
                 failures.push(format!("{name}: {why}"));
@@ -130,8 +143,9 @@ pub fn run_task(app: &AppHandle, shared: &Shared, task: &store::Task) -> Result<
     }
 }
 
-fn run_account(ctx: &Ctx, log: &mut Log) -> Result<(), String> {
-    let _lease = ctx.shared.gate.lease(ctx.account, AGENT).ok_or("Panel sedang dipakai agent lain; coba lagi.")?;
+fn run_account(ctx: Ctx, log: &mut Log) -> Result<(), String> {
+    let lease = ctx.shared.gate.lease(ctx.account, AGENT).ok_or("Panel sedang dipakai agent lain; coba lagi.")?;
+    let ctx = &Ctx { lease: lease.id(), ..ctx };
     let mut done: BTreeSet<Step> = log.done.iter().cloned().collect();
     log.failed = None;
     while let Some(step) = plan::next(ctx.plan, &done, log.items) {
@@ -220,7 +234,8 @@ fn run_node(ctx: &Ctx, node: &Node, inputs: &Map<String, Value>) -> Result<Map<S
             } else {
                 "Tulis hanya teks yang diminta, tanpa pembuka atau penjelasan."
             };
-            let answer = agent_llm::complete(&config, &llm_http::post, system, &prompt)?;
+            let post = |url: &str, headers: &[(&str, String)], body: &Value| agent_llm::post_until(llm_http::post, &|| ctx.cancelled(), url, headers, body);
+            let answer = agent_llm::complete(&config, &post, system, &prompt)?;
             if !list {
                 return Ok(out(&[("teks", json!(answer))]));
             }
@@ -304,7 +319,7 @@ fn play(ctx: &Ctx, node: &Node, inputs: &Map<String, Value>) -> Result<(), Strin
     if missing.get() {
         return Err("Bahan untuk salah satu langkah sudah tidak ada atau kosong.".into());
     }
-    sync::play_held(ctx.app, ctx.account, &steps).map_err(|(at, why)| format!("rekaman berhenti di langkah {at} dari {}: {why}.", steps.len()))
+    sync::play_held(ctx.app, ctx.account, &steps, &|| ctx.cancelled()).map_err(|(at, why)| format!("rekaman berhenti di langkah {at} dari {}: {why}.", steps.len()))
 }
 
 /// Agent: the built-in agent's model works the instruction in this panel only, with page commands only.
@@ -328,10 +343,11 @@ fn ask_agent(ctx: &Ctx, inputs: &Map<String, Value>) -> Result<String, String> {
         if let Err(message) = rj_core::workflow::run::agent_may(tool, panel, &request["args"], ctx.account, text(inputs, "file").as_deref()) {
             return Ok(json!({ "denied": "tidak_diizinkan", "message": message }));
         }
-        Ok(agent::call(ctx.app, AGENT, tool, Some(ctx.account), &request["args"]))
+        Ok(agent::call_held(ctx.app, AGENT, ctx.lease, tool, Some(ctx.account), &request["args"]))
     };
+    let post = |url: &str, headers: &[(&str, String)], body: &Value| agent_llm::post_until(llm_http::post, &|| ctx.cancelled(), url, headers, body);
     let mut history = vec![];
-    match agent_llm::run(&config, &llm_http::post, &ask, &mut history, &prompt, &|| ctx.cancelled(), &mut |_| {}) {
+    match agent_llm::run(&config, &post, &ask, &mut history, &prompt, &|| ctx.cancelled(), &mut |_| {}) {
         End::Done(answer) => Ok(answer),
         End::Steps => Err("Batas langkah agent tercapai.".into()),
         End::Stopped => Err("Dihentikan.".into()),
