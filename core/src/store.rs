@@ -3,6 +3,7 @@
 
 use crate::policy::{parse_domains, parse_start_url};
 use crate::sites::Site;
+use crate::workflow::{validate::validate, Edge, Node, Workflow, MAX_NODES, MAX_WORKFLOWS};
 use serde::{Deserialize, Serialize};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -140,8 +141,9 @@ impl Material {
 }
 
 /// Jadwal: at `time` ("HH:MM", this PC's clock) add a task for agents (`kind` "tugas", `target` its text),
-/// play a recording (`kind` "rekaman", `target` its id) in `accounts`, or fetch a Data table again (`kind`
-/// "data", `target` its id). Each run is a task in Tugas. Runs only while the app is open.
+/// play a recording (`kind` "rekaman", `target` its id) or run a workflow (`kind` "workflow", `target` its id)
+/// in `accounts`, or fetch a Data table again (`kind` "data", `target` its id). Each run is a task in Tugas.
+/// Runs only while the app is open.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Schedule {
@@ -209,7 +211,8 @@ pub struct Task {
     pub run: Option<Run>,
 }
 
-/// What a task runs: `kind` "rekaman" (`target` a recording, in `accounts`) or "data" (`target` a table).
+/// What a task runs: `kind` "rekaman" (`target` a recording, in `accounts`), "data" (`target` a table) or
+/// "workflow" (`target` a workflow, in `accounts`).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Run {
     pub kind: String,
@@ -294,6 +297,9 @@ pub struct State {
     pub schedules: Vec<Schedule>,
     /// Data tables, in the order the user added them.
     pub tables: Vec<DataTable>,
+    /// Workflow: graphs wired in the Workflow tool, in the order the user added them. Saved as drafts; the
+    /// graph is only checked when a task or schedule runs it.
+    pub workflows: Vec<Workflow>,
     pub view: View,
     pub slots: [Option<View>; SLOTS],
     pub downloads: Vec<Download>,
@@ -724,6 +730,9 @@ impl State {
 
     pub fn delete_recording(&mut self, id: &str) -> Result<(), String> {
         let at = self.recordings.iter().position(|r| r.id == id).ok_or_else(missing_recording)?;
+        if let Some(w) = self.workflow_using("rekaman", id) {
+            return Err(format!("Rekaman ini dipakai oleh workflow \"{}\".", w.name));
+        }
         self.recordings.remove(at);
         self.schedules.retain(|s| !(s.kind == "rekaman" && s.target == id));
         Ok(())
@@ -736,10 +745,14 @@ impl State {
         match kind {
             "tugas" if target.trim().is_empty() || target.trim().chars().count() > 1000 => return Err("Isi tugas wajib diisi, paling panjang 1000 karakter.".into()),
             "tugas" => {}
-            "rekaman" => {
-                self.recording(target)?;
+            "rekaman" | "workflow" => {
+                if kind == "rekaman" {
+                    self.recording(target)?;
+                } else {
+                    self.workflow(target)?;
+                }
                 if accounts.is_empty() {
-                    return Err("Pilih akun tempat rekaman diputar.".into());
+                    return Err(if kind == "rekaman" { "Pilih akun tempat rekaman diputar." } else { "Pilih akun tempat workflow dijalankan." }.into());
                 }
                 for id in accounts {
                     self.account(id)?;
@@ -763,7 +776,7 @@ impl State {
         }
         let id = format!("j-{}", &new_id()?[..8]);
         let target = if kind == "tugas" { target.trim() } else { target };
-        let accounts = if kind == "rekaman" { accounts.to_vec() } else { Vec::new() };
+        let accounts = if matches!(kind, "rekaman" | "workflow") { accounts.to_vec() } else { Vec::new() };
         let (day, every) = (if repeat == "mingguan" { day } else { 0 }, if repeat == "jam" { every } else { 0 });
         let time = format!("{:02}:{:02}", minute / 60, minute % 60);
         self.schedules.push(Schedule { id: id.clone(), kind: kind.into(), target: target.into(), accounts, time, last_run: None, repeat: repeat.into(), day, every, paused: false });
@@ -831,6 +844,9 @@ impl State {
         if let Some(r) = self.recordings.iter().find(|r| r.materials.iter().any(|m| m == id)) {
             return Err(format!("Bahan ini dipakai oleh skrip \"{}\". Lepas dulu dari langkahnya di Skrip.", r.name));
         }
+        if let Some(w) = self.workflow_using("bahan", id) {
+            return Err(format!("Bahan ini dipakai oleh workflow \"{}\".", w.name));
+        }
         self.materials.retain(|m| m.id != id);
         Ok(())
     }
@@ -858,7 +874,20 @@ impl State {
                 "data" => {
                     self.table(&run.target)?;
                 }
-                _ => return Err("Tugas hanya bisa menjalankan skrip rekaman atau tabel Data.".into()),
+                "workflow" => {
+                    let w = self.workflow(&run.target)?;
+                    if run.accounts.is_empty() {
+                        return Err("Pilih akun tempat workflow dijalankan.".into());
+                    }
+                    for id in &run.accounts {
+                        self.account(id)?;
+                    }
+                    if let Err(issues) = validate(w, self) {
+                        let first = issues.values().flatten().next().map(|i| i.message.as_str()).unwrap_or("graf tidak valid.");
+                        return Err(format!("Workflow belum siap: {first}"));
+                    }
+                }
+                _ => return Err("Tugas hanya bisa menjalankan skrip rekaman, tabel Data, atau workflow.".into()),
             }
         }
         if self.tasks.len() >= MAX_TASKS {
@@ -868,6 +897,64 @@ impl State {
         let status = if run.is_some() { "dikerjakan" } else { "antre" };
         self.tasks.push(Task { id: id.clone(), title: title.into(), account: account.map(str::to_string), status: status.into(), agent: None, result: None, created: now, updated: now, run });
         Ok(id)
+    }
+
+    pub fn workflow(&self, id: &str) -> Result<&Workflow, String> {
+        self.workflows.iter().find(|w| w.id == id).ok_or_else(|| "Workflow tidak ada.".to_string())
+    }
+
+    /// The first workflow with a node whose `field` points at `id` (a Bahan or a recording).
+    fn workflow_using(&self, field: &str, id: &str) -> Option<&Workflow> {
+        self.workflows.iter().find(|w| w.nodes.iter().any(|n| n.config.get(field).and_then(|v| v.as_str()) == Some(id)))
+    }
+
+    fn workflow_name(name: &str) -> Result<&str, String> {
+        let name = name.trim();
+        if name.is_empty() || name.chars().count() > 40 || name.chars().any(char::is_control) {
+            return Err("Nama workflow wajib diisi, paling panjang 40 karakter.".into());
+        }
+        Ok(name)
+    }
+
+    fn push_workflow(&mut self, name: &str, nodes: Vec<Node>, edges: Vec<Edge>, now: u64) -> Result<String, String> {
+        if self.workflows.len() >= MAX_WORKFLOWS {
+            return Err(format!("Paling banyak {MAX_WORKFLOWS} workflow."));
+        }
+        let id = format!("w-{}", &new_id()?[..8]);
+        self.workflows.push(Workflow { id: id.clone(), name: name.into(), nodes, edges, updated: now });
+        Ok(id)
+    }
+
+    /// A new, empty workflow.
+    pub fn add_workflow(&mut self, name: &str, now: u64) -> Result<String, String> {
+        let name = Self::workflow_name(name)?;
+        self.push_workflow(name, vec![], vec![], now)
+    }
+
+    /// Saves a draft as the canvas holds it. The graph is not checked here: a half-wired workflow must be
+    /// savable; it is checked when a task runs it.
+    pub fn save_workflow(&mut self, id: &str, name: &str, nodes: Vec<Node>, edges: Vec<Edge>, now: u64) -> Result<(), String> {
+        let name = Self::workflow_name(name)?.to_string();
+        if nodes.len() > MAX_NODES {
+            return Err(format!("Workflow paling banyak berisi {MAX_NODES} node."));
+        }
+        let w = self.workflows.iter_mut().find(|w| w.id == id).ok_or("Workflow tidak ada.")?;
+        (w.name, w.nodes, w.edges, w.updated) = (name, nodes, edges, now);
+        Ok(())
+    }
+
+    pub fn duplicate_workflow(&mut self, id: &str, now: u64) -> Result<String, String> {
+        let w = self.workflow(id)?.clone();
+        let name: String = format!("{} (salinan)", w.name).chars().take(40).collect();
+        self.push_workflow(name.trim_end(), w.nodes, w.edges, now)
+    }
+
+    /// Its schedules go with it: they would fail at their next slot.
+    pub fn delete_workflow(&mut self, id: &str) -> Result<(), String> {
+        self.workflow(id)?;
+        self.workflows.retain(|w| w.id != id);
+        self.schedules.retain(|s| !(s.kind == "workflow" && s.target == id));
+        Ok(())
     }
 
     /// The end of a task the app ran itself.
@@ -1688,5 +1775,127 @@ b", "a.example.org", ""),
         s.set_view(&View::default());
         s.load_slot(0).unwrap();
         assert_eq!(s.view.preset, "custom:6");
+    }
+
+    fn wf_nodes(json: &str) -> Vec<crate::workflow::Node> {
+        serde_json::from_str(json).unwrap()
+    }
+
+    fn wf_edges(json: &str) -> Vec<crate::workflow::Edge> {
+        serde_json::from_str(json).unwrap()
+    }
+
+    /// Akun -> Tunggu: the smallest graph that passes validation and refers to nothing.
+    fn valid_graph() -> (Vec<crate::workflow::Node>, Vec<crate::workflow::Edge>) {
+        (
+            wf_nodes(r#"[{"id":"a","kind":"akun","x":0,"y":0,"config":{}},{"id":"t","kind":"tunggu","x":0,"y":0,"config":{}}]"#),
+            wf_edges(r#"[{"from":"a","fromPort":"panel","to":"t","toPort":"panel"}]"#),
+        )
+    }
+
+    #[test]
+    fn workflow_tambah_simpan_gandakan_hapus() {
+        let mut s = State::default();
+        assert!(s.add_workflow("  ", 1).is_err());
+        assert!(s.add_workflow(&"x".repeat(41), 1).is_err());
+        let id = s.add_workflow(" Video produk ", 1).unwrap();
+        assert!(id.starts_with("w-") && id.len() == 10);
+        assert_eq!((s.workflow(&id).unwrap().name.as_str(), s.workflow(&id).unwrap().nodes.len()), ("Video produk", 0));
+        let (nodes, edges) = valid_graph();
+        s.save_workflow(&id, "Video kaos", nodes, edges, 5).unwrap();
+        assert_eq!((s.workflow(&id).unwrap().name.as_str(), s.workflow(&id).unwrap().nodes.len(), s.workflow(&id).unwrap().updated), ("Video kaos", 2, 5));
+        let copy = s.duplicate_workflow(&id, 6).unwrap();
+        assert_ne!(copy, id);
+        assert_eq!((s.workflow(&copy).unwrap().name.as_str(), s.workflow(&copy).unwrap().nodes.len()), ("Video kaos (salinan)", 2));
+        let long = s.add_workflow(&"y".repeat(40), 7).unwrap();
+        let long_copy = s.duplicate_workflow(&long, 8).unwrap();
+        assert_eq!(s.workflow(&long_copy).unwrap().name.chars().count(), 40);
+        s.delete_workflow(&id).unwrap();
+        assert_eq!(s.workflow(&id).unwrap_err(), "Workflow tidak ada.");
+        assert!(s.delete_workflow(&id).is_err());
+        while s.workflows.len() < crate::workflow::MAX_WORKFLOWS {
+            s.add_workflow("Isi", 9).unwrap();
+        }
+        assert_eq!(s.add_workflow("Satu lagi", 9).unwrap_err(), "Paling banyak 30 workflow.");
+    }
+
+    #[test]
+    fn workflow_draf_tidak_divalidasi() {
+        let mut s = State::default();
+        let id = s.add_workflow("Draf", 1).unwrap();
+        let broken = wf_nodes(r#"[{"id":"x","kind":"tidak_dikenal","x":0,"y":0,"config":{}}]"#);
+        s.save_workflow(&id, "Draf", broken, vec![], 2).unwrap();
+        let too_many = (0..=crate::workflow::MAX_NODES)
+            .map(|i| crate::workflow::Node { id: format!("n{i}"), kind: "akun".into(), x: 0.0, y: 0.0, config: Default::default() })
+            .collect();
+        assert!(s.save_workflow(&id, "Draf", too_many, vec![], 3).is_err());
+        assert!(s.save_workflow("w-tidak", "Draf", vec![], vec![], 3).is_err());
+    }
+
+    #[test]
+    fn tugas_workflow_butuh_graf_valid() {
+        let mut s = State::default();
+        let a = s.add_account(&site(), "A", "a.com", "").unwrap();
+        let id = s.add_workflow("Video", 1).unwrap();
+        let run = |accounts: Vec<String>| Some(Run { kind: "workflow".into(), target: id.clone(), accounts });
+        let err = s.add_task("Video", None, run(vec![a.clone()]), 1).unwrap_err();
+        assert!(err.starts_with("Workflow belum siap:"), "{err}");
+        let (nodes, edges) = valid_graph();
+        s.save_workflow(&id, "Video", nodes, edges, 2).unwrap();
+        assert!(s.add_task("Video", None, run(vec![]), 3).is_err(), "no account");
+        assert!(s.add_task("Video", None, run(vec!["tidak-ada".into()]), 3).is_err(), "unknown account");
+        s.add_task("Video", None, run(vec![a.clone()]), 3).unwrap();
+        assert_eq!(s.tasks[0].status, "dikerjakan");
+        assert_eq!(
+            s.add_task("x", None, Some(Run { kind: "skrip".into(), target: id.clone(), accounts: vec![a.clone()] }), 4).unwrap_err(),
+            "Tugas hanya bisa menjalankan skrip rekaman, tabel Data, atau workflow."
+        );
+        let j = s.add_schedule("workflow", &id, std::slice::from_ref(&a), "08:00", "harian", 0, 0).unwrap();
+        assert_eq!(s.schedules.iter().find(|x| x.id == j).unwrap().accounts, vec![a.clone()]);
+        assert!(s.add_schedule("workflow", &id, &[], "08:00", "harian", 0, 0).is_err(), "no account");
+        assert!(s.add_schedule("workflow", "w-tidak", &[a], "08:00", "harian", 0, 0).is_err());
+    }
+
+    fn workflow_using(s: &mut State, node: &str) -> String {
+        let id = s.add_workflow("Pemakai", 1).unwrap();
+        s.save_workflow(&id, "Pemakai", wf_nodes(&format!("[{node}]")), vec![], 2).unwrap();
+        id
+    }
+
+    #[test]
+    fn bahan_dipakai_workflow_tidak_bisa_dihapus() {
+        let mut s = State::default();
+        let b = s.add_material("Kaos", "file", "C:/kaos.png", 1).unwrap();
+        let w = workflow_using(&mut s, &format!(r#"{{"id":"b","kind":"bahan","x":0,"y":0,"config":{{"bahan":"{b}"}}}}"#));
+        assert_eq!(s.delete_material(&b).unwrap_err(), "Bahan ini dipakai oleh workflow \"Pemakai\".");
+        s.delete_workflow(&w).unwrap();
+        s.delete_material(&b).unwrap();
+    }
+
+    #[test]
+    fn rekaman_dipakai_workflow_tidak_bisa_dihapus() {
+        let mut s = State::default();
+        let r = s.add_recording("Posting", 2, "sealed".into()).unwrap();
+        let w = workflow_using(&mut s, &format!(r#"{{"id":"r","kind":"rekaman","x":0,"y":0,"config":{{"rekaman":"{r}"}}}}"#));
+        assert_eq!(s.delete_recording(&r).unwrap_err(), "Rekaman ini dipakai oleh workflow \"Pemakai\".");
+        s.delete_workflow(&w).unwrap();
+        s.delete_recording(&r).unwrap();
+    }
+
+    #[test]
+    fn hapus_workflow_membersihkan_jadwal() {
+        let mut s = State::default();
+        let a = s.add_account(&site(), "A", "a.com", "").unwrap();
+        let id = s.add_workflow("Video", 1).unwrap();
+        s.add_schedule("workflow", &id, &[a], "08:00", "harian", 0, 0).unwrap();
+        s.add_schedule("tugas", "Cek", &[], "09:00", "harian", 0, 0).unwrap();
+        s.delete_workflow(&id).unwrap();
+        assert_eq!(s.schedules.iter().map(|j| j.kind.as_str()).collect::<Vec<_>>(), vec!["tugas"]);
+    }
+
+    #[test]
+    fn state_lama_tanpa_workflow() {
+        let s: State = serde_json::from_str("{}").unwrap();
+        assert!(s.workflows.is_empty());
     }
 }
