@@ -68,6 +68,7 @@ pub async fn get_state(app: AppHandle, shared: State<'_, Shared>) -> R<Value> {
         "tables": data.tables,
         "workflows": data.workflows,
         "workflowCatalog": rj_core::workflow::catalog::catalog_json(),
+        "workflowTemplates": rj_core::workflow::templates::templates_json(),
         "sites": data.modules.iter().map(|m| json!({ "id": m.id, "name": m.name, "startUrl": m.start_url, "domains": m.domains, "loginDomains": m.login_domains,
             "termsUrl": m.terms_url, "checkedOn": m.checked_on, "uploadFolders": m.upload_folders, "agentMax": if m.agent_max.is_empty() { "none" } else { &m.agent_max } })).collect::<Vec<_>>(),
         "downloadDir": shared.download_dir().to_string_lossy(), "pendingDeletion": data.trash.len(),
@@ -904,6 +905,11 @@ pub async fn save_workflow(shared: State<'_, Shared>, id: String, name: String, 
     store.change(|s| s.save_workflow(&id, &name, nodes, edges, agent::now()))?;
     let issues = rj_core::workflow::validate::validate(store.state.workflow(&id)?, &store.state).err().unwrap_or_default();
     Ok(json!(issues))
+}
+
+#[tauri::command]
+pub async fn add_workflow_template(shared: State<'_, Shared>, template: String) -> R<String> {
+    lock(&shared.store).change(|s| s.add_workflow_template(&template, agent::now()))
 }
 
 #[tauri::command]

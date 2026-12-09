@@ -434,3 +434,32 @@ fn ganti_bahan_rekaman() {
     assert_eq!(steps[2], json!({"type": "click"}));
     assert_eq!(steps[3]["value"], "baru");
 }
+
+#[test]
+fn templat_hanya_kurang_rujukan() {
+    let list = templates::templates_json();
+    let ids: Vec<&str> = list.as_array().unwrap().iter().map(|t| t["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, ["video_produk", "drama_pendek"]);
+    for id in ids {
+        let mut s = crate::store::State::default();
+        let w = s.add_workflow_template(id, 1).unwrap();
+        let w = s.workflow(&w).unwrap();
+        assert!(w.nodes.iter().all(|n| n.config.get("bahan").is_none_or(|v| v == "")), "{id}: references stay empty");
+        let issues = validate(w, &s).unwrap_err();
+        for (node, list) in &issues {
+            let kind = &w.nodes.iter().find(|n| &n.id == node).unwrap().kind;
+            assert!(kind == "bahan" && list.iter().all(|i| i.code == "isian_wajib"), "{id}: {node} {list:?}");
+        }
+    }
+    assert!(crate::store::State::default().add_workflow_template("tidak_ada", 1).is_err());
+}
+
+#[test]
+fn drama_mengulang_shot_dan_mengunggah_tokoh_sekali() {
+    let w = templates::template("drama_pendek").unwrap();
+    let p = plan::plan(&w);
+    let each = p.each.as_ref().unwrap();
+    let kind = |id: &String| w.nodes.iter().find(|n| &n.id == id).unwrap().kind.as_str();
+    assert_eq!(each.body.iter().map(kind).collect::<Vec<_>>(), ["gabung", "agent", "tunggu_hasil", "unduh"]);
+    assert!(p.before.iter().any(|id| kind(id) == "unggah"), "the character picture is uploaded once, before the shots");
+}

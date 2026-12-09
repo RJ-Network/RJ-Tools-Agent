@@ -7,7 +7,7 @@ const COMMANDS: &[&str] = &[
     "set_sync_control","save_script", "get_script", "delete_script", "run_script", "record_start", "record_stop", "delete_recording", "add_task", "retry_task", "delete_task", "add_material", "get_material", "delete_material", "add_schedule", "delete_schedule", "add_table", "fetch_table", "get_table", "export_table", "delete_table", "toggle_schedule", "import_materials", "get_recording", "bind_step", "play_recording", "stop_playback",
     "set_download_dir", "set_data_dir", "set_agent_settings", "chat_send", "chat_stop", "chat_clear",
     "save_credentials", "reveal_password", "create_accounts", "rename_accounts", "move_accounts_platform", "set_accounts_category", "delete_accounts", "export_accounts", "preview_import", "apply_import",
-    "add_workflow", "save_workflow", "duplicate_workflow", "delete_workflow", "run_workflow", "stop_workflow",
+    "add_workflow", "add_workflow_template", "save_workflow", "duplicate_workflow", "delete_workflow", "run_workflow", "stop_workflow",
 ];
 
 fn main() {

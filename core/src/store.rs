@@ -946,6 +946,12 @@ impl State {
         Ok(())
     }
 
+    /// A copy of a built-in template, the user's to change.
+    pub fn add_workflow_template(&mut self, template: &str, now: u64) -> Result<String, String> {
+        let w = crate::workflow::templates::template(template).ok_or("Templat tidak ada.")?;
+        self.push_workflow(&w.name, w.nodes, w.edges, now)
+    }
+
     pub fn duplicate_workflow(&mut self, id: &str, now: u64) -> Result<String, String> {
         let w = self.workflow(id)?.clone();
         let name: String = format!("{} (salinan)", w.name).chars().take(40).collect();

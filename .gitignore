@@ -33,6 +33,7 @@
 !/core/src/workflow/mod.rs
 !/core/src/workflow/plan.rs
 !/core/src/workflow/run.rs
+!/core/src/workflow/templates.rs
 !/core/src/workflow/tests.rs
 !/core/src/workflow/validate.rs
 

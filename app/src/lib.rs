@@ -19,7 +19,7 @@ macro_rules! handlers {
             commands::wake_panel, commands::close_panel, commands::panel_action, commands::snapshot_panels, commands::reveal_download,
             commands::dismiss_notice, commands::stop_agents, commands::set_download_dir, commands::set_data_dir, commands::set_agent_settings, builtin::chat_send, builtin::chat_stop, builtin::chat_clear,
             commands::resume_agents, commands::get_agent_log,
-            commands::add_workflow, commands::save_workflow, commands::duplicate_workflow, commands::delete_workflow, commands::run_workflow, commands::stop_workflow
+            commands::add_workflow, commands::add_workflow_template, commands::save_workflow, commands::duplicate_workflow, commands::delete_workflow, commands::run_workflow, commands::stop_workflow
         ]
     };
 }
