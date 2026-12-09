@@ -1,6 +1,8 @@
 //! Workflow: a graph of nodes the user wires on a canvas and runs in account panels.
 //! This module owns the stored shape and its rules; it knows nothing about the canvas library or the panels.
 
+pub mod catalog;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
