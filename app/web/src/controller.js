@@ -1257,7 +1257,7 @@ const actions = {
   'schedule-workflow': () => workflowDialog(true),
   'wf-new': () => ask({
     title: 'Workflow baru', ok: 'Buat',
-    fields: [{ name: 'name', label: 'Nama', max: 80, placeholder: 'mis. Video produk' }],
+    fields: [{ name: 'name', label: 'Nama', max: ui.state.workflowNameMax, placeholder: 'mis. Video produk' }],
     submit: async v => openNewWorkflow(await invoke('add_workflow', { name: v.name }), 'Workflow dibuat.'),
   }),
   'wf-template': () => {

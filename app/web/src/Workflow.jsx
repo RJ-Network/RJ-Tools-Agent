@@ -160,7 +160,7 @@ function Editor({ state, w }) {
     <div className="wfed" ref={root}>
       <header className="wfbar">
         <button type="button" className="ibtn ibtn--sm ibtn--ring" aria-label="Kembali ke daftar workflow" title="Kembali ke daftar workflow" onClick={() => closeWorkflow(dirty)?.catch?.(fail)}><Icon name="chevL" /></button>
-        <input className="input wfbar__name" value={name} maxLength={80} aria-label="Nama workflow" onChange={e => setName(e.target.value)} />
+        <input className="input wfbar__name" value={name} maxLength={state.workflowNameMax} aria-label="Nama workflow" onChange={e => setName(e.target.value)} />
         {dirty && <span className="pill pill--warn">belum disimpan</span>}
         {run && <span className={`pill pill--${taskTone}`} title={run.task.result ?? ''}>{`Jalan terakhir: ${taskText}`}</span>}
         <span className="dhead__space" />

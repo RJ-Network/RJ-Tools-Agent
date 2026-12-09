@@ -12,6 +12,8 @@ use serde_json::{Map, Value};
 
 pub const MAX_WORKFLOWS: usize = 30;
 pub const MAX_NODES: usize = 100;
+/// Longest workflow name, in characters. The canvas and the dialogs read it from the state.
+pub const NAME_MAX: usize = 40;
 
 /// Our own stored shape, not the canvas library's export, so `core` never depends on that library.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
