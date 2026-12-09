@@ -63,8 +63,8 @@ test('a field with showIf shows only while the other field has that value (or it
 test('a new node starts from the catalog defaults and a fresh id', () => {
   assert.deepEqual(defaultConfig(def('tunggu_hasil')), { tunggu: 'media', teks: '', batas: 300 });
   assert.deepEqual(defaultConfig(def('akun')), {});
-  assert.equal(newNodeId([]), 'n1');
-  assert.equal(newNodeId([{ id: 'n1' }, { id: 'n3' }, { id: 'akun' }]), 'n4');
+  assert.match(newNodeId([]), /^n[0-9a-f]{8}$/);
+  assert.ok(!['n1', 'n3', 'akun'].includes(newNodeId([{ id: 'n1' }, { id: 'n3' }, { id: 'akun' }])));
 });
 
 test('the latest run of this workflow marks running, done and failed nodes', () => {
@@ -82,4 +82,13 @@ test('the latest run of this workflow marks running, done and failed nodes', () 
   assert.equal(v.messages.f, 'File hilang (butir 3)');
   assert.equal(runView(tasks, 'w3'), null);
   assert.equal(runView([], 'w1'), null);
+});
+
+test('a new node never takes the id of a deleted one, so a resumed run cannot count it as done', () => {
+  const nodes = [{ id: 'n1' }, { id: 'n2' }];
+  const first = newNodeId(nodes);
+  const afterDelete = newNodeId([{ id: 'n1' }]);
+  assert.notEqual(afterDelete, 'n2');
+  assert.notEqual(first, afterDelete);
+  assert.ok(!['n1', 'n2'].includes(first));
 });

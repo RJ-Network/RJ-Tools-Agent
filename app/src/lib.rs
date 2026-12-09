@@ -179,6 +179,10 @@ pub fn run() {
         let now = agent::now();
         store.change(|s| Ok(s.fail_unfinished(rj_core::agent_llm::AGENT, "Aplikasi ditutup saat tugas berjalan.", now))).unwrap_or_else(|e| fail(&e));
     }
+    if store.state.tasks.iter().any(|t| t.status == "dikerjakan" && t.run.is_some()) {
+        let now = agent::now();
+        store.change(|s| Ok(s.fail_interrupted_runs("Aplikasi ditutup saat tugas berjalan. Lanjutkan untuk meneruskan.", now))).unwrap_or_else(|e| fail(&e));
+    }
 
     tauri::Builder::default()
         .invoke_handler(handlers!())

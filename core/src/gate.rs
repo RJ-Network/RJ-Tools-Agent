@@ -584,6 +584,10 @@ impl Gate {
         if inner.all_stopped || inner.stopped.contains(key) {
             return Err(Reason::Stopped);
         }
+        // Queued on a held panel, a caller would block the holder's own commands until its patience ran out.
+        if inner.leased.get(key).is_some_and(|a| a != agent) {
+            return Err(Reason::Busy);
+        }
         let before = stop_mark(&inner, key);
         inner.tickets += 1;
         let ticket = inner.tickets;

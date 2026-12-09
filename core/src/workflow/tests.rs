@@ -463,3 +463,14 @@ fn drama_mengulang_shot_dan_mengunggah_tokoh_sekali() {
     assert_eq!(each.body.iter().map(kind).collect::<Vec<_>>(), ["gabung", "agent", "tunggu_hasil", "unduh"]);
     assert!(p.before.iter().any(|id| kind(id) == "unggah"), "the character picture is uploaded once, before the shots");
 }
+
+#[test]
+fn agent_hanya_unggah_file_yang_disambung() {
+    let up = |path: &str| json!({ "panel": "p1", "path": path });
+    assert!(run::agent_may("click", "p1", &json!({ "panel": "p1" }), "p1", None).is_ok());
+    assert!(run::agent_may("click", "p2", &json!({ "panel": "p2" }), "p1", None).is_err(), "another panel");
+    assert!(run::agent_may("list_panels", "p1", &json!({}), "p1", None).is_err(), "not a page command");
+    assert!(run::agent_may("upload_file", "p1", &up("C:/x/kaos.png"), "p1", None).is_err(), "no file wired: no upload");
+    assert!(run::agent_may("upload_file", "p1", &up("C:/x/kaos.png"), "p1", Some("C:/x/kaos.png")).is_ok());
+    assert!(run::agent_may("upload_file", "p1", &up("C:/Users/a/.ssh/id_rsa"), "p1", Some("C:/x/kaos.png")).is_err(), "a page cannot pick the file");
+}

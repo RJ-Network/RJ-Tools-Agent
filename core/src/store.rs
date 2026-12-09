@@ -1037,6 +1037,12 @@ impl State {
         left.map(|t| (t.status, t.result, t.updated) = ("gagal".into(), Some(reason.into()), now)).count()
     }
 
+    /// Runs the app was doing when it closed: failed, with their log kept, so Lanjutkan resumes them.
+    pub fn fail_interrupted_runs(&mut self, reason: &str, now: u64) -> usize {
+        let left = self.tasks.iter_mut().filter(|t| t.status == "dikerjakan" && t.run.is_some());
+        left.map(|t| (t.status, t.result, t.updated) = ("gagal".into(), Some(reason.into()), now)).count()
+    }
+
     /// Back into the queue, as new. A task the app runs starts again at once: the caller runs it.
     pub fn retry_task(&mut self, id: &str, now: u64) -> Result<Task, String> {
         let task = self.tasks.iter_mut().find(|t| t.id == id).ok_or_else(missing_task)?;
@@ -1938,5 +1944,23 @@ b", "a.example.org", ""),
         assert_eq!(s.tasks[0].progress, None, "a finished run starts over");
         assert!(s.set_progress("tidak-ada", &a, log).is_err());
         assert!(!serde_json::to_string(&s.tasks[0]).unwrap().contains("progress"), "no key while empty");
+    }
+
+    #[test]
+    fn jalan_terputus_jadi_gagal_dan_bisa_dilanjutkan() {
+        let mut s = State::default();
+        let a = s.add_account(&site(), "A", "a.com", "").unwrap();
+        let id = s.add_workflow("Video", 1).unwrap();
+        let (nodes, edges) = valid_graph();
+        s.save_workflow(&id, "Video", nodes, edges, 2).unwrap();
+        let t = s.add_task("Video", None, Some(Run { kind: "workflow".into(), target: id, accounts: vec![a.clone()] }), 3).unwrap();
+        let mut log = crate::workflow::run::Log::default();
+        log.done.push(("a".into(), None));
+        s.set_progress(&t, &a, log.clone()).unwrap();
+        assert_eq!(s.tasks[0].status, "dikerjakan");
+        assert_eq!(s.fail_interrupted_runs("Aplikasi ditutup.", 4), 1);
+        assert_eq!((s.tasks[0].status.as_str(), s.tasks[0].result.as_deref()), ("gagal", Some("Aplikasi ditutup.")));
+        assert_eq!(s.tasks[0].progress.as_ref().unwrap().accounts[&a], log, "the log stays, so Lanjutkan resumes");
+        assert_eq!(s.fail_interrupted_runs("Aplikasi ditutup.", 5), 0);
     }
 }

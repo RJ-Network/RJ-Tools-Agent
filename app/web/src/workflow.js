@@ -36,9 +36,13 @@ export function visibleFields(def, config) {
 
 export const defaultConfig = def => Object.fromEntries(def.fields.map(f => [f.name, f.default]));
 
+/** Never the id of a node deleted before: a run's log names finished nodes by id, and Lanjutkan would skip a
+ *  new node that took an old one's id. */
 export function newNodeId(nodes) {
-  const used = nodes.map(n => Number(/^n(\d+)$/.exec(n.id)?.[1] ?? 0));
-  return `n${Math.max(0, ...used) + 1}`;
+  for (;;) {
+    const id = `n${crypto.randomUUID().slice(0, 8)}`;
+    if (!nodes.some(n => n.id === id)) return id;
+  }
 }
 
 /** What the latest run of workflow `id` says per node: running, done or failed, with the failure messages
