@@ -66,6 +66,9 @@ pub async fn get_state(app: AppHandle, shared: State<'_, Shared>) -> R<Value> {
             } })).collect::<Vec<_>>(),
         "recordings": data.recordings.iter().map(|r| json!({ "id": r.id, "name": r.name, "steps": r.count, "materials": r.materials })).collect::<Vec<_>>(),
         "tables": data.tables,
+        "workflows": data.workflows,
+        "workflowCatalog": rj_core::workflow::catalog::catalog_json(),
+        "workflowTemplates": rj_core::workflow::templates::templates_json(),
         "sites": data.modules.iter().map(|m| json!({ "id": m.id, "name": m.name, "startUrl": m.start_url, "domains": m.domains, "loginDomains": m.login_domains,
             "termsUrl": m.terms_url, "checkedOn": m.checked_on, "uploadFolders": m.upload_folders, "agentMax": if m.agent_max.is_empty() { "none" } else { &m.agent_max } })).collect::<Vec<_>>(),
         "downloadDir": shared.download_dir().to_string_lossy(), "pendingDeletion": data.trash.len(),
@@ -80,7 +83,8 @@ pub async fn get_state(app: AppHandle, shared: State<'_, Shared>) -> R<Value> {
 fn used_by(data: &store::State, material: &str) -> Vec<String> {
     let scripts: Vec<&store::Recording> = data.recordings.iter().filter(|r| r.materials.iter().any(|m| m == material)).collect();
     let schedules = data.schedules.iter().filter(|j| j.kind == "rekaman" && scripts.iter().any(|r| r.id == j.target)).map(|j| format!("Jadwal: {}", j.time));
-    scripts.iter().map(|r| format!("Skrip: {}", r.name)).chain(schedules).collect()
+    let workflows = data.workflows.iter().filter(|w| w.nodes.iter().any(|n| n.config.get("bahan").and_then(Value::as_str) == Some(material))).map(|w| format!("Workflow: {}", w.name));
+    scripts.iter().map(|r| format!("Skrip: {}", r.name)).chain(schedules).chain(workflows).collect()
 }
 
 /// The first 8 characters of the profile id. A damaged state file must not make `get_state` panic.
@@ -108,6 +112,8 @@ pub async fn stop_agents(app: AppHandle, shared: State<'_, Shared>, account: Opt
         None => {
             shared.gate.stop_all();
             sync::off(&app);
+            // A recording a workflow plays does not ask the gate per step; Stop semua must end it too.
+            crate::workflow::stop(&app);
         }
     }
     let saved = lock(&shared.store).change(|s| {
@@ -699,6 +705,7 @@ fn run_schedule(app: &AppHandle, shared: &Shared, schedule: &store::Schedule) ->
 fn run_title(state: &store::State, run: &store::Run) -> R<String> {
     Ok(match run.kind.as_str() {
         "rekaman" => format!("Skrip: {}", state.recording(&run.target)?.name),
+        "workflow" => format!("Workflow: {}", state.workflow(&run.target)?.name),
         _ => format!("Data: {}", state.table(&run.target)?.name),
     })
 }
@@ -724,6 +731,9 @@ fn run_task(app: &AppHandle, shared: &Shared, task: &store::Task) -> R<String> {
     let run = task.run.as_ref().ok_or_else(store::missing_task)?;
     if run.kind == "data" {
         return fetch_rows(app, shared, &run.target).map(|rows| format!("{rows} baris diambil."));
+    }
+    if run.kind == "workflow" {
+        return crate::workflow::run_task(app, shared, task);
     }
     let (name, runs) = recording_runs(shared, &run.target, &run.accounts)?;
     let total = runs.len();
@@ -879,6 +889,56 @@ pub async fn add_task(app: AppHandle, shared: State<'_, Shared>, title: String, 
     if task.run.is_some() {
         start_run(&app, task);
     }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn add_workflow(shared: State<'_, Shared>, name: String) -> R<String> {
+    lock(&shared.store).change(|s| s.add_workflow(&name, agent::now()))
+}
+
+/// Saves the canvas as it is (a half-wired draft too) and answers with what still keeps it from running,
+/// per node, so the canvas can mark those nodes.
+#[tauri::command]
+pub async fn save_workflow(shared: State<'_, Shared>, id: String, name: String, nodes: Vec<rj_core::workflow::Node>, edges: Vec<rj_core::workflow::Edge>) -> R<Value> {
+    let mut store = lock(&shared.store);
+    store.change(|s| s.save_workflow(&id, &name, nodes, edges, agent::now()))?;
+    let issues = rj_core::workflow::validate::validate(store.state.workflow(&id)?, &store.state).err().unwrap_or_default();
+    Ok(json!(issues))
+}
+
+#[tauri::command]
+pub async fn add_workflow_template(shared: State<'_, Shared>, template: String) -> R<String> {
+    lock(&shared.store).change(|s| s.add_workflow_template(&template, agent::now()))
+}
+
+#[tauri::command]
+pub async fn duplicate_workflow(shared: State<'_, Shared>, id: String) -> R<String> {
+    lock(&shared.store).change(|s| s.duplicate_workflow(&id, agent::now()))
+}
+
+#[tauri::command]
+pub async fn delete_workflow(shared: State<'_, Shared>, id: String) -> R<()> {
+    lock(&shared.store).change(|s| s.delete_workflow(&id))
+}
+
+/// Runs a workflow in the chosen panels as one task in Tugas, so Riwayat and resuming work as for any task.
+#[tauri::command]
+pub async fn run_workflow(app: AppHandle, shared: State<'_, Shared>, id: String, accounts: Vec<String>) -> R<String> {
+    let run = store::Run { kind: "workflow".into(), target: id, accounts };
+    let title = run_title(&lock(&shared.store).state, &run)?;
+    let task = lock(&shared.store).change(|s| {
+        let id = s.add_task(&title, None, Some(run), agent::now())?;
+        s.tasks.iter().find(|t| t.id == id).cloned().ok_or_else(store::missing_task)
+    })?;
+    let id = task.id.clone();
+    start_run(&app, task);
+    Ok(id)
+}
+
+#[tauri::command]
+pub async fn stop_workflow(app: AppHandle) -> R<()> {
+    crate::workflow::stop(&app);
     Ok(())
 }
 

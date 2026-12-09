@@ -41,7 +41,11 @@ pub fn request(config: &Config, system: &str, specs: &[Spec], history: &[Value])
             _ => {}
         }
     }
-    let body = json!({ "model": config.model, "messages": messages, "tools": tools });
+    // An empty tool list is refused by OpenAI-compatible servers; plain text (Teks AI) sends none.
+    let mut body = json!({ "model": config.model, "messages": messages });
+    if !tools.is_empty() {
+        body["tools"] = json!(tools);
+    }
     let headers = vec![("authorization", format!("Bearer {}", config.key)), ("content-type", "application/json".to_string())];
     (format!("{}/chat/completions", config.base_url), headers, body)
 }

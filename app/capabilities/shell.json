@@ -74,6 +74,13 @@
     "allow-rename-category",
     "allow-delete-category",
     "allow-set-account-category",
-    "allow-save-categories"
+    "allow-save-categories",
+    "allow-add-workflow",
+    "allow-add-workflow-template",
+    "allow-save-workflow",
+    "allow-duplicate-workflow",
+    "allow-delete-workflow",
+    "allow-run-workflow",
+    "allow-stop-workflow"
   ]
 }

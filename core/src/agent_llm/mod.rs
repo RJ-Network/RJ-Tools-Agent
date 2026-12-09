@@ -139,6 +139,27 @@ fn ask_provider(config: &Config, post: &Post<'_>, specs: &[Spec], history: &[Val
     }
 }
 
+/// Plain text from the model for `prompt` under `system`, with no tools offered: Teks AI writes text and
+/// never touches a page. Each call is paid for, so an empty answer is an error, not a silent "".
+pub fn complete(config: &Config, post: &Post<'_>, system: &str, prompt: &str) -> Result<String, String> {
+    let history = [json!({ "role": "user", "text": prompt })];
+    let turn = match config.kind {
+        Kind::Anthropic => {
+            let (url, headers, body) = anthropic::request(config, system, &[], &history);
+            anthropic::parse(&post(&url, &headers, &body)?)
+        }
+        Kind::OpenAi => {
+            let (url, headers, body) = openai::request(config, system, &[], &history);
+            openai::parse(&post(&url, &headers, &body)?)
+        }
+    }?;
+    let text = turn.text.trim();
+    if text.is_empty() {
+        return Err("Jawaban model kosong.".into());
+    }
+    Ok(text.to_string())
+}
+
 /// One run for `prompt`, continuing `history`. Ends when the model answers without a tool, at the step limit,
 /// on Stop (`cancelled` or a refusal), when the user is needed, or when the provider fails. Every call the model
 /// asked for gets a result in `history`, also one never run, so the next prompt continues a valid conversation.

@@ -3,6 +3,8 @@
 
 pub mod catalog;
 pub mod plan;
+pub mod run;
+pub mod templates;
 pub mod validate;
 
 use serde::{Deserialize, Serialize};

@@ -358,3 +358,119 @@ fn id_ganda_ditolak() {
     let issues = validate(&w, &state_contoh()).unwrap_err();
     assert!(codes(&issues, "bt").contains(&"id_ganda"), "{issues:?}");
 }
+
+fn log_with(outputs: Value) -> run::Log {
+    run::Log { outputs: serde_json::from_value(outputs).unwrap(), ..Default::default() }
+}
+
+#[test]
+fn masukan_dari_sumber() {
+    let w = graf(
+        vec![n("b", "bahan", json!({})), n("g", "gabung", json!({}))],
+        vec![e("b", "teks", "g", "a"), e("b", "teks", "g", "c")],
+    );
+    let ins = run::inputs(&w, &plan::plan(&w), "g", None, &log_with(json!({"b": {"teks": "halo"}})));
+    assert_eq!(Value::Object(ins), json!({"a": "halo", "c": "halo"}));
+}
+
+#[test]
+fn masukan_butir_sama() {
+    let w = graf(
+        vec![n("t", "tiap_butir", json!({})), n("g", "gabung", json!({})), n("h", "gabung", json!({}))],
+        vec![e("t", "butir", "g", "a"), e("g", "teks", "h", "b")],
+    );
+    let p = plan::plan(&w);
+    let log = log_with(json!({"t": {"butir": ["x", "y"]}, "g#1": {"teks": "Y"}}));
+    assert_eq!(Value::Object(run::inputs(&w, &p, "g", Some(1), &log)), json!({"a": "y"}));
+    assert_eq!(Value::Object(run::inputs(&w, &p, "h", Some(1), &log)), json!({"b": "Y"}));
+    assert_eq!(Value::Object(run::inputs(&w, &p, "h", Some(0), &log)), json!({}), "item 0 not run yet");
+    assert_eq!(run::key(&("g".into(), Some(1))), "g#1");
+    assert_eq!(run::key(&("g".into(), None)), "g");
+}
+
+#[test]
+fn isi_templat() {
+    let ins = serde_json::from_value(json!({"a": "Shot 1", "c": "anime"})).unwrap();
+    assert_eq!(run::fill("{a}, gaya {c}.{b} {x}", &ins), "Shot 1, gaya anime. {x}");
+}
+
+#[test]
+fn pecah_daftar() {
+    assert_eq!(run::split_list("1. Satu\n\n- Dua\n  3) Tiga \n* Empat\n10. Lima"), vec!["Satu", "Dua", "Tiga", "Empat", "Lima"]);
+}
+
+#[test]
+fn pilih_kolom_file() {
+    let snap = |els: Value| json!({ "elements": els });
+    let file = |id: &str| json!({"element": id, "tag": "input", "type": "file", "name": ""});
+    assert_eq!(run::pick_file_input(&snap(json!([{"element": "e1", "tag": "button"}, file("e2")]))).unwrap(), "e2");
+    let mut off = file("e3");
+    off["disabled"] = json!(true);
+    assert_eq!(run::pick_file_input(&snap(json!([file("e2"), off]))).unwrap(), "e2", "a disabled one does not count");
+    assert!(run::pick_file_input(&snap(json!([file("e2"), file("e4")]))).unwrap_err().contains("lebih dari satu"));
+    assert!(run::pick_file_input(&snap(json!([]))).unwrap_err().contains("tidak ada"));
+}
+
+#[test]
+fn pilih_unduhan() {
+    let snap = |els: Value| json!({ "elements": els });
+    let els = json!([
+        {"element": "e1", "tag": "a", "download": true, "name": "lama"},
+        {"element": "e2", "tag": "button", "name": "Unduh"},
+        {"element": "e3", "tag": "a", "download": true, "name": "baru"},
+    ]);
+    assert_eq!(run::pick_download(&snap(els)).unwrap(), "e3", "a real download link wins, the newest one");
+    let named = json!([{"element": "e1", "tag": "button", "name": "Download video"}, {"element": "e2", "tag": "div", "name": "Unduh"}, {"element": "e5", "tag": "a", "name": "Unduh HD"}]);
+    assert_eq!(run::pick_download(&snap(named)).unwrap(), "e5");
+    assert!(run::pick_download(&snap(json!([{"element": "e1", "tag": "button", "name": "Kirim"}]))).unwrap_err().contains("Tidak ada"));
+}
+
+#[test]
+fn ganti_bahan_rekaman() {
+    let mut steps = vec![json!({"material": "m1", "value": "lama"}), json!({"material": "m2", "value": "x"}), json!({"type": "click"}), json!({"material": "m1"})];
+    run::substitute(&mut steps, &["m1".into(), "m2".into()], &[Some("baru".into()), None, None], |m| Some(format!("cadangan-{m}")));
+    assert_eq!(steps[0]["value"], "baru");
+    assert_eq!(steps[1]["value"], "cadangan-m2");
+    assert_eq!(steps[2], json!({"type": "click"}));
+    assert_eq!(steps[3]["value"], "baru");
+}
+
+#[test]
+fn templat_hanya_kurang_rujukan() {
+    let list = templates::templates_json();
+    let ids: Vec<&str> = list.as_array().unwrap().iter().map(|t| t["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, ["video_produk", "drama_pendek"]);
+    for id in ids {
+        let mut s = crate::store::State::default();
+        let w = s.add_workflow_template(id, 1).unwrap();
+        let w = s.workflow(&w).unwrap();
+        assert!(w.nodes.iter().all(|n| n.config.get("bahan").is_none_or(|v| v == "")), "{id}: references stay empty");
+        let issues = validate(w, &s).unwrap_err();
+        for (node, list) in &issues {
+            let kind = &w.nodes.iter().find(|n| &n.id == node).unwrap().kind;
+            assert!(kind == "bahan" && list.iter().all(|i| i.code == "isian_wajib"), "{id}: {node} {list:?}");
+        }
+    }
+    assert!(crate::store::State::default().add_workflow_template("tidak_ada", 1).is_err());
+}
+
+#[test]
+fn drama_mengulang_shot_dan_mengunggah_tokoh_sekali() {
+    let w = templates::template("drama_pendek").unwrap();
+    let p = plan::plan(&w);
+    let each = p.each.as_ref().unwrap();
+    let kind = |id: &String| w.nodes.iter().find(|n| &n.id == id).unwrap().kind.as_str();
+    assert_eq!(each.body.iter().map(kind).collect::<Vec<_>>(), ["gabung", "agent", "tunggu_hasil", "unduh"]);
+    assert!(p.before.iter().any(|id| kind(id) == "unggah"), "the character picture is uploaded once, before the shots");
+}
+
+#[test]
+fn agent_hanya_unggah_file_yang_disambung() {
+    let up = |path: &str| json!({ "panel": "p1", "path": path });
+    assert!(run::agent_may("click", "p1", &json!({ "panel": "p1" }), "p1", None).is_ok());
+    assert!(run::agent_may("click", "p2", &json!({ "panel": "p2" }), "p1", None).is_err(), "another panel");
+    assert!(run::agent_may("list_panels", "p1", &json!({}), "p1", None).is_err(), "not a page command");
+    assert!(run::agent_may("upload_file", "p1", &up("C:/x/kaos.png"), "p1", None).is_err(), "no file wired: no upload");
+    assert!(run::agent_may("upload_file", "p1", &up("C:/x/kaos.png"), "p1", Some("C:/x/kaos.png")).is_ok());
+    assert!(run::agent_may("upload_file", "p1", &up("C:/Users/a/.ssh/id_rsa"), "p1", Some("C:/x/kaos.png")).is_err(), "a page cannot pick the file");
+}
