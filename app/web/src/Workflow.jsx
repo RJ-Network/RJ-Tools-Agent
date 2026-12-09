@@ -7,7 +7,7 @@ import '@xyflow/react/dist/style.css';
 import { Icon } from './demo/Icons';
 import { flash, revealList, shake } from './demo/motion';
 import { PHONE, closeWorkflow, invoke, refresh, runWorkflowDialog, say, ui, update } from './controller';
-import { canConnect, defaultConfig, fromFlow, newNodeId, runView, toFlow, visibleFields } from './workflow.js';
+import { canConnect, defaultConfig, fromFlow, newNodeId, runView, savedThen, toFlow, visibleFields } from './workflow.js';
 
 const GROUPS = [['Masukan', 'inbox'], ['Olah', 'sparkle'], ['Aksi', 'bolt']];
 const GROUP_ICON = Object.fromEntries(GROUPS);
@@ -145,10 +145,12 @@ function Editor({ state, w }) {
     setBusy(true);
     try { await fn(); } catch (problem) { fail(problem); } finally { setBusy(false); }
   };
-  const onRun = act(async () => {
-    if (dirty && await save()) return;
-    await runWorkflowDialog(w.id);
-  });
+  const onRun = act(() => savedThen(dirty, save, () => runWorkflowDialog(w.id)));
+  const onResume = act(() => savedThen(dirty, save, async () => {
+    await invoke('retry_task', { id: run.task.id });
+    say('Tugas dijalankan lagi.');
+    await refresh();
+  }));
   const onDrop = event => {
     const kind = event.dataTransfer.getData('application/rj-node');
     if (!kind) return;
@@ -164,7 +166,7 @@ function Editor({ state, w }) {
         {dirty && <span className="pill pill--warn">belum disimpan</span>}
         {run && <span className={`pill pill--${taskTone}`} title={run.task.result ?? ''}>{`Jalan terakhir: ${taskText}`}</span>}
         <span className="dhead__space" />
-        {run?.task.status === 'gagal' && <button type="button" className="btn btn--sm" data-do="task-retry" data-id={run.task.id} title="Lanjutkan dari node yang gagal"><Icon name="play" size="sm" />Lanjutkan</button>}
+        {run?.task.status === 'gagal' && <button type="button" className="btn btn--sm" disabled={busy} onClick={onResume} title="Simpan suntingan, lalu lanjutkan dari node yang gagal"><Icon name="play" size="sm" />Lanjutkan</button>}
         <button type="button" className="btn btn--sm btn--danger" data-do="wf-stop" disabled={!running}><Icon name="pause" size="sm" />Stop</button>
         <button type="button" className="btn btn--sm" disabled={busy} onClick={act(save)}><Icon name="check" size="sm" />Simpan</button>
         <button type="button" className="btn btn--sm btn--primary" disabled={busy || running} onClick={onRun}><Icon name="play" size="sm" />Jalankan</button>

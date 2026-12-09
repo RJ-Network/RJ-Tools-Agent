@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { canConnect, defaultConfig, fromFlow, newNodeId, runView, toFlow, visibleFields } from '../../app/web/src/workflow.js';
+import { canConnect, defaultConfig, fromFlow, newNodeId, runView, savedThen, toFlow, visibleFields } from '../../app/web/src/workflow.js';
 
 // A slice of catalog_json() (core/src/workflow/catalog.rs), same shape.
 const port = (name, kind, required = false) => ({ name, label: name, kind, required });
@@ -91,4 +91,16 @@ test('a new node never takes the id of a deleted one, so a resumed run cannot co
   assert.notEqual(afterDelete, 'n2');
   assert.notEqual(first, afterDelete);
   assert.ok(!['n1', 'n2'].includes(first));
+});
+
+test('Jalankan and Lanjutkan save unsaved edits first and run only a graph without problems', async () => {
+  const calls = [];
+  const save = problems => async () => { calls.push('save'); return problems; };
+  const go = async () => { calls.push('go'); };
+  assert.equal(await savedThen(false, save(0), go), true);
+  assert.deepEqual(calls.splice(0), ['go'], 'nothing to save');
+  assert.equal(await savedThen(true, save(0), go), true);
+  assert.deepEqual(calls.splice(0), ['save', 'go'], 'saved before it runs');
+  assert.equal(await savedThen(true, save(2), go), false);
+  assert.deepEqual(calls.splice(0), ['save'], 'a graph with problems does not run');
 });
