@@ -409,6 +409,8 @@ const APP: &str = "(aplikasi)";
 struct Inner {
     /// Account id (or `APP`) to the agent whose command runs there ("" when the app itself holds it).
     busy: HashMap<String, String>,
+    /// Panels a workflow holds for a whole chain of nodes: only that agent's commands get a turn there.
+    leased: HashMap<String, String>,
     stopped: HashSet<String>,
     /// "Stop all": also covers accounts added later and the app commands without a panel.
     all_stopped: bool,
@@ -443,6 +445,19 @@ pub struct Hold<'a> {
     counted: bool,
     /// The panel's Stop count when the command got its turn.
     mark: (u64, u64),
+}
+
+/// Keeps a panel for one agent until dropped (see `Gate::lease`).
+pub struct Lease<'a> {
+    gate: &'a Gate,
+    account: String,
+}
+
+impl Drop for Lease<'_> {
+    fn drop(&mut self) {
+        self.gate.lock().leased.remove(&self.account);
+        self.gate.freed.notify_all();
+    }
 }
 
 impl Drop for Hold<'_> {
@@ -527,7 +542,7 @@ impl Gate {
     pub fn status(&self, account: &str) -> PanelStatus {
         let inner = self.lock();
         PanelStatus {
-            agent: inner.busy.get(account).filter(|a| !a.is_empty()).cloned(),
+            agent: inner.busy.get(account).filter(|a| !a.is_empty()).or_else(|| inner.leased.get(account)).cloned(),
             stopped: inner.all_stopped || inner.stopped.contains(account),
             needs_user: inner.needs_user.contains(account),
         }
@@ -541,12 +556,24 @@ impl Gate {
     /// Reserve a panel for the app (to put it to sleep). `None` while a command runs or waits on it.
     pub fn reserve(&self, account: &str) -> Option<Hold<'_>> {
         let mut inner = self.lock();
-        if inner.busy.contains_key(account) || inner.queue.contains_key(account) {
+        if inner.busy.contains_key(account) || inner.queue.contains_key(account) || inner.leased.contains_key(account) {
             return None;
         }
         inner.busy.insert(account.to_string(), String::new());
         let mark = stop_mark(&inner, account);
         Some(Hold { gate: self, account: account.to_string(), counted: false, mark })
+    }
+
+    /// Hold a panel for `agent` across many commands (a workflow's chain of nodes): other agents and the app
+    /// wait as if the panel were busy, while `agent`'s own commands still take turns one at a time.
+    /// `None` while anything runs, waits or holds there.
+    pub fn lease(&self, account: &str, agent: &str) -> Option<Lease<'_>> {
+        let mut inner = self.lock();
+        if inner.busy.contains_key(account) || inner.queue.contains_key(account) || inner.leased.contains_key(account) {
+            return None;
+        }
+        inner.leased.insert(account.to_string(), agent.to_string());
+        Some(Lease { gate: self, account: account.to_string() })
     }
 
     /// One command at a time per panel. With `queue`, wait for the turn (in order of arrival) instead of
@@ -567,7 +594,8 @@ impl Gate {
                 break Err(Reason::Stopped);
             }
             let first = inner.queue.get(key).and_then(VecDeque::front) == Some(&ticket);
-            if first && !inner.busy.contains_key(key) && (!counted || inner.running < self.limit) {
+            let holder = inner.leased.get(key).is_none_or(|a| a == agent);
+            if first && holder && !inner.busy.contains_key(key) && (!counted || inner.running < self.limit) {
                 break Ok(());
             }
             if Instant::now() >= deadline {
