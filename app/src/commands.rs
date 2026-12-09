@@ -721,7 +721,12 @@ fn start_run(app: &AppHandle, task: store::Task) {
             Ok(text) => (true, text),
             Err(err) => (false, err),
         };
-        if let Err(err) = lock(&shared.store).change(|s| s.end_run(&task.id, ok, &text, agent::now())) {
+        let mut store = lock(&shared.store);
+        // A task deleted while it ran has nowhere to keep its result, and that is no news to the user.
+        let ended = store.change(|s| s.end_run(&task.id, ok, &text, agent::now()));
+        let exists = store.state.tasks.iter().any(|t| t.id == task.id);
+        drop(store);
+        if let (Err(err), true) = (ended, exists) {
             panels::notice(&app, format!("Tugas \"{}\" selesai, tetapi hasilnya tidak tersimpan: {err}", task.title));
         }
         panels::changed(&app);

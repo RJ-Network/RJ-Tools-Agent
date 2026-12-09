@@ -181,6 +181,21 @@ try {
     assert.equal((await state()).accounts.find(a => a.id === p).agent.busy, null);
   });
 
+  await check('deleting a running task ends its run once, with one notice', async () => {
+    const gone = await invoke('add_workflow', { name: 'Dihapus' });
+    await invoke('save_workflow', { id: gone, name: 'Dihapus', nodes: [node('a', 'akun'), node('w', 'tunggu', { detik: 600 }, 1), node('x', 'tunggu', { detik: 600 }, 2)],
+      edges: [wire('a', 'panel', 'w', 'panel'), wire('w', 'panel', 'x', 'panel')] });
+    const id = await invoke('run_workflow', { id: gone, accounts: [p] });
+    await until(async () => (await task(id))?.progress?.accounts[p]?.current === 'w', 'waiting');
+    await invoke('delete_task', { id });
+    await until(async () => (await state()).accounts.find(a => a.id === p).agent.busy === null, 'the panel is free again', 5000);
+    await sleep(500);
+    const notices = (await state()).notices;
+    assert.equal(notices.filter(n => n.includes('Dihapus')).length, 1, JSON.stringify(notices));
+    assert.ok(!notices.some(n => n.includes('tidak tersimpan')), JSON.stringify(notices));
+    await invoke('delete_workflow', { id: gone });
+  });
+
   await check('Stop on the panel ends a model call that is still waiting for the provider', async () => {
     await invoke('add_material', { name: 'Lambat', kind: 'teks', value: 'Jawab lambat.' });
     const late = (await state()).materials.find(m => m.name === 'Lambat').id;

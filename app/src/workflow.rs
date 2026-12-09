@@ -44,9 +44,14 @@ struct Ctx<'a> {
     lease: u64,
 }
 
+/// The task was deleted from Tugas: its run ends, with nothing more to save or report per node.
+fn deleted(shared: &Shared, task: &str) -> bool {
+    lock(&shared.store).state.tasks.iter().all(|t| t.id != task)
+}
+
 impl Ctx<'_> {
     fn cancelled(&self) -> bool {
-        STOP.load(Ordering::SeqCst) != self.generation || self.shared.gate.is_stopped(self.account)
+        STOP.load(Ordering::SeqCst) != self.generation || self.shared.gate.is_stopped(self.account) || deleted(self.shared, self.task)
     }
 
     /// Sleep in short slices, so Stop ends a long wait at once.
@@ -71,8 +76,11 @@ impl Ctx<'_> {
     }
 
     fn save(&self, log: &Log) {
-        if let Err(err) = lock(&self.shared.store).change(|s| s.set_progress(self.task, self.account, log.clone())) {
-            panels::notice(self.app, format!("Catatan jalan workflow tidak tersimpan: {err}"));
+        let saved = lock(&self.shared.store).change(|s| s.set_progress(self.task, self.account, log.clone()));
+        if let Err(err) = saved {
+            if !deleted(self.shared, self.task) {
+                panels::notice(self.app, format!("Catatan jalan workflow tidak tersimpan: {err}"));
+            }
         }
         panels::changed(self.app);
     }
@@ -117,6 +125,11 @@ pub fn run_task(app: &AppHandle, shared: &Shared, task: &store::Task) -> Result<
         let ctx = Ctx { app, shared, task: &task.id, w: &w, plan: &plan, account, index, generation, lease: 0 };
         match run_account(ctx, &mut log) {
             Ok(()) => panels::notice(app, format!("Workflow \"{}\" selesai di \"{name}\".", w.name)),
+            // Once for the whole run, not per account or node.
+            Err(_) if deleted(shared, &task.id) => {
+                panels::notice(app, format!("Tugas workflow \"{}\" dihapus; jalannya dihentikan.", w.name));
+                return Err("Tugas dihapus.".into());
+            }
             Err(why) => {
                 panels::notice(app, format!("Workflow \"{}\" berhenti di \"{name}\": {why}", w.name));
                 failures.push(format!("{name}: {why}"));
