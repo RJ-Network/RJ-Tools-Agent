@@ -409,8 +409,10 @@ const APP: &str = "(aplikasi)";
 struct Inner {
     /// Account id (or `APP`) to the agent whose command runs there ("" when the app itself holds it).
     busy: HashMap<String, String>,
-    /// Panels a workflow holds for a whole chain of nodes: only that agent's commands get a turn there.
-    leased: HashMap<String, String>,
+    /// Panels a workflow holds for a whole chain of nodes, with the holder's name and lease id: only
+    /// commands that carry that id get a turn there. A name is not enough, any caller may claim one.
+    leased: HashMap<String, (String, u64)>,
+    leases: u64,
     stopped: HashSet<String>,
     /// "Stop all": also covers accounts added later and the app commands without a panel.
     all_stopped: bool,
@@ -451,6 +453,14 @@ pub struct Hold<'a> {
 pub struct Lease<'a> {
     gate: &'a Gate,
     account: String,
+    id: u64,
+}
+
+impl Lease<'_> {
+    /// What the holder passes to `Gate::call_held`. Never handed to a transport: only the app holds it.
+    pub fn id(&self) -> u64 {
+        self.id
+    }
 }
 
 impl Drop for Lease<'_> {
@@ -542,7 +552,7 @@ impl Gate {
     pub fn status(&self, account: &str) -> PanelStatus {
         let inner = self.lock();
         PanelStatus {
-            agent: inner.busy.get(account).filter(|a| !a.is_empty()).or_else(|| inner.leased.get(account)).cloned(),
+            agent: inner.busy.get(account).filter(|a| !a.is_empty()).or_else(|| inner.leased.get(account).map(|(name, _)| name)).cloned(),
             stopped: inner.all_stopped || inner.stopped.contains(account),
             needs_user: inner.needs_user.contains(account),
         }
@@ -572,20 +582,23 @@ impl Gate {
         if inner.busy.contains_key(account) || inner.queue.contains_key(account) || inner.leased.contains_key(account) {
             return None;
         }
-        inner.leased.insert(account.to_string(), agent.to_string());
-        Some(Lease { gate: self, account: account.to_string() })
+        inner.leases += 1;
+        let id = inner.leases;
+        inner.leased.insert(account.to_string(), (agent.to_string(), id));
+        Some(Lease { gate: self, account: account.to_string(), id })
     }
 
     /// One command at a time per panel. With `queue`, wait for the turn (in order of arrival) instead of
     /// refusing at once. `counted` commands also wait for one of the parallel places. A Stop that arrives
     /// while waiting ends the wait, even if it is lifted again before the turn comes.
-    fn claim(&self, key: &str, agent: &str, queue: bool, counted: bool) -> Result<Hold<'_>, Reason> {
+    fn claim(&self, key: &str, agent: &str, holder: Option<u64>, queue: bool, counted: bool) -> Result<Hold<'_>, Reason> {
         let mut inner = self.lock();
         if inner.all_stopped || inner.stopped.contains(key) {
             return Err(Reason::Stopped);
         }
         // Queued on a held panel, a caller would block the holder's own commands until its patience ran out.
-        if inner.leased.get(key).is_some_and(|a| a != agent) {
+        let held_by_other = |inner: &Inner| inner.leased.get(key).is_some_and(|(_, id)| Some(*id) != holder);
+        if held_by_other(&inner) {
             return Err(Reason::Busy);
         }
         let before = stop_mark(&inner, key);
@@ -598,8 +611,7 @@ impl Gate {
                 break Err(Reason::Stopped);
             }
             let first = inner.queue.get(key).and_then(VecDeque::front) == Some(&ticket);
-            let holder = inner.leased.get(key).is_none_or(|a| a == agent);
-            if first && holder && !inner.busy.contains_key(key) && (!counted || inner.running < self.limit) {
+            if first && !held_by_other(&inner) && !inner.busy.contains_key(key) && (!counted || inner.running < self.limit) {
                 break Ok(());
             }
             if Instant::now() >= deadline {
@@ -630,6 +642,15 @@ impl Gate {
 
     /// Run one agent command. Every call, allowed or refused, ends up in the log without its arguments.
     pub fn call(&self, host: &dyn Host, agent: &str, tool: &str, panel: Option<&str>, args: &Value) -> Result<Value, Denial> {
+        self.call_as(host, agent, None, tool, panel, args)
+    }
+
+    /// A command of the holder of a lease (`Lease::id`): it gets a turn on the panel the lease holds.
+    pub fn call_held(&self, host: &dyn Host, agent: &str, lease: u64, tool: &str, panel: Option<&str>, args: &Value) -> Result<Value, Denial> {
+        self.call_as(host, agent, Some(lease), tool, panel, args)
+    }
+
+    fn call_as(&self, host: &dyn Host, agent: &str, holder: Option<u64>, tool: &str, panel: Option<&str>, args: &Value) -> Result<Value, Denial> {
         let data = host.data();
         let agent = caller_name(agent);
         let known_tool = TOOLS.iter().find(|t| **t == tool).copied();
@@ -644,7 +665,7 @@ impl Gate {
             result: result.to_string(),
         };
         let mut trace = Trace::default();
-        let result = self.decide(host, &data, agent, known_tool, account, args, &mut trace, &|domain| host.log(entry(domain, "mulai")));
+        let result = self.decide(host, &data, agent, holder, known_tool, account, args, &mut trace, &|domain| host.log(entry(domain, "mulai")));
         let logged = host.log(entry(&trace.domain, result.as_ref().map_or_else(|d| d.reason.code(), |_| "ok")));
         if trace.claimed {
             host.changed(); // after the reservation is released, whatever the outcome
@@ -662,6 +683,7 @@ impl Gate {
         host: &dyn Host,
         data: &State,
         agent: &str,
+        holder: Option<u64>,
         tool: Option<&str>,
         account: Option<&Account>,
         args: &Value,
@@ -679,7 +701,7 @@ impl Gate {
             };
             // What cannot be taken back is not left waiting to happen later: refused at once, as before.
             let queue = !matches!(command, Manage::DeleteAccount | Manage::LogoutAccount | Manage::Close);
-            let hold = self.claim(id.unwrap_or(APP), agent, queue, false)?;
+            let hold = self.claim(id.unwrap_or(APP), agent, holder, queue, false)?;
             trace.claimed = true;
             // Fail closed: nothing changes before the log accepted it.
             log_start("").map_err(|_| Reason::NoLog)?;
@@ -702,7 +724,7 @@ impl Gate {
             trace.domain = policy::origin(url);
         }
         let counted = matches!(action, Action::Snapshot | Action::Screenshot { .. } | Action::MediaInfo);
-        let hold = self.claim(&account.id, agent, true, counted)?;
+        let hold = self.claim(&account.id, agent, holder, true, counted)?;
         trace.claimed = true;
         // Looked at after the wait: the command before this one may have closed, slept or removed the panel,
         // and a file or folder named long ago is resolved again.
