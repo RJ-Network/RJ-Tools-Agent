@@ -350,3 +350,11 @@ fn awal_jalan_mulai_dari_before() {
     let p = plan(&drama());
     assert_eq!(next(&p, &BTreeSet::new(), None), Some((p.before[0].clone(), None)));
 }
+
+#[test]
+fn id_ganda_ditolak() {
+    let mut w = contoh();
+    w.nodes.push(n("bt", "bahan", json!({"bahan": "b-teks"})));
+    let issues = validate(&w, &state_contoh()).unwrap_err();
+    assert!(codes(&issues, "bt").contains(&"id_ganda"), "{issues:?}");
+}
