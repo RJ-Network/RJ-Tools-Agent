@@ -198,3 +198,19 @@ fn trim_history_drops_whole_old_turns() {
     trim_history(&mut one, 10);
     assert_eq!(one.len(), 4, "the latest turn is never dropped");
 }
+
+#[test]
+fn complete_asks_for_text_without_page_tools() {
+    for (kind, reply) in [(Kind::OpenAi, openai_text("Naskah.")), (Kind::Anthropic, anthropic_text("Naskah."))] {
+        let replies = RefCell::new(vec![reply]);
+        let sent: Sent = RefCell::new(vec![]);
+        let text = complete(&config(kind, "http://127.0.0.1:9/v1", 40), &fake(&replies, &sent), "Tulis naskah.", "Premis: kucing").unwrap();
+        assert_eq!(text, "Naskah.");
+        let body = &sent.borrow()[0].2;
+        assert!(body.get("tools").is_none(), "{kind:?}: no tools key at all, an empty list is refused by some providers");
+        assert!(body.to_string().contains("Premis: kucing") && body.to_string().contains("Tulis naskah."));
+    }
+    let replies = RefCell::new(vec![openai_text("  ")]);
+    let sent: Sent = RefCell::new(vec![]);
+    assert!(complete(&config(Kind::OpenAi, "http://x/v1", 40), &fake(&replies, &sent), "s", "p").unwrap_err().contains("kosong"));
+}
