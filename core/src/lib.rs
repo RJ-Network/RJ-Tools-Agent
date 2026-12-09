@@ -11,6 +11,7 @@ pub mod policy;
 pub mod protocol;
 pub mod sites;
 pub mod store;
+pub mod workflow;
 
 /// The named pipe of the app instance that owns `data_dir`. App and adapters must agree on it.
 pub fn agent_pipe_name(data_dir: &std::path::Path) -> String {
