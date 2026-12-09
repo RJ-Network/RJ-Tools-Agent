@@ -29,6 +29,11 @@
 !/core/src/protocol.rs
 !/core/src/sites.rs
 !/core/src/store.rs
+!/core/src/workflow/catalog.rs
+!/core/src/workflow/mod.rs
+!/core/src/workflow/plan.rs
+!/core/src/workflow/tests.rs
+!/core/src/workflow/validate.rs
 
 !/adapters/mcp/Cargo.toml
 !/adapters/mcp/src/main.rs
