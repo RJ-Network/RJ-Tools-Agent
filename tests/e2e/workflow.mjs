@@ -42,6 +42,8 @@ const llm = http.createServer((q, r) => {
     seen.push(body);
     const send = message => { r.writeHead(200, { 'content-type': 'application/json' }); r.end(JSON.stringify({ choices: [{ index: 0, message: { role: 'assistant', ...message } }] })); };
     const call = (name, args) => send({ content: null, tool_calls: [{ id: 'c' + seen.length, type: 'function', function: { name, arguments: JSON.stringify(args) } }] });
+    // "lambat": the reply comes after 20 s, longer than any Stop may take.
+    if (JSON.stringify(body.messages).includes('lambat')) return setTimeout(() => send({ content: 'terlambat' }), 20000);
     if (!body.tools) return send({ content: 'Buat gambar kaos merah.' });
     const messages = body.messages;
     const panel = messages.find(m => m.role === 'user').content.match(/panel "([^"]+)"/)[1];
@@ -175,6 +177,24 @@ try {
     assert.match((await task(id)).result, /Dihentikan/);
     await invoke('resume_agents', {});
     assert.equal((await state()).accounts.find(a => a.id === p).agent.busy, null);
+  });
+
+  await check('Stop on the panel ends a model call that is still waiting for the provider', async () => {
+    await invoke('add_material', { name: 'Lambat', kind: 'teks', value: 'Jawab lambat.' });
+    const late = (await state()).materials.find(m => m.name === 'Lambat').id;
+    const ai = await invoke('add_workflow', { name: 'AI lambat' });
+    await invoke('save_workflow', { id: ai, name: 'AI lambat', nodes: [node('a', 'akun'), node('b', 'bahan', { bahan: late }, 1), node('t', 'teks_ai', {}, 2), node('g', 'agent', {}, 3)],
+      edges: [wire('b', 'teks', 't', 'instruksi'), wire('a', 'panel', 'g', 'panel'), wire('t', 'teks', 'g', 'instruksi')] });
+    const id = await invoke('run_workflow', { id: ai, accounts: [p] });
+    await until(async () => (await task(id))?.progress?.accounts[p]?.current === 't', 'asking the model');
+    await sleep(500);
+    const at = Date.now();
+    await invoke('stop_agents', { account: p });
+    await ended(id);
+    assert.ok(Date.now() - at < 5000, 'stopped in seconds, not after the reply');
+    assert.match((await task(id)).result, /Dihentikan/);
+    await invoke('resume_agents', { account: p });
+    await invoke('delete_workflow', { id: ai });
   });
 
   await check('on a busy page the file field, new media and the newest download past the snapshot limits are found', async () => {

@@ -224,7 +224,8 @@ fn run_node(ctx: &Ctx, node: &Node, inputs: &Map<String, Value>) -> Result<Map<S
             } else {
                 "Tulis hanya teks yang diminta, tanpa pembuka atau penjelasan."
             };
-            let answer = agent_llm::complete(&config, &llm_http::post, system, &prompt)?;
+            let post = |url: &str, headers: &[(&str, String)], body: &Value| agent_llm::post_until(llm_http::post, &|| ctx.cancelled(), url, headers, body);
+            let answer = agent_llm::complete(&config, &post, system, &prompt)?;
             if !list {
                 return Ok(out(&[("teks", json!(answer))]));
             }
@@ -334,8 +335,9 @@ fn ask_agent(ctx: &Ctx, inputs: &Map<String, Value>) -> Result<String, String> {
         }
         Ok(agent::call_held(ctx.app, AGENT, ctx.lease, tool, Some(ctx.account), &request["args"]))
     };
+    let post = |url: &str, headers: &[(&str, String)], body: &Value| agent_llm::post_until(llm_http::post, &|| ctx.cancelled(), url, headers, body);
     let mut history = vec![];
-    match agent_llm::run(&config, &llm_http::post, &ask, &mut history, &prompt, &|| ctx.cancelled(), &mut |_| {}) {
+    match agent_llm::run(&config, &post, &ask, &mut history, &prompt, &|| ctx.cancelled(), &mut |_| {}) {
         End::Done(answer) => Ok(answer),
         End::Steps => Err("Batas langkah agent tercapai.".into()),
         End::Stopped => Err("Dihentikan.".into()),
