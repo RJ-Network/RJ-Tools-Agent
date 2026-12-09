@@ -1,7 +1,8 @@
 //! The workflow runner: runs a saved graph in each chosen panel, one account after another. The order and
 //! the values between nodes come from `rj_core::workflow`; this file does what touches a panel. Every page
 //! action goes through the gate as agent `workflow`, which holds the panel for the whole chain (`Gate::lease`)
-//! so no other agent steps in halfway, and the agent log shows each node.
+//! so no other agent steps in halfway, and the agent log shows each node. The gate knows the run by its lease
+//! id, not by the name: an outside agent may call itself "workflow" too.
 
 use crate::panels::{self, lock, Shared};
 use crate::{agent, llm_http, secret, settings, sync};
@@ -39,6 +40,8 @@ struct Ctx<'a> {
     /// The account's place in the run: a Bahan kumpulan gives it that line.
     index: usize,
     generation: u64,
+    /// The id of the lease on the panel (0 until `run_account` takes it).
+    lease: u64,
 }
 
 impl Ctx<'_> {
@@ -60,7 +63,7 @@ impl Ctx<'_> {
 
     /// One page command through the gate. A refusal (Stop, CAPTCHA, closed panel) comes back as its message.
     fn gate(&self, tool: &str, args: Value) -> Result<Value, String> {
-        let reply = agent::call(self.app, AGENT, tool, Some(self.account), &args);
+        let reply = agent::call_held(self.app, AGENT, self.lease, tool, Some(self.account), &args);
         match reply.get("ok") {
             Some(ok) => Ok(ok.clone()),
             None => Err(reply["message"].as_str().unwrap_or("Perintah ditolak.").to_string()),
@@ -114,8 +117,8 @@ pub fn run_task(app: &AppHandle, shared: &Shared, task: &store::Task) -> Result<
             continue;
         }
         let name = lock(&shared.store).state.account(account).map(|a| a.label.clone()).unwrap_or_else(|_| "akun terhapus".into());
-        let ctx = Ctx { app, shared, task: &task.id, w: &w, plan: &plan, account, index, generation };
-        match run_account(&ctx, &mut log) {
+        let ctx = Ctx { app, shared, task: &task.id, w: &w, plan: &plan, account, index, generation, lease: 0 };
+        match run_account(ctx, &mut log) {
             Ok(()) => panels::notice(app, format!("Workflow \"{}\" selesai di \"{name}\".", w.name)),
             Err(why) => {
                 panels::notice(app, format!("Workflow \"{}\" berhenti di \"{name}\": {why}", w.name));
@@ -130,8 +133,9 @@ pub fn run_task(app: &AppHandle, shared: &Shared, task: &store::Task) -> Result<
     }
 }
 
-fn run_account(ctx: &Ctx, log: &mut Log) -> Result<(), String> {
-    let _lease = ctx.shared.gate.lease(ctx.account, AGENT).ok_or("Panel sedang dipakai agent lain; coba lagi.")?;
+fn run_account(ctx: Ctx, log: &mut Log) -> Result<(), String> {
+    let lease = ctx.shared.gate.lease(ctx.account, AGENT).ok_or("Panel sedang dipakai agent lain; coba lagi.")?;
+    let ctx = &Ctx { lease: lease.id(), ..ctx };
     let mut done: BTreeSet<Step> = log.done.iter().cloned().collect();
     log.failed = None;
     while let Some(step) = plan::next(ctx.plan, &done, log.items) {
@@ -328,7 +332,7 @@ fn ask_agent(ctx: &Ctx, inputs: &Map<String, Value>) -> Result<String, String> {
         if let Err(message) = rj_core::workflow::run::agent_may(tool, panel, &request["args"], ctx.account, text(inputs, "file").as_deref()) {
             return Ok(json!({ "denied": "tidak_diizinkan", "message": message }));
         }
-        Ok(agent::call(ctx.app, AGENT, tool, Some(ctx.account), &request["args"]))
+        Ok(agent::call_held(ctx.app, AGENT, ctx.lease, tool, Some(ctx.account), &request["args"]))
     };
     let mut history = vec![];
     match agent_llm::run(&config, &llm_http::post, &ask, &mut history, &prompt, &|| ctx.cancelled(), &mut |_| {}) {
