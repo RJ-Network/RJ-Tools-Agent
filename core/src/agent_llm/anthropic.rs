@@ -8,7 +8,10 @@ const BASE: &str = "https://api.anthropic.com";
 pub fn request(config: &Config, system: &str, specs: &[Spec], history: &[Value]) -> (String, Vec<(&'static str, String)>, Value) {
     let base = if config.base_url.is_empty() { BASE } else { config.base_url.as_str() };
     let tools: Vec<Value> = specs.iter().map(|s| json!({ "name": s.name, "description": s.description, "input_schema": s.schema })).collect();
-    let body = json!({ "model": config.model, "max_tokens": 4096, "system": system, "tools": tools, "messages": messages(history) });
+    let mut body = json!({ "model": config.model, "max_tokens": 4096, "system": system, "messages": messages(history) });
+    if !tools.is_empty() {
+        body["tools"] = json!(tools);
+    }
     let headers = vec![("x-api-key", config.key.clone()), ("anthropic-version", "2023-06-01".to_string()), ("content-type", "application/json".to_string())];
     (format!("{base}/v1/messages"), headers, body)
 }
