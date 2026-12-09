@@ -40,6 +40,14 @@ fn is_empty(value: &Value) -> bool {
 
 pub fn validate(w: &Workflow, state: &State) -> Result<(), Issues> {
     let mut issues = Issues::new();
+    // Every later check looks nodes up by id, so two nodes sharing one would be checked against each other's
+    // definition, and the run order would count their wires wrongly.
+    let mut seen = BTreeSet::new();
+    for n in &w.nodes {
+        if !seen.insert(n.id.as_str()) {
+            push(&mut issues, &n.id, "id_ganda", "Id node ini dipakai lebih dari satu node.".into());
+        }
+    }
     let defs: HashMap<&str, NodeDef> = w.nodes.iter().filter_map(|n| def(&n.kind).map(|d| (n.id.as_str(), d))).collect();
 
     if w.nodes.len() > MAX_NODES {
