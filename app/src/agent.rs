@@ -31,8 +31,7 @@ pub fn serve_line(app: &AppHandle, source: &Source, line: &str) -> Value {
     protocol::serve(&shared.gate, &AppHost { app, shared: shared.inner() }, source, line)
 }
 
-/// The test build's second caller: straight into the gate, without a transport.
-#[cfg(feature = "e2e")]
+/// Straight into the gate, without a transport: the workflow runner, and the test build's second caller.
 pub fn call(app: &AppHandle, agent: &str, tool: &str, panel: Option<&str>, args: &Value) -> Value {
     let shared = app.state::<Shared>();
     protocol::reply(shared.gate.call(&AppHost { app, shared: shared.inner() }, agent, tool, panel, args))
