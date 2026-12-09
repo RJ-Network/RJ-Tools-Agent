@@ -76,6 +76,7 @@
     "allow-set-account-category",
     "allow-save-categories",
     "allow-add-workflow",
+    "allow-add-workflow-template",
     "allow-save-workflow",
     "allow-duplicate-workflow",
     "allow-delete-workflow",
