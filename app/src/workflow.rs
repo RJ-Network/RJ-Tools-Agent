@@ -308,7 +308,7 @@ fn play(ctx: &Ctx, node: &Node, inputs: &Map<String, Value>) -> Result<(), Strin
     if missing.get() {
         return Err("Bahan untuk salah satu langkah sudah tidak ada atau kosong.".into());
     }
-    sync::play_held(ctx.app, ctx.account, &steps).map_err(|(at, why)| format!("rekaman berhenti di langkah {at} dari {}: {why}.", steps.len()))
+    sync::play_held(ctx.app, ctx.account, &steps, &|| ctx.cancelled()).map_err(|(at, why)| format!("rekaman berhenti di langkah {at} dari {}: {why}.", steps.len()))
 }
 
 /// Agent: the built-in agent's model works the instruction in this panel only, with page commands only.
