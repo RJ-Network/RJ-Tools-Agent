@@ -2,6 +2,7 @@
 //! This module owns the stored shape and its rules; it knows nothing about the canvas library or the panels.
 
 pub mod catalog;
+pub mod plan;
 pub mod validate;
 
 use serde::{Deserialize, Serialize};

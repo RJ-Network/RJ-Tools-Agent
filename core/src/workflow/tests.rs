@@ -237,3 +237,116 @@ fn jenis_tidak_dikenal_tanpa_panik() {
     let issues = validate(&w, &state_contoh()).unwrap_err();
     assert_eq!(codes(&issues, "x"), vec!["jenis_tidak_dikenal"]);
 }
+
+// --- Task 4: plan and next ---
+
+use plan::{next, plan, Step};
+use std::collections::BTreeSet;
+
+fn position(nodes: &[String], id: &str) -> usize {
+    nodes.iter().position(|n| n == id).unwrap_or_else(|| panic!("{id} missing"))
+}
+
+/// The short-drama template from the spec, with test ids.
+fn drama() -> Workflow {
+    graf(
+        vec![
+            n("premis", "bahan", json!({"bahan": "b-teks"})),
+            n("naskah", "teks_ai", json!({"mode": "teks"})),
+            n("shot", "teks_ai", json!({"mode": "daftar"})),
+            n("tiap", "tiap_butir", json!({})),
+            n("gaya", "bahan", json!({"bahan": "b-teks"})),
+            n("gabung", "gabung", json!({"templat": "{a} {b}"})),
+            n("akun", "akun", json!({})),
+            n("tokoh", "bahan", json!({"bahan": "b-file"})),
+            n("unggah", "unggah", json!({})),
+            n("agent", "agent", json!({})),
+            n("tunggu_hasil", "tunggu_hasil", json!({})),
+            n("unduh", "unduh", json!({})),
+        ],
+        vec![
+            e("premis", "teks", "naskah", "instruksi"),
+            e("naskah", "teks", "shot", "instruksi"),
+            e("shot", "daftar", "tiap", "daftar"),
+            e("tiap", "butir", "gabung", "a"),
+            e("gaya", "teks", "gabung", "b"),
+            e("akun", "panel", "unggah", "panel"),
+            e("tokoh", "file", "unggah", "file"),
+            e("unggah", "panel", "agent", "panel"),
+            e("gabung", "teks", "agent", "instruksi"),
+            e("agent", "panel", "tunggu_hasil", "panel"),
+            e("tunggu_hasil", "panel", "unduh", "panel"),
+        ],
+    )
+}
+
+#[test]
+fn drama_valid() {
+    assert_eq!(validate(&drama(), &state_contoh()).map_err(|i| format!("{i:?}")), Ok(()));
+}
+
+#[test]
+fn urutan_topologis() {
+    let w = contoh();
+    let p = plan(&w);
+    assert!(p.each.is_none());
+    assert_eq!(p.before.len(), w.nodes.len());
+    for edge in &w.edges {
+        assert!(position(&p.before, &edge.from) < position(&p.before, &edge.to), "{} before {}", edge.from, edge.to);
+    }
+}
+
+#[test]
+fn seri_diputus_posisi() {
+    let mut bawah = n("a", "bahan", json!({}));
+    bawah.y = 10.0;
+    let atas = n("b", "bahan", json!({}));
+    assert_eq!(plan(&graf(vec![bawah, atas], vec![])).before, vec!["b", "a"]);
+}
+
+#[test]
+fn badan_perulangan() {
+    let p = plan(&drama());
+    let each = p.each.unwrap();
+    assert_eq!(each.node, "tiap");
+    assert_eq!(each.body, vec!["gabung", "agent", "tunggu_hasil", "unduh"]);
+    for id in ["akun", "unggah", "naskah", "shot", "tiap", "premis", "gaya", "tokoh"] {
+        assert!(p.before.iter().any(|b| b == id), "{id}");
+    }
+    assert!(position(&p.before, "naskah") < position(&p.before, "shot"));
+}
+
+fn semua_sebelum(p: &plan::Plan) -> BTreeSet<Step> {
+    p.before.iter().map(|id| (id.clone(), None)).collect()
+}
+
+#[test]
+fn lanjut_dari_gagal() {
+    let p = plan(&drama());
+    let mut done = semua_sebelum(&p);
+    done.insert(("gabung".into(), Some(0)));
+    done.insert(("agent".into(), Some(0)));
+    assert_eq!(next(&p, &done, Some(3)), Some(("tunggu_hasil".into(), Some(0))));
+}
+
+#[test]
+fn butir_berikut() {
+    let p = plan(&drama());
+    let mut done = semua_sebelum(&p);
+    for id in &p.each.as_ref().unwrap().body {
+        done.insert((id.clone(), Some(0)));
+    }
+    assert_eq!(next(&p, &done, Some(3)), Some(("gabung".into(), Some(1))));
+}
+
+#[test]
+fn daftar_kosong_selesai() {
+    let p = plan(&drama());
+    assert_eq!(next(&p, &semua_sebelum(&p), Some(0)), None);
+}
+
+#[test]
+fn awal_jalan_mulai_dari_before() {
+    let p = plan(&drama());
+    assert_eq!(next(&p, &BTreeSet::new(), None), Some((p.before[0].clone(), None)));
+}
