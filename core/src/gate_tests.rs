@@ -372,7 +372,7 @@ fn a_restored_stop_all_is_in_force_from_the_start() {
 fn a_panel_runs_one_command_at_a_time_and_an_agent_may_use_several_panels() {
     let (fake, _, [a, b]) = fake("busy");
     let gate = Gate::default().limits(MAX_PARALLEL, Duration::ZERO);
-    let hold = gate.claim(&a, "satu", true, true).unwrap();
+    let hold = gate.claim(&a, "satu", None, true, true).unwrap();
     let call = |agent: &str, tool: &str, panel: &str| code(gate.call(&fake, agent, tool, Some(panel), &args_for(&fake, tool)));
     assert_eq!(call("dua", "snapshot", &a), "sibuk", "panel taken");
     assert_eq!(call("satu", "snapshot", &b), "ok", "the same agent works on another panel");
@@ -399,17 +399,17 @@ fn commands_wait_their_turn_in_order_and_a_stop_ends_the_wait() {
     let gate = Gate::default();
     let order = std::sync::Mutex::new(vec![]);
     std::thread::scope(|scope| {
-        let hold = gate.claim("p", "x", true, false).unwrap();
+        let hold = gate.claim("p", "x", None, true, false).unwrap();
         for i in 1..=4 {
             let (gate, order) = (&gate, &order);
             scope.spawn(move || {
-                let _turn = gate.claim("p", "x", true, false).unwrap();
+                let _turn = gate.claim("p", "x", None, true, false).unwrap();
                 order.lock().unwrap().push(i);
             });
             queued(gate, "p", i);
         }
         assert!(gate.reserve("p").is_none());
-        assert_eq!(gate.claim("p", "x", false, false).err(), Some(Reason::Busy), "does not jump the line");
+        assert_eq!(gate.claim("p", "x", None, false, false).err(), Some(Reason::Busy), "does not jump the line");
         drop(hold);
     });
     assert_eq!(*order.lock().unwrap(), [1, 2, 3, 4]);
@@ -417,8 +417,8 @@ fn commands_wait_their_turn_in_order_and_a_stop_ends_the_wait() {
     // Stop, per panel or all, also when it is lifted again before the turn would come.
     for all in [false, true] {
         std::thread::scope(|scope| {
-            let hold = gate.claim("p", "x", true, false).unwrap();
-            let waiting = scope.spawn(|| gate.claim("p", "x", true, false).err());
+            let hold = gate.claim("p", "x", None, true, false).unwrap();
+            let waiting = scope.spawn(|| gate.claim("p", "x", None, true, false).err());
             queued(&gate, "p", 1);
             if all {
                 gate.stop_all();
@@ -430,19 +430,19 @@ fn commands_wait_their_turn_in_order_and_a_stop_ends_the_wait() {
             assert_eq!(waiting.join().unwrap(), Some(Reason::Stopped));
             drop(hold);
         });
-        assert!(gate.lock().queue.is_empty() && gate.claim("p", "x", true, false).is_ok());
+        assert!(gate.lock().queue.is_empty() && gate.claim("p", "x", None, true, false).is_ok());
     }
 }
 
 #[test]
 fn only_so_many_counted_commands_run_at_once() {
     let gate = Gate::default().limits(2, Duration::ZERO);
-    let one = gate.claim("a", "x", true, true).unwrap();
-    let _two = gate.claim("b", "x", true, true).unwrap();
-    assert_eq!(gate.claim("c", "x", true, true).err(), Some(Reason::Busy));
-    assert!(gate.claim("c", "x", true, false).is_ok(), "what is not a page read takes no place");
+    let one = gate.claim("a", "x", None, true, true).unwrap();
+    let _two = gate.claim("b", "x", None, true, true).unwrap();
+    assert_eq!(gate.claim("c", "x", None, true, true).err(), Some(Reason::Busy));
+    assert!(gate.claim("c", "x", None, true, false).is_ok(), "what is not a page read takes no place");
     drop(one);
-    assert!(gate.claim("c", "x", true, true).is_ok());
+    assert!(gate.claim("c", "x", None, true, true).is_ok());
     assert_eq!(gate.lock().running, 1);
 }
 
@@ -671,8 +671,11 @@ fn lease_lets_only_its_holder_through() {
     assert!(gate.lease(&a, "lain").is_none(), "one holder at a time");
     assert!(gate.reserve(&a).is_none(), "the app does not take a held panel either");
     assert_eq!(gate.status(&a).agent.as_deref(), Some("workflow"));
-    assert_eq!(code(gate.call(&fake, "workflow", "snapshot", Some(&a), &json!({}))), "ok");
+    assert_eq!(code(gate.call_held(&fake, "workflow", lease.id(), "snapshot", Some(&a), &json!({}))), "ok");
     assert_eq!(code(gate.call(&fake, "lain", "snapshot", Some(&a), &json!({}))), "sibuk");
+    // An outside agent that names itself after the holder still has no lease id.
+    assert_eq!(code(gate.call(&fake, "workflow", "snapshot", Some(&a), &json!({}))), "sibuk");
+    assert_eq!(code(gate.call_held(&fake, "workflow", lease.id() + 1, "snapshot", Some(&a), &json!({}))), "sibuk");
     drop(lease);
     assert_eq!(gate.status(&a).agent, None);
     assert_eq!(code(gate.call(&fake, "lain", "snapshot", Some(&a), &json!({}))), "ok");

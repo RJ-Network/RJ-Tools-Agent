@@ -62,3 +62,11 @@ export function runView(tasks, id) {
   }
   return { task, nodes, messages };
 }
+
+/** Jalankan and Lanjutkan both run the saved graph: unsaved edits are saved first (`save` answers how many
+ *  problems are left), and a graph that still has problems does not run. Answers whether `go` ran. */
+export async function savedThen(dirty, save, go) {
+  if (dirty && await save()) return false;
+  await go();
+  return true;
+}

@@ -71,7 +71,8 @@ fn run(app: &AppHandle, config: &agent_llm::Config, history: &mut Vec<Value>, pr
         push(&mut lock(&builtin.chat), kind, text);
         panels::changed(app);
     };
-    let end = agent_llm::run(config, &llm_http::post, &ask, history, prompt, &cancelled, &mut note);
+    let post = |url: &str, headers: &[(&str, String)], body: &Value| agent_llm::post_until(llm_http::post, &cancelled, url, headers, body);
+    let end = agent_llm::run(config, &post, &ask, history, prompt, &cancelled, &mut note);
     let (ok, text) = end_to_finish(&end);
     let mut chat = lock(&builtin.chat);
     match ok {

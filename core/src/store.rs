@@ -913,8 +913,8 @@ impl State {
 
     fn workflow_name(name: &str) -> Result<&str, String> {
         let name = name.trim();
-        if name.is_empty() || name.chars().count() > 40 || name.chars().any(char::is_control) {
-            return Err("Nama workflow wajib diisi, paling panjang 40 karakter.".into());
+        if name.is_empty() || name.chars().count() > crate::workflow::NAME_MAX || name.chars().any(char::is_control) {
+            return Err(format!("Nama workflow wajib diisi, paling panjang {} karakter.", crate::workflow::NAME_MAX));
         }
         Ok(name)
     }
@@ -954,7 +954,7 @@ impl State {
 
     pub fn duplicate_workflow(&mut self, id: &str, now: u64) -> Result<String, String> {
         let w = self.workflow(id)?.clone();
-        let name: String = format!("{} (salinan)", w.name).chars().take(40).collect();
+        let name: String = format!("{} (salinan)", w.name).chars().take(crate::workflow::NAME_MAX).collect();
         self.push_workflow(name.trim_end(), w.nodes, w.edges, now)
     }
 
@@ -1823,7 +1823,8 @@ b", "a.example.org", ""),
     fn workflow_tambah_simpan_gandakan_hapus() {
         let mut s = State::default();
         assert!(s.add_workflow("  ", 1).is_err());
-        assert!(s.add_workflow(&"x".repeat(41), 1).is_err());
+        let max = crate::workflow::NAME_MAX;
+        assert!(s.add_workflow(&"x".repeat(max + 1), 1).is_err());
         let id = s.add_workflow(" Video produk ", 1).unwrap();
         assert!(id.starts_with("w-") && id.len() == 10);
         assert_eq!((s.workflow(&id).unwrap().name.as_str(), s.workflow(&id).unwrap().nodes.len()), ("Video produk", 0));
@@ -1833,9 +1834,10 @@ b", "a.example.org", ""),
         let copy = s.duplicate_workflow(&id, 6).unwrap();
         assert_ne!(copy, id);
         assert_eq!((s.workflow(&copy).unwrap().name.as_str(), s.workflow(&copy).unwrap().nodes.len()), ("Video kaos (salinan)", 2));
-        let long = s.add_workflow(&"y".repeat(40), 7).unwrap();
+        let long = s.add_workflow(&"y".repeat(max), 7).unwrap();
+        assert!(s.save_workflow(&long, &"y".repeat(max + 1), vec![], vec![], 7).is_err(), "the canvas name has the same limit");
         let long_copy = s.duplicate_workflow(&long, 8).unwrap();
-        assert_eq!(s.workflow(&long_copy).unwrap().name.chars().count(), 40);
+        assert_eq!(s.workflow(&long_copy).unwrap().name.chars().count(), max);
         s.delete_workflow(&id).unwrap();
         assert_eq!(s.workflow(&id).unwrap_err(), "Workflow tidak ada.");
         assert!(s.delete_workflow(&id).is_err());

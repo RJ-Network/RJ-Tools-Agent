@@ -33,6 +33,31 @@ pub struct Config {
 /// One HTTP POST of a JSON body; the app supplies it. Returns the parsed JSON body of a 2xx reply.
 pub type Post<'a> = dyn Fn(&str, &[(&str, String)], &Value) -> Result<Value, String> + 'a;
 
+/// What `post_until` answers when Stop came first.
+pub const STOPPED: &str = "Dihentikan.";
+
+/// `post` on its own thread while `cancelled` is asked every 100 ms, so Stop does not wait for the network.
+/// On Stop the reply that still comes is thrown away; the thread ends with `post`'s own timeout.
+pub fn post_until(post: fn(&str, &[(&str, String)], &Value) -> Result<Value, String>, cancelled: &dyn Fn() -> bool, url: &str, headers: &[(&str, String)], body: &Value) -> Result<Value, String> {
+    let (url, body) = (url.to_string(), body.clone());
+    let headers: Vec<(String, String)> = headers.iter().map(|(name, value)| (name.to_string(), value.clone())).collect();
+    let (send, reply) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let headers: Vec<(&str, String)> = headers.iter().map(|(name, value)| (name.as_str(), value.clone())).collect();
+        let _ = send.send(post(&url, &headers, &body));
+    });
+    loop {
+        if cancelled() {
+            return Err(STOPPED.into());
+        }
+        match reply.recv_timeout(std::time::Duration::from_millis(100)) {
+            Ok(answer) => return answer,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return Err("Permintaan ke penyedia terputus.".into()),
+        }
+    }
+}
+
 /// What the user sees while a run goes on. A step never carries the tool's arguments: `type` may hold a password.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Note {
@@ -176,6 +201,7 @@ pub fn run(config: &Config, post: &Post<'_>, ask: &Ask<'_>, history: &mut Vec<Va
         }
         let turn = match ask_provider(config, post, &specs, history) {
             Ok(turn) => turn,
+            Err(_) if cancelled() => return End::Stopped,
             Err(error) => return End::Failed(error),
         };
         history.push(json!({ "role": "assistant", "text": turn.text, "calls": turn.calls }));
