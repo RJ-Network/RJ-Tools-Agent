@@ -8,12 +8,13 @@ import { clipIndicator, flash, growIn, initMagnetic, motionDur, popIn, pressPop,
 import { chatKeyAction, chatStatusText } from './chat';
 import { ABOUT, HELP } from './help.js';
 import { Manager } from './Manager';
+import { Workflow } from './Workflow.jsx';
 import { DAYS, G, TOAST_OUT, bindStep, ghostOut, cancelDialog, charCount, closeDialog, closeMenu, hpList, PHONE, releasePanel, stepPanel, columnsOf, rowsOf, connect, connectDialog, invoke, pill, connectMenu, dialogClosed, init, saveSite, status, stillFor, submitDialog, toggleTheme, ui, update } from './controller';
 
 /** What full access means. The user chose it; the app must not make it sound smaller. */
 const WARNING = 'Peringatan, akses penuh tanpa izin per akun: program apa pun di akun Windows Anda bisa tersambung tanpa didaftarkan, lalu membaca dan mengendalikan semua akun di semua situs. Termasuk mengirim, memposting, membayar, dan menghapus; mengisi password, kode, dan kartu; menambah, logout, dan menghapus akun; mengunggah file apa pun yang bisa Anda baca di PC ini, termasuk kunci dan data sesi; dan menyimpan unduhan, termasuk file program, ke folder mana pun kecuali folder Startup Windows. File program di tempat lain masih bisa dijalankan oleh Anda, Windows, atau aplikasi lain (misalnya lewat profil PowerShell atau folder XLSTART), jadi agent yang tertipu masih bisa mengambil alih PC ini. Halaman penipu bisa memancing agent melakukan semua itu, dan situs bisa membatasi akun Anda. Isi panel (teks dan gambar) dikirim ke aplikasi agent dan bisa diteruskan ke penyedia model AI-nya. Yang masih ada: tombol Stop, log, dan CAPTCHA tetap harus Anda selesaikan. RJ Tools tidak pernah membuka atau menjalankan file unduhan.';
 
-const TABS = [['accounts', 'Akun'], ['sites', 'Platform'], ['scripts', 'Skrip'], ['tasks', 'Tugas'], ['materials', 'Bahan'], ['data', 'Data'], ['downloads', 'Unduhan'], ['agents', 'Agent']];
+const TABS = [['accounts', 'Akun'], ['sites', 'Platform'], ['scripts', 'Skrip'], ['tasks', 'Tugas'], ['materials', 'Bahan'], ['data', 'Data'], ['downloads', 'Unduhan'], ['agents', 'Agent'], ['workflow', 'Workflow']];
 const PRESETS = [['1', '1 kolom', '1'], ['2', '2 kolom', '2'], ['2x2', '2×2', '2×2'], ['3', '3 kolom', '3']];
 const TASK_STATUS = { antre: ['antre', 'plain'], dikerjakan: ['berjalan', 'info'], selesai: ['selesai', 'good'], gagal: ['Perlu Anda', 'warn'] };
 const DOWNLOAD_STATUS = { running: ['berjalan', 'info'], done: ['selesai', 'good'], failed: ['gagal', 'bad'] };
@@ -216,9 +217,10 @@ const accountsText = (state, ids) => {
 };
 const runName = (state, kind, target) => kind === 'rekaman'
   ? `Skrip: ${state.recordings.find(r => r.id === target)?.name ?? 'dihapus'}`
-  : kind === 'data' ? `Data: ${state.tables.find(t => t.id === target)?.name ?? 'dihapus'}` : 'Agent';
+  : kind === 'data' ? `Data: ${state.tables.find(t => t.id === target)?.name ?? 'dihapus'}`
+  : kind === 'workflow' ? `Workflow: ${state.workflows?.find(w => w.id === target)?.name ?? 'dihapus'}` : 'Agent';
 const taskRuns = (state, t) => t.run ? runName(state, t.run.kind, t.run.target) : t.agent ? `Agent: ${t.agent}` : 'Agent';
-const taskAccounts = (state, t) => t.run?.kind === 'rekaman' ? accountsText(state, t.run.accounts)
+const taskAccounts = (state, t) => t.run?.kind === 'rekaman' || t.run?.kind === 'workflow' ? accountsText(state, t.run.accounts)
   : t.run?.kind === 'data' ? accountName(state, state.tables.find(x => x.id === t.run.target)?.account) : t.account ? accountName(state, t.account) : '-';
 const repeatText = j => {
   const at = j.time.replace(':', '.');
@@ -499,7 +501,7 @@ function Tasks({ state }) {
           <Table id="schedules" cols={SCHEDULE_COLS} label="Jadwal" empty={!schedules.length && 'Belum ada jadwal. Jadwal berjalan menurut jam PC ini, hanya saat aplikasi terbuka; yang terlambat lebih dari 15 menit dilewati. Skrip tempel tidak bisa dijadwalkan.'}>
             {schedules.map(j => <Row cols={SCHEDULE_COLS} data-schedule={j.id} key={j.id} cells={[
               <b>{j.kind === 'tugas' ? j.target : runName(state, j.kind, j.target).replace(/^\w+: /, '')}</b>,
-              j.kind === 'tugas' ? 'Agent' : runName(state, j.kind, j.target), repeatText(j), nextRun(j),
+              j.kind === 'tugas' ? 'Agent' : j.kind === 'workflow' ? `${runName(state, j.kind, j.target)} · ${accountsText(state, j.accounts)}` : runName(state, j.kind, j.target), repeatText(j), nextRun(j),
               <Pill tone={j.paused ? 'warn' : 'good'}>{j.paused ? 'dijeda' : 'aktif'}</Pill>,
               <span className="tbl__tools"><button type="button" className="btn btn--sm" data-do="schedule-toggle" data-id={j.id}>{j.paused ? 'Lanjutkan' : 'Jeda'}</button><Trash act="schedule-delete" id={j.id} label={`Hapus jadwal ${repeatText(j)}`} /></span>,
             ]} />)}
@@ -691,7 +693,7 @@ const menuProps = { role: 'menuitem', tabIndex: -1 };
 /** Palet perintah (Ctrl+K): scripts, materials, tools, commands and accounts in one filtered list, grouped
  *  as in the prototype. Its rows are the same data-tab / data-do buttons as elsewhere, so the shell's click
  *  handler runs them. */
-const COMMANDS = [['add', 'Tambah akun'], ['search', 'Cari akun'], ['mgr-open', 'Kelola akun'], ['site-add', 'Tambah platform'], ['script-add', 'Tambah skrip'], ['record-start', 'Rekam aksi'], ['task-agent', 'Tambah tugas untuk agent'], ['material-add', 'Tambah bahan'], ['table-add', 'Tambah tabel'], ['rail', 'Lipat atau lebarkan sidebar'], ['stop-all', 'Stop semua agent'], ['resume-all', 'Lanjutkan semua agent'], ['settings', 'Pengaturan'], ['chat', 'Obrolan agent'], ['agent-settings', 'Pengaturan agent'], ['help', 'Cara penggunaan'], ['about', 'Tentang RJ Tools']];
+const COMMANDS = [['add', 'Tambah akun'], ['search', 'Cari akun'], ['mgr-open', 'Kelola akun'], ['site-add', 'Tambah platform'], ['script-add', 'Tambah skrip'], ['record-start', 'Rekam aksi'], ['task-agent', 'Tambah tugas untuk agent'], ['material-add', 'Tambah bahan'], ['table-add', 'Tambah tabel'], ['wf-new', 'Workflow baru'], ['rail', 'Lipat atau lebarkan sidebar'], ['stop-all', 'Stop semua agent'], ['resume-all', 'Lanjutkan semua agent'], ['settings', 'Pengaturan'], ['chat', 'Obrolan agent'], ['agent-settings', 'Pengaturan agent'], ['help', 'Cara penggunaan'], ['about', 'Tentang RJ Tools']];
 function Palette({ state }) {
   const node = useRef(null), input = useRef(null);
   const [query, setQuery] = useState('');
@@ -757,9 +759,9 @@ function Needs({ state, menu }) {
 }
 
 const ADD_MENUS = {
-  'add-task': ['Tambah tugas', [['task-agent', 'bot', 'Tugas untuk agent'], ['task-recording', 'record', 'Jalankan skrip rekaman'], ['task-data', 'grid', 'Ambil tabel Data']]],
+  'add-task': ['Tambah tugas', [['task-agent', 'bot', 'Tugas untuk agent'], ['task-recording', 'record', 'Jalankan skrip rekaman'], ['task-data', 'grid', 'Ambil tabel Data'], ['task-workflow', 'branch', 'Jalankan workflow']]],
   'chat-menu': ['Obrolan agent', [['agent-settings', 'gear', 'Pengaturan agent'], ['chat-clear', 'trash', 'Kosongkan obrolan']]],
-  'add-schedule': ['Tambah jadwal', [['schedule-task', 'bot', 'Jadwalkan tugas agent'], ['schedule-recording', 'record', 'Jadwalkan skrip rekaman'], ['schedule-data', 'grid', 'Jadwalkan tabel Data']]],
+  'add-schedule': ['Tambah jadwal', [['schedule-task', 'bot', 'Jadwalkan tugas agent'], ['schedule-recording', 'record', 'Jadwalkan skrip rekaman'], ['schedule-data', 'grid', 'Jadwalkan tabel Data'], ['schedule-workflow', 'branch', 'Jadwalkan workflow']]],
 };
 
 function Menus({ state }) {
@@ -1124,7 +1126,7 @@ function Dialog() {
   );
 }
 
-const TOOL_ICON = { accounts: 'users', sites: 'globe', scripts: 'code', tasks: 'clipboard', materials: 'box', data: 'grid', downloads: 'download', agents: 'activity' };
+const TOOL_ICON = { accounts: 'users', sites: 'globe', scripts: 'code', tasks: 'clipboard', materials: 'box', data: 'grid', downloads: 'download', agents: 'activity', workflow: 'branch' };
 
 /** The prototype's left dock: the eight tools, a thumb that slides to the open one, then theme and settings. */
 function Dock({ state }) {
@@ -1171,7 +1173,7 @@ function Dock({ state }) {
 /** On a phone the dock becomes a bottom bar: four tools and "Lain", which opens a sheet with the rest. */
 if (PHONE) document.documentElement.dataset.device = 'hp';
 const NAV = [['accounts', 'Akun'], ['tasks', 'Tugas'], ['materials', 'Bahan'], ['data', 'Data']];
-const MORE = [['sites', 'Platform'], ['scripts', 'Skrip'], ['downloads', 'Unduhan'], ['agents', 'Agent']];
+const MORE = [['sites', 'Platform'], ['scripts', 'Skrip'], ['downloads', 'Unduhan'], ['agents', 'Agent'], ['workflow', 'Workflow']];
 
 function BottomNav({ state, more, setMore }) {
   const bar = useRef(null), thumb = useRef(null), first = useRef(true);
@@ -1259,6 +1261,7 @@ const HEADS = {
   data: 'Tabel dari halaman panel, disimpan dengan nama, bisa diambil ulang dan diekspor ke CSV.',
   downloads: 'File yang diunduh panel akun. Tidak pernah dibuka otomatis.',
   agents: 'Log perintah agent AI lewat MCP.',
+  workflow: 'Rangkaian node yang menjalankan aksi di panel akun, dari bahan sampai unduhan.',
 };
 
 /** The head's count beside the tool name, as in the prototype ("4 panel · 6 akun"). */
@@ -1272,6 +1275,7 @@ const COUNTS = {
   data: s => `${n(s?.tables)} tabel`,
   downloads: s => `${n(s?.downloads)} unduhan`,
   agents: () => 'Akses agent AI',
+  workflow: s => `${n(s?.workflows)} workflow`,
 };
 
 /** A head button: on a narrow window only its icon stays, so it always carries its name for screen readers. */
@@ -1299,6 +1303,7 @@ function HeadTools({ state }) {
     case 'materials': return <><HeadButton icon="upload" text="Impor" data-do="material-import" /><HeadButton icon="plus" text="Tambah bahan" primary data-do="material-add" /></>;
     case 'data': return <><HeadButton icon="download" text="Ekspor" data-do="table-export" disabled={!state?.tables?.length} /><HeadButton icon="plus" text="Tambah tabel" primary data-do="table-add" /></>;
     case 'agents': return <><HeadButton icon="play" text="Lanjutkan semua" data-do="resume-all" /><HeadButton icon="refresh" text="Muat ulang log" data-do="load-log" /></>;
+    case 'workflow': return <><HeadButton icon="layers" text="Dari templat" data-do="wf-template" /><HeadButton icon="plus" text="Workflow baru" primary data-do="wf-new" /></>;
     default: return null;
   }
 }
@@ -1540,6 +1545,7 @@ export function App() {
         <Data state={state} />
         <Downloads state={state} />
         <Agents state={state} />
+        <Workflow state={state} />
       </aside>
       <main>
         {Boolean(state?.pendingDeletion) && <p id="pending" role="alert">{`Data sesi lama (${state.pendingDeletion} profil) belum terhapus seluruhnya dari PC ini. Dicoba lagi saat RJ Tools dibuka. Tutup program lain yang mungkin memakai filenya.`}</p>}

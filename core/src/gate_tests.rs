@@ -662,3 +662,29 @@ fn a_screenshot_size_is_checked() {
         assert!(parse("screenshot", &json!({ "max_edge": bad })).is_err(), "{bad}");
     }
 }
+
+#[test]
+fn lease_lets_only_its_holder_through() {
+    let (fake, gate, [a, _]) = fake("lease");
+    let gate = gate.limits(MAX_PARALLEL, Duration::from_millis(100));
+    let lease = gate.lease(&a, "workflow").expect("free panel");
+    assert!(gate.lease(&a, "lain").is_none(), "one holder at a time");
+    assert!(gate.reserve(&a).is_none(), "the app does not take a held panel either");
+    assert_eq!(gate.status(&a).agent.as_deref(), Some("workflow"));
+    assert_eq!(code(gate.call(&fake, "workflow", "snapshot", Some(&a), &json!({}))), "ok");
+    assert_eq!(code(gate.call(&fake, "lain", "snapshot", Some(&a), &json!({}))), "sibuk");
+    drop(lease);
+    assert_eq!(gate.status(&a).agent, None);
+    assert_eq!(code(gate.call(&fake, "lain", "snapshot", Some(&a), &json!({}))), "ok");
+}
+
+#[test]
+fn leased_panel_refuses_others_at_once() {
+    // A caller that queued on a held panel would sit at the head of the queue and keep the holder waiting.
+    let (fake, gate, [a, _]) = fake("lease_wait");
+    let gate = gate.limits(MAX_PARALLEL, Duration::from_secs(5));
+    let _lease = gate.lease(&a, "workflow").expect("free panel");
+    let at = std::time::Instant::now();
+    assert_eq!(code(gate.call(&fake, "lain", "snapshot", Some(&a), &json!({}))), "sibuk");
+    assert!(at.elapsed() < Duration::from_millis(500), "a held panel says busy at once, not after the patience");
+}

@@ -32,6 +32,8 @@
 !/core/src/workflow/catalog.rs
 !/core/src/workflow/mod.rs
 !/core/src/workflow/plan.rs
+!/core/src/workflow/run.rs
+!/core/src/workflow/templates.rs
 !/core/src/workflow/tests.rs
 !/core/src/workflow/validate.rs
 
@@ -76,6 +78,7 @@
 !/app/src/sync_capture.js
 !/app/src/sync_shared.js
 !/app/src/webview2.rs
+!/app/src/workflow.rs
 !/app/ui/grid.js
 !/app/web/index.html
 !/app/web/package.json
@@ -88,6 +91,8 @@
 !/app/web/src/chat.js
 !/app/web/src/help.js
 !/app/web/src/Manager.jsx
+!/app/web/src/Workflow.jsx
+!/app/web/src/workflow.js
 !/app/web/src/demo/Icons.tsx
 !/app/web/src/demo/base.css
 !/app/web/src/demo/motion.ts
@@ -103,6 +108,7 @@
 !/tests/ui/sync-capture.test.mjs
 !/tests/ui/chat.test.mjs
 !/tests/ui/help.test.mjs
+!/tests/ui/workflow.test.mjs
 !/tests/pages/agent.html
 !/tests/pages/app-attack.html
 !/tests/pages/app.html
@@ -111,6 +117,7 @@
 !/tests/pages/attack.html
 !/tests/pages/panel.html
 !/tests/e2e/ports.ps1
+!/tests/e2e/workflow.mjs
 !/tests/e2e/pipe-acl.ps1
 !/tests/e2e/grid-scroll.mjs
 !/tests/e2e/grid-win.ps1

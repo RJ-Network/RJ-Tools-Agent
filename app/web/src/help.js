@@ -11,7 +11,7 @@ export const ABOUT = {
     'Stop semua agent menghentikan setiap agent seketika, baik agent bawaan maupun agent luar lewat MCP.',
   ],
   keys: [
-    ['Ctrl+1 … Ctrl+8', 'Buka alat di dock, urut dari atas'],
+    ['Ctrl+1 … Ctrl+9', 'Buka alat di dock, urut dari atas'],
     ['Ctrl+K', 'Palet perintah'],
     ['Ctrl+A', 'Pilih semua panel'],
     ['Ctrl+M', 'Minimalkan panel terpilih'],
@@ -105,6 +105,19 @@ export const HELP = [
       'Stop semua agent di bilah bawah menghentikan semuanya; Lanjutkan semua mengizinkan lagi.',
     ],
     buttons: ['Lanjutkan semua', 'Muat ulang log', 'Stop semua agent'],
+  },
+  {
+    id: 'workflow', title: 'Workflow',
+    intro: 'Rangkaian node yang menjalankan aksi di panel akun: bahan masuk, teks diolah, file diunggah, hasil ditunggu dan diunduh.',
+    steps: [
+      'Tekan Workflow baru, atau Dari templat untuk mulai dari contoh. Isi Bahan dan rekaman di tiap node.',
+      'Klik atau seret node dari kiri ke canvas. Tarik dari titik kanan satu node ke titik kiri node lain: hanya jenis yang sama yang bisa disambung.',
+      'Klik node untuk mengubah isiannya di kanan. Tekan Simpan: node yang belum lengkap ditandai dengan pesannya.',
+      'Jalankan, lalu centang akunnya. Node yang sedang dikerjakan disorot; Stop menghentikannya.',
+      'Jika gagal, Lanjutkan meneruskan dari node yang gagal tanpa mengulang yang sudah selesai.',
+      'Workflow juga bisa dijalankan dan dijadwalkan dari Tugas.',
+    ],
+    buttons: ['Workflow baru', 'Dari templat', 'Buka', 'Duplikat', 'Simpan', 'Jalankan', 'Stop', 'Lanjutkan', 'Hapus node', 'Jalankan workflow', 'Jadwalkan workflow'],
   },
   {
     id: 'chat', title: 'Obrolan agent',

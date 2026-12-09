@@ -209,6 +209,9 @@ pub struct Task {
     pub updated: u64,
     #[serde(default)]
     pub run: Option<Run>,
+    /// A workflow run's log per account, kept while the task can still resume.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<crate::workflow::run::Progress>,
 }
 
 /// What a task runs: `kind` "rekaman" (`target` a recording, in `accounts`), "data" (`target` a table) or
@@ -895,7 +898,7 @@ impl State {
         }
         let id = format!("t-{}", &new_id()?[..8]);
         let status = if run.is_some() { "dikerjakan" } else { "antre" };
-        self.tasks.push(Task { id: id.clone(), title: title.into(), account: account.map(str::to_string), status: status.into(), agent: None, result: None, created: now, updated: now, run });
+        self.tasks.push(Task { id: id.clone(), title: title.into(), account: account.map(str::to_string), status: status.into(), agent: None, result: None, created: now, updated: now, run, progress: None });
         Ok(id)
     }
 
@@ -941,6 +944,12 @@ impl State {
         let w = self.workflows.iter_mut().find(|w| w.id == id).ok_or("Workflow tidak ada.")?;
         (w.name, w.nodes, w.edges, w.updated) = (name, nodes, edges, now);
         Ok(())
+    }
+
+    /// A copy of a built-in template, the user's to change.
+    pub fn add_workflow_template(&mut self, template: &str, now: u64) -> Result<String, String> {
+        let w = crate::workflow::templates::template(template).ok_or("Templat tidak ada.")?;
+        self.push_workflow(&w.name, w.nodes, w.edges, now)
     }
 
     pub fn duplicate_workflow(&mut self, id: &str, now: u64) -> Result<String, String> {
@@ -1028,12 +1037,29 @@ impl State {
         left.map(|t| (t.status, t.result, t.updated) = ("gagal".into(), Some(reason.into()), now)).count()
     }
 
+    /// Runs the app was doing when it closed: failed, with their log kept, so Lanjutkan resumes them.
+    pub fn fail_interrupted_runs(&mut self, reason: &str, now: u64) -> usize {
+        let left = self.tasks.iter_mut().filter(|t| t.status == "dikerjakan" && t.run.is_some());
+        left.map(|t| (t.status, t.result, t.updated) = ("gagal".into(), Some(reason.into()), now)).count()
+    }
+
     /// Back into the queue, as new. A task the app runs starts again at once: the caller runs it.
     pub fn retry_task(&mut self, id: &str, now: u64) -> Result<Task, String> {
         let task = self.tasks.iter_mut().find(|t| t.id == id).ok_or_else(missing_task)?;
         let status = if task.run.is_some() { "dikerjakan" } else { "antre" };
+        // A failed run resumes at the node that failed; a finished one, asked for again, starts over.
+        if task.status == "selesai" {
+            task.progress = None;
+        }
         (task.status, task.agent, task.result, task.updated) = (status.into(), None, None, now);
         Ok(task.clone())
+    }
+
+    /// The run log of one account of a workflow task, saved after every node.
+    pub fn set_progress(&mut self, id: &str, account: &str, log: crate::workflow::run::Log) -> Result<(), String> {
+        let task = self.tasks.iter_mut().find(|t| t.id == id).ok_or_else(missing_task)?;
+        task.progress.get_or_insert_with(Default::default).accounts.insert(account.to_string(), log);
+        Ok(())
     }
 
     pub fn delete_task(&mut self, id: &str) -> Result<(), String> {
@@ -1897,5 +1923,44 @@ b", "a.example.org", ""),
     fn state_lama_tanpa_workflow() {
         let s: State = serde_json::from_str("{}").unwrap();
         assert!(s.workflows.is_empty());
+    }
+
+    #[test]
+    fn ulang_tugas_selesai_buang_catatan() {
+        let mut s = State::default();
+        let a = s.add_account(&site(), "A", "a.com", "").unwrap();
+        let id = s.add_workflow("Video", 1).unwrap();
+        let (nodes, edges) = valid_graph();
+        s.save_workflow(&id, "Video", nodes, edges, 2).unwrap();
+        let t = s.add_task("Video", None, Some(Run { kind: "workflow".into(), target: id, accounts: vec![a.clone()] }), 3).unwrap();
+        let mut log = crate::workflow::run::Log::default();
+        log.done.push(("a".into(), None));
+        s.set_progress(&t, &a, log.clone()).unwrap();
+        s.end_run(&t, false, "gagal", 4).unwrap();
+        s.retry_task(&t, 5).unwrap();
+        assert_eq!(s.tasks[0].progress.as_ref().unwrap().accounts[&a], log, "a failed run resumes");
+        s.end_run(&t, true, "selesai", 6).unwrap();
+        s.retry_task(&t, 7).unwrap();
+        assert_eq!(s.tasks[0].progress, None, "a finished run starts over");
+        assert!(s.set_progress("tidak-ada", &a, log).is_err());
+        assert!(!serde_json::to_string(&s.tasks[0]).unwrap().contains("progress"), "no key while empty");
+    }
+
+    #[test]
+    fn jalan_terputus_jadi_gagal_dan_bisa_dilanjutkan() {
+        let mut s = State::default();
+        let a = s.add_account(&site(), "A", "a.com", "").unwrap();
+        let id = s.add_workflow("Video", 1).unwrap();
+        let (nodes, edges) = valid_graph();
+        s.save_workflow(&id, "Video", nodes, edges, 2).unwrap();
+        let t = s.add_task("Video", None, Some(Run { kind: "workflow".into(), target: id, accounts: vec![a.clone()] }), 3).unwrap();
+        let mut log = crate::workflow::run::Log::default();
+        log.done.push(("a".into(), None));
+        s.set_progress(&t, &a, log.clone()).unwrap();
+        assert_eq!(s.tasks[0].status, "dikerjakan");
+        assert_eq!(s.fail_interrupted_runs("Aplikasi ditutup.", 4), 1);
+        assert_eq!((s.tasks[0].status.as_str(), s.tasks[0].result.as_deref()), ("gagal", Some("Aplikasi ditutup.")));
+        assert_eq!(s.tasks[0].progress.as_ref().unwrap().accounts[&a], log, "the log stays, so Lanjutkan resumes");
+        assert_eq!(s.fail_interrupted_runs("Aplikasi ditutup.", 5), 0);
     }
 }

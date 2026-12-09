@@ -18,7 +18,8 @@ macro_rules! handlers {
             commands::set_view, commands::save_slot, commands::load_slot, commands::place_panels, commands::sleep_panel,
             commands::wake_panel, commands::close_panel, commands::panel_action, commands::snapshot_panels, commands::reveal_download,
             commands::dismiss_notice, commands::stop_agents, commands::set_download_dir, commands::set_data_dir, commands::set_agent_settings, builtin::chat_send, builtin::chat_stop, builtin::chat_clear,
-            commands::resume_agents, commands::get_agent_log
+            commands::resume_agents, commands::get_agent_log,
+            commands::add_workflow, commands::add_workflow_template, commands::save_workflow, commands::duplicate_workflow, commands::delete_workflow, commands::run_workflow, commands::stop_workflow
         ]
     };
 }
@@ -38,6 +39,7 @@ mod accounts_io;
 mod secret;
 mod settings;
 mod sync;
+mod workflow;
 // The web engine: WebView2 on Windows; elsewhere a stand-in that refuses until the Android engine exists.
 #[cfg_attr(windows, path = "webview2.rs")]
 #[cfg_attr(not(windows), path = "engine_android.rs")]
@@ -176,6 +178,10 @@ pub fn run() {
     if store.state.tasks.iter().any(|t| t.status == "dikerjakan" && t.agent.as_deref() == Some(rj_core::agent_llm::AGENT)) {
         let now = agent::now();
         store.change(|s| Ok(s.fail_unfinished(rj_core::agent_llm::AGENT, "Aplikasi ditutup saat tugas berjalan.", now))).unwrap_or_else(|e| fail(&e));
+    }
+    if store.state.tasks.iter().any(|t| t.status == "dikerjakan" && t.run.is_some()) {
+        let now = agent::now();
+        store.change(|s| Ok(s.fail_interrupted_runs("Aplikasi ditutup saat tugas berjalan. Lanjutkan untuk meneruskan.", now))).unwrap_or_else(|e| fail(&e));
     }
 
     tauri::Builder::default()

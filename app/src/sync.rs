@@ -496,7 +496,20 @@ fn play_in(app: &AppHandle, account: &str, steps: &[Value], generation: u64) -> 
     }
     // Held for the whole run: no agent command starts in this panel while it plays.
     let shared = app.state::<Shared>();
-    let (Some(_hold), Some(view)) = (shared.gate.reserve(account), panels::webview(app, account)) else { return Err((1, "panel sedang dipakai agent")) };
+    let Some(_hold) = shared.gate.reserve(account) else { return Err((1, "panel sedang dipakai agent")) };
+    play_steps(app, account, steps, generation)
+}
+
+/// Play in a panel the caller already holds (a workflow's lease), so the hold is not taken a second time.
+pub fn play_held(app: &AppHandle, account: &str, steps: &[Value]) -> Result<(), (usize, &'static str)> {
+    if !matches!(panel_state(app, account), Panel::Awake) {
+        return Err((1, "panel belum terbuka atau ditidurkan"));
+    }
+    play_steps(app, account, steps, with(app, |s| s.playback))
+}
+
+fn play_steps(app: &AppHandle, account: &str, steps: &[Value], generation: u64) -> Result<(), (usize, &'static str)> {
+    let Some(view) = panels::webview(app, account) else { return Err((1, "panel belum terbuka atau ditidurkan")) };
     for (i, step) in steps.iter().enumerate() {
         let deadline = Instant::now() + STEP_WAIT;
         loop {

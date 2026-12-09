@@ -4,11 +4,11 @@ import { readFileSync } from 'node:fs';
 import { ABOUT, HELP, helpSection } from '../../app/web/src/help.js';
 
 const src = name => readFileSync(new URL(`../../app/web/src/${name}`, import.meta.url), 'utf8');
-const ui = ['App.jsx', 'Manager.jsx', 'controller.js'].map(src).join('\n');
+const ui = ['App.jsx', 'Manager.jsx', 'Workflow.jsx', 'controller.js'].map(src).join('\n');
 const tabs = [...src('App.jsx').match(/const TABS = \[(.*)\];/)[1].matchAll(/\['([a-z]+)', '([^']+)'\]/g)].map(m => [m[1], m[2]]);
 
 test('every dock tool has a help section titled with its exact name', () => {
-  assert.equal(tabs.length, 8);
+  assert.equal(tabs.length, 9);
   for (const [id, name] of tabs) assert.equal(HELP.find(s => s.id === id)?.title, name, id);
 });
 
