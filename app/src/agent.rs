@@ -115,7 +115,16 @@ fn manage(app: &AppHandle, shared: &Shared, id: &str, command: &Manage) -> Resul
     let _ops = panels::exclusive(&shared.ops);
     let done = json!({ "done": true });
     Ok(match command {
-        Manage::AddAccount { site, label, address, domains } => json!({ "panel": commands::create_account(shared, site, label, address, domains)? }),
+        // The first tab has the account's id.
+        Manage::AddAccount { label, site } => {
+            let id = commands::create_account(shared, site, label, "", "")?;
+            json!({ "account": id, "panel": id })
+        }
+        Manage::OpenTab { account, site } => json!({ "panel": panels::open_tab(app, account, site)? }),
+        Manage::CloseTab => {
+            panels::close_tab(app, id)?;
+            done
+        }
         Manage::DeleteAccount => json!({ "done": true, "session_data_removed": panels::delete(app, id)? }),
         // Logout ends the session of every tab of the account, also those the agent never asked for: that stays the user's choice.
         Manage::LogoutAccount if panels::tabs_of(app, id)?.len() > 1 => return Err("Akun panel ini punya beberapa tab yang ikut logout; logout hanya oleh user.".into()),

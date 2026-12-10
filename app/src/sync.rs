@@ -205,7 +205,7 @@ fn panel_state(app: &AppHandle, account: &str) -> Panel {
 /// An agent acts on this panel, or did a moment ago.
 fn agent_busy(app: &AppHandle, account: &str) -> bool {
     let shared = app.state::<Shared>();
-    if shared.gate.status(account).agent.is_some() {
+    if shared.gate.status(account, account).agent.is_some() { // only the panel's own reservation is read
         return true;
     }
     let live = lock(&shared.live);

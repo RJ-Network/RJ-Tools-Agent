@@ -43,7 +43,7 @@ pub async fn get_state(app: AppHandle, shared: State<'_, Shared>) -> R<Value> {
                 "live": panel.is_some(), "asleep": panel.is_some_and(|p| p.asleep),
                 "origin": panel.map_or_else(|| module.and_then(|m| tauri::Url::parse(&m.start_url).ok()).map(|u| policy::origin(&u)).unwrap_or_default(), |p| p.origin.clone()),
                 "popup": panel.and_then(|p| p.popup.as_ref()).map(policy::origin),
-                "agent": agent_info(&shared, &t.id),
+                "agent": agent_info(&shared, &t.id, &a.id),
             })
         })
         .collect();
@@ -95,8 +95,8 @@ fn session_id(profile: &str) -> &str {
 }
 
 /// What the shell shows about agent activity on one account.
-fn agent_info(shared: &Shared, panel: &str) -> Value {
-    let status = shared.gate.status(panel);
+fn agent_info(shared: &Shared, panel: &str, account: &str) -> Value {
+    let status = shared.gate.status(panel, account);
     json!({ "busy": status.agent, "stopped": status.stopped, "needsUser": status.needs_user })
 }
 
@@ -109,6 +109,8 @@ fn adapter_path() -> String {
 /// full disk cannot keep an agent running. Never waits for another lifecycle command.
 #[tauri::command]
 pub async fn stop_agents(app: AppHandle, shared: State<'_, Shared>, account: Option<String>) -> R<()> {
+    // Stop is the account's, whichever of its tabs the shell names.
+    let account = account.map(|id| lock(&shared.store).state.account(&id).map_or(id, |a| a.id.clone()));
     match &account {
         Some(id) => shared.gate.stop(id),
         None => {
@@ -133,6 +135,7 @@ pub async fn stop_agents(app: AppHandle, shared: State<'_, Shared>, account: Opt
 /// With no account: lifts "stop all" and every per-account Stop.
 #[tauri::command]
 pub async fn resume_agents(app: AppHandle, shared: State<'_, Shared>, account: Option<String>) -> R<()> {
+    let account = account.map(|id| lock(&shared.store).state.account(&id).map_or(id, |a| a.id.clone()));
     if account.is_some() && shared.gate.all_stopped() {
         return Err("Semua agent sedang dihentikan. Tekan Lanjutkan semua di tab Agent.".into());
     }

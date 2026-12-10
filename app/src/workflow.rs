@@ -51,7 +51,7 @@ fn deleted(shared: &Shared, task: &str) -> bool {
 
 impl Ctx<'_> {
     fn cancelled(&self) -> bool {
-        STOP.load(Ordering::SeqCst) != self.generation || self.shared.gate.is_stopped(self.account) || deleted(self.shared, self.task)
+        STOP.load(Ordering::SeqCst) != self.generation || lock(&self.shared.store).state.account(self.account).is_ok_and(|a| self.shared.gate.is_stopped(&a.id)) || deleted(self.shared, self.task)
     }
 
     /// Sleep in short slices, so Stop ends a long wait at once.
