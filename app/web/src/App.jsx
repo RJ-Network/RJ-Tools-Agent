@@ -147,6 +147,13 @@ function CategoryBar({ categories, accounts, selected }) {
   );
 }
 
+/** The tabs grouped per account, in list order. */
+const perAccount = tabs => {
+  const all = new Map();
+  for (const t of tabs) all.set(t.account, [...(all.get(t.account) ?? []), t]);
+  return [...all.values()];
+};
+
 function Accounts({ state }) {
   const list = useRef(null);
   const loaded = Boolean(state);
@@ -158,26 +165,35 @@ function Accounts({ state }) {
   const shown = new Set(state ? G.shownIds(state.view) : []);
   const query = ui.search.trim().toLowerCase();
   const count = test => accounts.filter(test).length;
-  const found = accounts.filter(a => !query || `${a.label} ${a.origin} ${a.siteName}`.toLowerCase().includes(query));
+  // One row per account; an account is found when any of its tabs matches.
+  const found = perAccount(accounts).filter(tabs => !query || tabs.some(a => `${a.label} ${a.origin} ${a.siteName}`.toLowerCase().includes(query)));
   const groups = categories.length
     ? [...categories, { id: null, name: 'Tanpa kategori' }]
         .filter(c => filter === 'all' || (filter === 'uncategorized' ? c.id === null : c.id === filter))
-        .map(c => ({ ...c, items: found.filter(a => (a.category ?? null) === c.id) }))
+        .map(c => ({ ...c, items: found.filter(tabs => (tabs[0].category ?? null) === c.id) }))
         .filter(g => g.items.length)
-    : [{ id: null, name: '', items: found.filter(a => filter !== 'uncategorized' || (a.category ?? null) === null) }].filter(g => g.items.length);
-  const listed = groups.map(g => g.items.map(a => a.id).join()).join('|');
+    : [{ id: null, name: '', items: found.filter(tabs => filter !== 'uncategorized' || (tabs[0].category ?? null) === null) }].filter(g => g.items.length);
+  const listed = groups.map(g => g.items.map(tabs => tabs.map(a => a.id).join('+')).join()).join('|');
   useLayoutEffect(() => { if (loaded && ui.tab === 'accounts') revealList([...list.current.querySelectorAll('.section-label, li, :scope > p')].slice(0, 14), { x: -10, y: 0, stagger: 0.03 }); }, [loaded, ui.tab, ui.category, listed]);
   useLayoutEffect(() => { const open = list.current.querySelector('li.open .detail__clip'); if (open) revealList([open.firstElementChild, ...open.querySelectorAll('.menu__item, .menu__sep')], { y: 12 }); }, [ui.openRow]);
-  const row = a => {
+  const row = tabs => {
+    // The row stands for the tab on screen, else an open one, else the first: its status and its menu.
+    const a = tabs.find(t => shown.has(t.id)) ?? tabs.find(t => t.live) ?? tabs[0];
     const now = status(a, shown), open = PHONE ? ui.openRow === a.id : ui.menu?.kind === 'row' && ui.menu.id === a.id, sync = syncInfo(state, a.id);
     const [text, tone] = a.live ? pill(a) : ['Tersimpan', 'plain'];
+    const sites = tabs.map(t => t.siteName).join(', ');
     return (
-      <li className={open && PHONE ? 'open' : ''} data-account={a.id} data-st={STATUS_KEY[now]} key={a.id}>
-        <button type="button" className="sitem" title={`${a.label} · ${a.siteName} · ${now}`} data-do="row" data-id={a.id} aria-expanded={open} aria-haspopup={PHONE ? undefined : 'menu'} aria-label={`${a.label}, ${text}. Tindakan akun`}>
+      <li className={open && PHONE ? 'open' : ''} data-account={a.id} data-st={STATUS_KEY[now]} key={a.account}>
+        <button type="button" className="sitem" title={`${a.label} · ${sites} · ${now}`} data-do="row" data-id={a.id} aria-expanded={open} aria-haspopup={PHONE ? undefined : 'menu'} aria-label={`${a.label}, ${text}. Tindakan akun`}>
           <Tile account={a} accounts={accounts} />
-          <span className="cell__text meta"><b>{a.label}</b><small className="sitem__sub">{a.siteName}</small>{sync && <span className={`sync-chip sync-chip--${sync.tone}`}>{sync.label}</span>}</span>
+          <span className="cell__text meta"><b>{a.label}</b><small className="sitem__sub">{tabs.length > 1 ? `${tabs.length} platform` : a.siteName}</small>{sync && <span className={`sync-chip sync-chip--${sync.tone}`}>{sync.label}</span>}</span>
           <span className={`pill pill--${tone} sitem__pill`}>{text}</span>
         </button>
+        {tabs.length > 1 && (
+          <div className="sitem__tabs" role="group" aria-label={`Platform ${a.label}`}>
+            {tabs.map(t => <button type="button" className="chip chip--tab" data-do="show" data-id={t.id} aria-pressed={shown.has(t.id)} title={`Tampilkan ${t.siteName}`} key={t.id}>{t.siteName}</button>)}
+          </div>
+        )}
         <div className="detail">
           <div className="detail__clip">
             <p className="muted">{`${a.siteName} · ${a.origin} · ${now}`}</p>

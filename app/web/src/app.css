@@ -79,6 +79,9 @@ body.rail-mini .shell { grid-template-columns: 72px 72px minmax(0, 1fr); }
 .sitem { display: flex; align-items: center; gap: 10px; min-width: 0; width: 100%; min-height: 46px; padding: 4px 8px 4px 6px; border-radius: 14px; text-align: left; transition: background-color .2s var(--ease), transform .12s var(--ease); }
 .sitem:hover { background: var(--card-2); }
 .sitem .meta { flex: 1; }
+/* An account with several platforms: one chip per tab, pressed when it is on screen. A click shows that tab. */
+.sitem__tabs { display: flex; flex-wrap: wrap; gap: 4px; padding: 0 8px 6px 14px; }
+.chip--tab { height: 22px; padding: 0 8px; font-size: 11.5px; }
 .sel-check { width: 18px; height: 18px; border-radius: 5px; flex: none; opacity: .72; transition: opacity .15s var(--ease), background-color .15s var(--ease), box-shadow .15s var(--ease); }
 .sel-check svg { width: 12px; height: 12px; }
 .top-row:hover .sel-check, .sel-check[aria-checked="true"], .sel-check:focus-visible { opacity: 1; }
@@ -142,7 +145,7 @@ li[data-st="tidur"] .dot { background: var(--muted); border-color: transparent; 
 body:not(.rail-mini) .sitem .tile { display: none; }
 .side__add { flex: none; justify-content: center; gap: 6px; width: 100%; }
 body.rail-mini:not([data-room]) .side { padding: 12px 8px; }
-body.rail-mini:not([data-room]) :is(#counts, .search-wrap, .catbar, #accounts .section-label, .sitem .meta, .sitem__pill, #accounts .detail, .side__add > span) { display: none !important; }
+body.rail-mini:not([data-room]) :is(#counts, .search-wrap, .catbar, #accounts .section-label, .sitem .meta, .sitem__pill, .sitem__tabs, #accounts .detail, .side__add > span) { display: none !important; }
 body.rail-mini:not([data-room]) .sitem { justify-content: center; padding: 5px 0; }
 body.rail-mini:not([data-room]) .side__add { padding: 0; }
 
