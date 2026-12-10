@@ -1318,9 +1318,17 @@ const actions = {
       submit: async v => {
         const id = await invoke('open_tab', { id: a.id, site: v.site });
         await refresh();
-        // Opened from a panel: the new tab shows in that cell at once.
-        if (ui.state.view.panels.includes(a.id)) await actions.tab(account(id), id, { from: a.id });
-        say('Tab dibuka di akun ini.');
+        // Opened from a panel: the new tab opens right beside it, both in view. A full grid has no room for
+        // another cell, so there the new tab takes this cell's place.
+        const view = ui.state.view;
+        if (!view.panels.includes(a.id)) return say('Tab dibuka di akun ini.');
+        const full = view.panels.length >= ui.state.maxInGrid;
+        if (full) {
+          entering.set(id, { start: -Infinity, offset: 0 }); // the cell stays where it is: no deal-in
+          ui.tabSlide = { account: a.account, from: a.id };
+        }
+        await setView(G.openBeside(view, a.id, id, ui.state.maxInGrid), { glide: !full });
+        say(full ? 'Tab dibuka di panel ini (grid penuh).' : 'Tab dibuka di samping panel ini.');
       },
     });
   },
