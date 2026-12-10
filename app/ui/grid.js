@@ -83,3 +83,24 @@ export function show(view, id, max) {
 export function hide(view, id) {
   return { ...view, panels: view.panels.filter(p => p !== id), maximized: view.maximized === id ? null : view.maximized };
 }
+
+/** Show tab `to` in the cell of `from` (another tab of the same account). The tab that leaves the cell stays alive,
+ *  hidden: its page is not loaded again. A tab that already has a cell of its own keeps it. */
+export function switchTab(view, from, to) {
+  if (from === to || view.panels.includes(to) || !view.panels.includes(from)) return view;
+  return { ...view, panels: view.panels.map(p => (p === from ? to : p)), maximized: view.maximized === from ? to : view.maximized };
+}
+
+/** "Keluarkan jadi panel": `tab` gets a cell of its own right after the cell of `next`. "Gabungkan kembali" is `hide`. */
+export function popOut(view, next, tab, max) {
+  if (view.panels.includes(tab)) return view;
+  if (view.panels.length >= max) throw new Error(`Grid penuh (paling banyak ${max} panel). Sembunyikan satu dulu.`);
+  const at = view.panels.indexOf(next) + 1 || view.panels.length;
+  return { ...view, panels: [...view.panels.slice(0, at), tab, ...view.panels.slice(at)], maximized: null };
+}
+
+/** A tab just opened from the cell of `from`: a cell of its own right beside it, so both stay in view. Only when the
+ *  grid is full does it take over that cell (the tab it replaces stays alive, hidden). */
+export function openBeside(view, from, tab, max) {
+  return view.panels.length < max ? popOut(view, from, tab, max) : switchTab(view, from, tab);
+}

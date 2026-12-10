@@ -82,3 +82,22 @@ test('custom:N gives N equal columns, N 1..9 only', () => {
   }
   assert.equal(G.isPreset('2x2'), true);
 });
+
+test('tabs: switching swaps the id in the cell, pop out adds a cell next to it, merge back hides it', () => {
+  const v = view({ panels: ['a', 'b'], maximized: 'a' });
+  assert.deepEqual(G.switchTab(v, 'a', 'a2'), view({ panels: ['a2', 'b'], maximized: 'a2' }));
+  assert.equal(G.switchTab(v, 'a', 'b'), v, 'a tab with its own cell keeps it');
+  assert.equal(G.switchTab(v, 'x', 'a2'), v, 'no cell to switch in');
+  assert.deepEqual(G.popOut(view({ panels: ['a', 'b'] }), 'a', 'a2', 9).panels, ['a', 'a2', 'b']);
+  assert.deepEqual(G.popOut(view({ panels: ['a', 'b'] }), 'x', 'a2', 9).panels, ['a', 'b', 'a2']);
+  assert.throws(() => G.popOut(view({ panels: ['a', 'b'] }), 'a', 'a2', 2), /Grid penuh/);
+  const out = G.popOut(view({ panels: ['a', 'b'] }), 'a', 'a2', 9);
+  assert.deepEqual(G.hide(out, 'a2').panels, ['a', 'b']);
+  assert.equal(new Set(out.panels).size, out.panels.length, 'one cell per tab');
+});
+
+test('a tab opened from a cell gets its own cell beside it; only a full grid swaps it in', () => {
+  const v = view({ panels: ['a', 'b'] });
+  assert.deepEqual(G.openBeside(v, 'a', 'a2', 9).panels, ['a', 'a2', 'b'], 'both stay in view');
+  assert.deepEqual(G.openBeside(v, 'a', 'a2', 2).panels, ['a2', 'b'], 'full grid: takes the cell');
+});
