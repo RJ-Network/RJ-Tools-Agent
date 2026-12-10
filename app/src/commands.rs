@@ -39,6 +39,7 @@ pub async fn get_state(app: AppHandle, shared: State<'_, Shared>) -> R<Value> {
                 "id": a.id, "label": a.label, "username": a.username, "hasPassword": a.secret.is_some(), "category": a.category, "site": a.site, "siteName": site, "domains": a.domains,
                 // Changes when logout gives the account a fresh profile: a cached picture of the old session must not be shown.
                 "sessionId": session_id(&a.profile),
+                "sharedWith": data.accounts.iter().filter(|o| o.profile == a.profile && o.id != a.id).map(|o| o.id.as_str()).collect::<Vec<_>>(),
                 "live": panel.is_some(), "asleep": panel.is_some_and(|p| p.asleep),
                 "origin": panel.map_or_else(|| tauri::Url::parse(&a.start_url).map(|u| policy::origin(&u)).unwrap_or_default(), |p| p.origin.clone()),
                 "popup": panel.and_then(|p| p.popup.as_ref()).map(policy::origin),
@@ -1115,6 +1116,24 @@ pub async fn set_account_category(shared: State<'_, Shared>, id: String, categor
 pub async fn logout_account(app: AppHandle, shared: State<'_, Shared>, id: String) -> R<bool> {
     let _ops = panels::exclusive(&shared.ops);
     panels::logout(&app, &id)
+}
+
+#[tauri::command]
+pub async fn share_session(app: AppHandle, shared: State<'_, Shared>, id: String, from: String) -> R<bool> {
+    let _ops = panels::exclusive(&shared.ops);
+    panels::share(&app, &id, &from)
+}
+
+#[tauri::command]
+pub async fn unshare_session(app: AppHandle, shared: State<'_, Shared>, id: String) -> R<()> {
+    let _ops = panels::exclusive(&shared.ops);
+    panels::unshare(&app, &id)
+}
+
+#[tauri::command]
+pub async fn share_by_email(app: AppHandle, shared: State<'_, Shared>, site: String) -> R<Value> {
+    let _ops = panels::exclusive(&shared.ops);
+    panels::share_by_email(&app, &site)
 }
 
 #[tauri::command]

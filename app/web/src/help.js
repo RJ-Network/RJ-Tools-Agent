@@ -32,8 +32,10 @@ export const HELP = [
       'Pilih beberapa panel dengan Pilih panel atau Ctrl+A, lalu tekan Kendali bersama: ketikan dan klik di satu panel ikut di panel lain.',
       'Tidurkan panel yang jarang dipakai untuk menghemat memori, lalu Bangunkan saat perlu.',
       'Kelola akun membuka daftar semua akun: ubah nama dan kategori, Buat banyak akun, Impor, atau Ekspor.',
+      'Satu email di beberapa platform? Pakai sesi akun lain: akun memakai login akun yang dipilih, jadi cukup login sekali. Satu sesi hanya untuk satu akun per platform; Logout melepas semua akun yang berbagi sesi itu.',
+      'Gabungkan sesi per email (palet perintah) melakukannya sekaligus untuk akun yang email atau username-nya sama. Pisahkan sesi memberi akun sesinya sendiri lagi.',
     ],
-    buttons: ['Tambah akun', 'Tata letak', 'Kelola akun', 'Pilih panel', 'Kendali bersama', 'Tidurkan', 'Bangunkan', 'Impor cookie', 'Minimalkan', 'Pulihkan', 'Tutup panel', 'Ganti nama', 'Pindah kategori', 'Logout', 'Hapus', 'Stop agent', 'Lanjutkan agent', 'Buat banyak akun'],
+    buttons: ['Tambah akun', 'Tata letak', 'Kelola akun', 'Pilih panel', 'Kendali bersama', 'Tidurkan', 'Bangunkan', 'Impor cookie', 'Minimalkan', 'Pulihkan', 'Tutup panel', 'Ganti nama', 'Pindah kategori', 'Pakai sesi akun lain', 'Pisahkan sesi', 'Logout', 'Hapus', 'Stop agent', 'Lanjutkan agent', 'Buat banyak akun'],
   },
   {
     id: 'sites', title: 'Platform',

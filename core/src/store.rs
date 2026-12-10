@@ -564,6 +564,10 @@ impl State {
                 if busy(id) {
                     return Err("Panel masih terbuka. Tutup dulu.".to_string());
                 }
+                let profile = self.account(id)?.profile.clone();
+                if self.accounts.iter().any(|o| o.id != *id && o.profile == profile && o.site == m.id) {
+                    return Err("Akun lain yang berbagi sesi ini sudah di platform itu. Pisahkan sesinya dulu.".to_string());
+                }
                 let a = self.account_mut(id)?;
                 (a.site, a.start_url, a.domains) = (m.id.clone(), m.start_url.clone(), m.domains.clone());
                 Ok(())
@@ -1086,19 +1090,75 @@ impl State {
         Ok(())
     }
 
-    /// Logout: give the account a fresh profile and queue the old one for deletion.
+    /// Logout: the account, and every account sharing its session, get one fresh profile; the old one is
+    /// queued for deletion. Sharers stay together, now logged out.
     pub fn reset_profile(&mut self, id: &str) -> Result<(), String> {
-        let fresh = new_id()?;
-        let account = self.account_mut(id)?;
-        let old = std::mem::replace(&mut account.profile, fresh);
+        let (old, fresh) = (self.account(id)?.profile.clone(), new_id()?);
+        for a in self.accounts.iter_mut().filter(|a| a.profile == old) {
+            a.profile = fresh.clone();
+        }
         self.trash.push(old);
         Ok(())
+    }
+
+    /// The accounts that use `profile`, so share one login session.
+    pub fn sharers(&self, profile: &str) -> Vec<String> {
+        self.accounts.iter().filter(|a| a.profile == profile).map(|a| a.id.clone()).collect()
+    }
+
+    /// Let `id` use the session of `from`. A profile holds one login per site, so two accounts of one
+    /// platform never share. The old profile of `id` is queued for deletion once no account uses it.
+    pub fn share_profile(&mut self, id: &str, from: &str) -> Result<(), String> {
+        if id == from {
+            return Err("Pilih akun lain sebagai sumber sesi.".into());
+        }
+        let (target, site) = (self.account(from)?.profile.clone(), self.account(id)?.site.clone());
+        if self.account(id)?.profile == target {
+            return Ok(());
+        }
+        if let Some(clash) = self.accounts.iter().find(|a| a.profile == target && a.site == site) {
+            return Err(format!("Akun {} di platform yang sama sudah memakai sesi itu. Satu sesi hanya untuk satu akun per platform.", clash.label));
+        }
+        let old = std::mem::replace(&mut self.account_mut(id)?.profile, target);
+        self.drop_if_unused(old);
+        Ok(())
+    }
+
+    /// Give `id` its own new, empty session; the accounts it shared with keep theirs.
+    pub fn unshare_profile(&mut self, id: &str) -> Result<(), String> {
+        if self.sharers(&self.account(id)?.profile).len() < 2 {
+            return Err("Akun ini tidak berbagi sesi.".into());
+        }
+        self.account_mut(id)?.profile = new_id()?;
+        Ok(())
+    }
+
+    /// Pairs (account, source) for "share by email": each account with the same username as an account on
+    /// `module`, on another platform and not sharing yet, takes that account's session.
+    pub fn username_matches(&self, module: &str) -> Vec<(String, String)> {
+        let key = |a: &Account| a.username.as_deref().map(|u| u.trim().to_lowercase()).filter(|u| !u.is_empty());
+        let mut pairs: Vec<(String, String)> = Vec::new();
+        for source in self.accounts.iter().filter(|a| a.site == module) {
+            let Some(name) = key(source) else { continue };
+            for other in self.accounts.iter().filter(|a| a.site != module && a.profile != source.profile && key(a).as_deref() == Some(name.as_str())) {
+                if !pairs.iter().any(|(id, _)| *id == other.id) {
+                    pairs.push((other.id.clone(), source.id.clone()));
+                }
+            }
+        }
+        pairs
+    }
+
+    fn drop_if_unused(&mut self, profile: String) {
+        if !self.accounts.iter().any(|a| a.profile == profile) {
+            self.trash.push(profile);
+        }
     }
 
     pub fn delete_account(&mut self, id: &str) -> Result<(), String> {
         let profile = self.account(id)?.profile.clone();
         self.accounts.retain(|a| a.id != id);
-        self.trash.push(profile);
+        self.drop_if_unused(profile);
         self.stopped.retain(|a| a != id);
         for view in std::iter::once(&mut self.view).chain(self.slots.iter_mut().flatten()) {
             view.panels.retain(|p| p != id);
@@ -1397,6 +1457,45 @@ mod tests {
         fixed.start_url = Some("http://127.0.0.1:8791/panel.html".into());
         let id = s.add_account(&fixed, "A", "https://evil.example", "evil.example").unwrap();
         assert_eq!(s.account(&id).unwrap().start_url, "http://127.0.0.1:8791/panel.html");
+    }
+
+    #[test]
+    fn shared_session_rules() {
+        let mut s = State::default();
+        let mut flow = site();
+        flow.id = "flow".into();
+        let muse = s.add_account(&site(), "Muse", "a.com", "").unwrap();
+        let muse2 = s.add_account(&site(), "Muse 2", "a.com", "").unwrap();
+        let g = s.add_account(&flow, "Flow", "b.com", "").unwrap();
+        for id in [&muse, &g] {
+            s.set_credentials(id, Some("Saya@Contoh.com"), None).unwrap();
+        }
+        // Same username on another platform: suggested once, from the chosen platform.
+        assert_eq!(s.username_matches("flow"), [(muse.clone(), g.clone())]);
+        let muse_old = s.account(&muse).unwrap().profile.clone();
+        s.share_profile(&muse, &g).unwrap();
+        let shared = s.account(&g).unwrap().profile.clone();
+        assert_eq!(s.account(&muse).unwrap().profile, shared);
+        assert_eq!(s.trash, [muse_old]); // nobody uses the old session any more
+        assert!(s.username_matches("flow").is_empty());
+        // One login per site: a second account of the same platform is refused.
+        assert!(s.share_profile(&muse2, &g).unwrap_err().contains("platform yang sama"));
+        s.modules.push(Module { id: "generic".into(), name: "Umum".into(), start_url: "https://a.com/".into(), domains: vec!["a.com".into()], ..Default::default() });
+        assert!(s.change_platform(&[g.clone()], "generic", &|_| false).unwrap()[0].is_err());
+        // Logout moves both to one fresh session; delete keeps a session that is still used.
+        s.reset_profile(&g).unwrap();
+        let fresh = s.account(&g).unwrap().profile.clone();
+        assert!(fresh != shared && s.account(&muse).unwrap().profile == fresh && s.trash.ends_with(&[shared]));
+        let before = s.trash.len();
+        s.delete_account(&g).unwrap();
+        assert_eq!((s.trash.len(), s.account(&muse).unwrap().profile.clone()), (before, fresh.clone()));
+        // Unshare: only an account that shares can leave, and the others keep theirs.
+        assert!(s.unshare_profile(&muse).is_err());
+        let g2 = s.add_account(&flow, "Flow 2", "b.com", "").unwrap();
+        s.share_profile(&g2, &muse).unwrap();
+        s.unshare_profile(&g2).unwrap();
+        assert!(s.account(&g2).unwrap().profile != fresh && s.account(&muse).unwrap().profile == fresh);
+        assert!(s.share_profile(&muse, &muse).is_err());
     }
 
     #[test]
