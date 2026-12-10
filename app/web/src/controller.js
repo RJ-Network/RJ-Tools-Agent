@@ -1,6 +1,7 @@
 // Panel controller, ported from the old app.js. React draws from `ui`; this module owns everything that has
 // to stay in step with the native web panels: freezing to still pictures, placement, glides and drags.
 import * as G from '../../ui/grid.js';
+import * as A from '../../ui/accounts.js';
 import { gsap } from 'gsap';
 import { Flip } from 'gsap/Flip';
 import { dealCards, motionDur, shake } from './demo/motion';
@@ -29,6 +30,7 @@ export const ui = {
   matView: 'semua',    // Bahan: semua, teks, file or kumpulan
   pick: {},            // the item open in a list-and-detail room, by room: { sites, scripts, data }
   openRow: null,
+  stackOpen: null, // the one account whose platform list is open under its row (PC)
   platform: '',      // the sidebar's platform filter: '' or a platform id
   category: 'all',   // the sidebar filter: 'all', 'uncategorized', or a category id
   chat: false,       // the Obrolan agent panel is open
@@ -1293,8 +1295,9 @@ const actions = {
   filter: (_, id) => update({ category: id }),
   'platform-menu': () => toggleMenu({ kind: 'platform', anchor: '#platform-filter', value: $('platform-filter').value }),
   'platform-filter': (_, id) => update({ platform: id }),
-  platforms: (_, id) => toggleMenu({ kind: 'platforms', id, anchor: `#accounts li[data-account="${id}"] .picon-more` }),
-  // A platform icon: shown in the cell of its account when one is on screen (no reload), else a cell of its own.
+  'clear-filters': () => update({ category: 'all', platform: '' }),
+  stack: (_, id) => update({ stackOpen: A.toggleOpen(ui.stackOpen, id) }),
+  // A platform in an account's list: shown in the cell of its account when one is on screen (no reload), else a cell of its own.
   'platform-show': (t, id) => {
     const from = ui.state.view.panels.find(p => p !== id && t.tabs.includes(p));
     return ui.state.view.panels.includes(id) || !from ? actions.show(t) : actions.tab(t, id, { from });
@@ -1485,15 +1488,34 @@ function onContextMenu(event) {
   event.preventDefault();
   const row = event.target.closest?.('#accounts li[data-account]');
   const card = event.target.closest?.('#grid .card[data-account]');
-  // A row's right click lists the account's platforms ("+N" menu); the row's own click keeps the account actions.
-  if (row && !PHONE && account(row.dataset.account)) return openContextMenu(row.dataset.account, event.clientX, event.clientY, 'platforms').catch(problem);
   const tab = event.target.closest?.('.tabs [role="tab"]');
   const id = tab?.dataset.id ?? row?.dataset.account ?? card?.dataset.account;
   if (!id || !account(id)) {
     if (ui.menu) closeMenu();
     return;
   }
-  openContextMenu(id, event.clientX, event.clientY).catch(problem);
+  // Shift+F10 or the menu key has no pointer: open the menu at the element.
+  let { clientX: x, clientY: y } = event;
+  if (!x && !y) ({ left: x, bottom: y } = event.target.getBoundingClientRect());
+  openContextMenu(id, x, y).catch(problem);
+}
+
+/** The account list: ↑↓ move between rows, → opens the row's platform list, ← and Esc close it. */
+function accountsKey(event) {
+  if (PHONE || ui.menu || $('dialog').open || event.ctrlKey || event.altKey || event.metaKey) return false;
+  const li = event.target.closest?.('#accounts li.srow');
+  if (!li) return false;
+  const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
+  if (step && event.target.classList.contains('sitem')) {
+    const rows = [...document.querySelectorAll('#accounts li.srow .sitem')];
+    rows[rows.indexOf(event.target) + step]?.focus();
+  } else if (event.key === 'ArrowRight' && !ui.mini) update({ stackOpen: li.dataset.acct });
+  else if ((event.key === 'ArrowLeft' || event.key === 'Escape') && ui.stackOpen) {
+    update({ stackOpen: null });
+    if (event.target.closest('.plist')) li.querySelector('.sitem').focus();
+  } else return false;
+  event.preventDefault();
+  return true;
 }
 
 // ---------- keyboard and pointer: reorder, resize and marquee block-select ----------
@@ -1521,6 +1543,7 @@ async function onKeyDown(event) {
     try { await shortcut(); } catch (error) { problem(error); }
     return;
   }
+  if (accountsKey(event)) return;
   if (ui.menu && event.key === 'Escape') { event.preventDefault(); return closeMenu({ focus: ui.menu.kind !== 'context' }); }
   if (!ui.menu && !$('dialog').open && ui.selected.size > 0 && event.key === 'Escape') {
     event.preventDefault();
