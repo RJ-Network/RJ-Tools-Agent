@@ -530,10 +530,53 @@ pub fn action(app: &AppHandle, account: &str, action: &str) -> Result<(), String
 /// Returns false when old session data is still on disk: it stays queued, the shell shows a lasting
 /// warning, and nobody may claim the data is gone.
 pub fn logout(app: &AppHandle, account: &str) -> Result<bool, String> {
-    sync::account_removed(app, account);
-    close(app, account)?;
+    // Every account sharing the session logs out with it: their panels hold the profile open.
+    for id in &sharers(app, account)? {
+        sync::account_removed(app, id);
+        close(app, id)?;
+    }
     lock(&app.state::<Shared>().store).change(|s| s.reset_profile(account))?;
     Ok(empty_trash(app).is_ok())
+}
+
+/// The accounts sharing `account`'s session, itself included.
+pub fn sharers(app: &AppHandle, account: &str) -> Result<Vec<String>, String> {
+    let shared = app.state::<Shared>();
+    let store = lock(&shared.store);
+    Ok(store.state.sharers(&store.state.account(account)?.profile))
+}
+
+/// Let `account` use the session of `from`. Its panel closes: it reopens in the shared profile.
+/// Same return value as `logout`.
+pub fn share(app: &AppHandle, account: &str, from: &str) -> Result<bool, String> {
+    sync::account_removed(app, account);
+    close(app, account)?;
+    lock(&app.state::<Shared>().store).change(|s| s.share_profile(account, from))?;
+    Ok(empty_trash(app).is_ok())
+}
+
+/// Give `account` its own new, empty session again.
+pub fn unshare(app: &AppHandle, account: &str) -> Result<(), String> {
+    sync::account_removed(app, account);
+    close(app, account)?;
+    lock(&app.state::<Shared>().store).change(|s| s.unshare_profile(account))
+}
+
+/// Accounts with the same username as an account on `module` take its session. Returns
+/// `{ shared, failed, sessionsRemain }`; one refused account never stops the others.
+pub fn share_by_email(app: &AppHandle, module: &str) -> Result<serde_json::Value, String> {
+    let pairs = lock(&app.state::<Shared>().store).state.username_matches(module);
+    let (mut shared, mut failed) = (0, Vec::new());
+    for (id, from) in &pairs {
+        sync::account_removed(app, id);
+        close(app, id)?;
+        match lock(&app.state::<Shared>().store).change(|s| s.share_profile(id, from)) {
+            Ok(()) => shared += 1,
+            Err(e) => failed.push(e),
+        }
+    }
+    let sessions_remain = empty_trash(app).is_err();
+    Ok(serde_json::json!({ "shared": shared, "failed": failed, "sessionsRemain": sessions_remain }))
 }
 
 /// Same return value as `logout`.
