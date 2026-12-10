@@ -1305,9 +1305,38 @@ const actions = {
     title: `Ganti nama: ${a.label}`, ok: 'Simpan', fields: [{ name: 'label', label: 'Nama baru', value: a.label, max: 60 }],
     submit: async v => { await invoke('rename_account', { id: a.id, label: v.label }); say('Nama diganti.'); },
   }),
+  'share-session': a => {
+    const others = ui.state.accounts.filter(o => o.id !== a.id && o.site !== a.site && !(a.sharedWith ?? []).includes(o.id));
+    if (!others.length) return problem('Tidak ada akun di platform lain untuk diambil sesinya.');
+    const same = others.find(o => a.username && o.username?.toLowerCase() === a.username.toLowerCase());
+    return ask({
+      title: `Pakai sesi akun lain: ${a.label}`, ok: 'Pakai sesi',
+      text: 'Akun ini memakai profil (cookie dan login) akun yang dipilih, jadi cukup login sekali. Panelnya ditutup dan sesinya sendiri dihapus dari PC. Satu sesi hanya untuk satu akun per platform.',
+      fields: [{ name: 'from', label: 'Ambil sesi dari', value: same?.id ?? others[0].id, options: others.map(o => ({ value: o.id, label: `${o.label} · ${o.siteName}${o.username ? ` · ${o.username}` : ''}` })) }],
+      submit: async v => {
+        const gone = await invoke('share_session', { id: a.id, from: v.from });
+        forgetStill(a.id);
+        say(gone ? 'Akun memakai sesi bersama.' : 'Akun memakai sesi bersama, tetapi data sesi lamanya belum terhapus seluruhnya.');
+      },
+    });
+  },
+  'unshare-session': a => ask({
+    title: `Pisahkan sesi: ${a.label}?`, ok: 'Pisahkan',
+    text: 'Akun ini mendapat sesi baru yang kosong dan harus login lagi. Akun lain tetap memakai sesi bersama.',
+    submit: async () => { await invoke('unshare_session', { id: a.id }); forgetStill(a.id); say('Sesi dipisahkan.'); },
+  }),
+  'share-by-email': () => ask({
+    title: 'Gabungkan sesi per email', ok: 'Gabungkan',
+    text: 'Akun di platform lain dengan email atau username yang sama dengan akun di platform sumber memakai sesi akun itu. Panel akun yang berubah ditutup, dan sesi lamanya dihapus dari PC. Akun tanpa email tidak tersentuh.',
+    fields: [{ name: 'site', label: 'Platform sumber sesi', options: ui.state.sites.map(s => ({ value: s.id, label: s.name })) }],
+    submit: async v => {
+      const r = await invoke('share_by_email', { site: v.site });
+      say(`${r.shared} akun memakai sesi bersama.${r.failed.length ? ` ${r.failed.length} ditolak: ${r.failed[0]}` : ''}${r.sessionsRemain ? ' Sebagian data sesi lama belum terhapus.' : ''}`);
+    },
+  }),
   logout: a => ask({
     title: `Logout: ${a.label}?`, ok: 'Hapus sesi', danger: true,
-    text: 'Data sesi akun ini di PC dihapus dan Anda harus login lagi. Ini belum tentu mencabut sesi di server situs: untuk itu logout juga di situsnya.',
+    text: `Data sesi akun ini di PC dihapus dan Anda harus login lagi.${a.sharedWith?.length ? ` Sesi ini dipakai bersama ${a.sharedWith.length} akun lain; semuanya ikut logout.` : ''} Ini belum tentu mencabut sesi di server situs: untuk itu logout juga di situsnya.`,
     submit: async () => {
       const gone = await invoke('logout_account', { id: a.id });
       forgetStill(a.id);
