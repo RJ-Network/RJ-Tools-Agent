@@ -115,7 +115,8 @@ fn main() {
         eprintln!("usage: rj-mcp --agent <name> [--data-dir <folder>]");
         std::process::exit(2);
     };
-    let data = option("--data-dir").map(PathBuf::from).or_else(|| std::env::var_os("LOCALAPPDATA").map(|l| PathBuf::from(l).join("RJTools")));
+    // Without --data-dir: the folder the app uses, also after it was moved in Pengaturan.
+    let data = option("--data-dir").map(PathBuf::from).or_else(|| std::env::var_os("LOCALAPPDATA").map(|l| rj_core::data_dir_of(&PathBuf::from(l).join("RJTools"))));
     let Some(data) = data else {
         eprintln!("LOCALAPPDATA tidak ada.");
         std::process::exit(2);
