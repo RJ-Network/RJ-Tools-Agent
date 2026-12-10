@@ -98,3 +98,9 @@ export function popOut(view, next, tab, max) {
   const at = view.panels.indexOf(next) + 1 || view.panels.length;
   return { ...view, panels: [...view.panels.slice(0, at), tab, ...view.panels.slice(at)], maximized: null };
 }
+
+/** A tab just opened from the cell of `from`: a cell of its own right beside it, so both stay in view. Only when the
+ *  grid is full does it take over that cell (the tab it replaces stays alive, hidden). */
+export function openBeside(view, from, tab, max) {
+  return view.panels.length < max ? popOut(view, from, tab, max) : switchTab(view, from, tab);
+}
