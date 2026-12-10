@@ -93,8 +93,8 @@ function AccountActions({ a, state, props, inCard }) {
       <div className="menu__sep" role="separator" />
       {item('move', 'tag', 'Pindah kategori')}
       {item('rename', 'edit', 'Ganti nama')}
-      {item('share-session', 'cookie', 'Pakai sesi akun lain')}
-      {a.sharedWith?.length > 0 && item('unshare-session', 'minus', 'Pisahkan sesi')}
+      {item('open-tab', 'all', 'Buka platform lain')}
+      {a.tabs?.length > 1 && item('close-tab', 'minus', 'Tutup tab')}
       <div className="menu__sep" role="separator" />
       {a.live && item('close', 'close', 'Tutup panel')}
       {item('logout', 'logout', 'Logout')}
@@ -695,7 +695,7 @@ const menuProps = { role: 'menuitem', tabIndex: -1 };
 /** Palet perintah (Ctrl+K): scripts, materials, tools, commands and accounts in one filtered list, grouped
  *  as in the prototype. Its rows are the same data-tab / data-do buttons as elsewhere, so the shell's click
  *  handler runs them. */
-const COMMANDS = [['add', 'Tambah akun'], ['search', 'Cari akun'], ['mgr-open', 'Kelola akun'], ['site-add', 'Tambah platform'], ['script-add', 'Tambah skrip'], ['record-start', 'Rekam aksi'], ['task-agent', 'Tambah tugas untuk agent'], ['material-add', 'Tambah bahan'], ['table-add', 'Tambah tabel'], ['wf-new', 'Workflow baru'], ['share-by-email', 'Gabungkan sesi per email'], ['rail', 'Lipat atau lebarkan sidebar'], ['stop-all', 'Stop semua agent'], ['resume-all', 'Lanjutkan semua agent'], ['settings', 'Pengaturan'], ['chat', 'Obrolan agent'], ['agent-settings', 'Pengaturan agent'], ['help', 'Cara penggunaan'], ['about', 'Tentang RJ Tools']];
+const COMMANDS = [['add', 'Tambah akun'], ['search', 'Cari akun'], ['mgr-open', 'Kelola akun'], ['site-add', 'Tambah platform'], ['script-add', 'Tambah skrip'], ['record-start', 'Rekam aksi'], ['task-agent', 'Tambah tugas untuk agent'], ['material-add', 'Tambah bahan'], ['table-add', 'Tambah tabel'], ['wf-new', 'Workflow baru'], ['rail', 'Lipat atau lebarkan sidebar'], ['stop-all', 'Stop semua agent'], ['resume-all', 'Lanjutkan semua agent'], ['settings', 'Pengaturan'], ['chat', 'Obrolan agent'], ['agent-settings', 'Pengaturan agent'], ['help', 'Cara penggunaan'], ['about', 'Tentang RJ Tools']];
 function Palette({ state }) {
   const node = useRef(null), input = useRef(null);
   const [query, setQuery] = useState('');
