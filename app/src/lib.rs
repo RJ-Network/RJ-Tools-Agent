@@ -10,10 +10,10 @@ macro_rules! handlers {
     () => {
         tauri::generate_handler![
             commands::get_state, commands::add_account, commands::import_cookie_text, commands::save_site, commands::delete_site, commands::save_script, commands::get_script, commands::delete_script, commands::run_script, commands::record_start, commands::record_stop, commands::delete_recording, commands::add_task, commands::retry_task, commands::delete_task, commands::add_material, commands::get_material, commands::delete_material, commands::add_schedule, commands::delete_schedule, commands::add_table, commands::fetch_table, commands::get_table, commands::export_table, commands::delete_table, commands::toggle_schedule, commands::import_materials, commands::get_recording, commands::bind_step, commands::play_recording, commands::stop_playback,
-            commands::save_credentials, commands::reveal_password, commands::create_accounts, commands::rename_accounts, commands::move_accounts_platform,
+            commands::save_credentials, commands::reveal_password, commands::create_accounts, commands::rename_accounts,
             commands::set_accounts_category, commands::delete_accounts, commands::export_accounts, commands::preview_import, commands::apply_import,
             commands::set_sync_control,
-            commands::rename_account, commands::logout_account, commands::share_session, commands::unshare_session, commands::share_by_email, commands::delete_account,
+            commands::rename_account, commands::logout_account, commands::open_tab, commands::close_tab, commands::delete_account,
             commands::add_category, commands::rename_category, commands::delete_category, commands::set_account_category, commands::save_categories,
             commands::set_view, commands::save_slot, commands::load_slot, commands::place_panels, commands::sleep_panel,
             commands::wake_panel, commands::close_panel, commands::panel_action, commands::snapshot_panels, commands::reveal_download,

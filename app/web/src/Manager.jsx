@@ -73,7 +73,7 @@ function ListView() {
       <p className="muted">Salin password: Riwayat Clipboard Windows (Win+V) atau sinkron clipboard bisa menyimpannya, dan pembersihan otomatis tidak menghapus salinan di sana.</p>
       <div className="mgr-bar" role="toolbar" aria-label="Aksi untuk akun terpilih">
         <span id="mgr-count" className="muted" aria-live="polite">{`${rows.length} dari ${ui.state.accounts.length} akun · ${picked} dipilih`}</span>
-        {act('mgr-open-panels', 'Buka sebagai panel', 'panel')}{act('mgr-rename', 'Ubah nama', 'edit')}{act('mgr-platform', 'Ubah platform', 'all')}{act('mgr-category', 'Ubah kategori', 'tag')}
+        {act('mgr-open-panels', 'Buka sebagai panel', 'panel')}{act('mgr-rename', 'Ubah nama', 'edit')}{act('mgr-category', 'Ubah kategori', 'tag')}
         <button type="button" className="btn btn--sm is-danger" data-do="mgr-delete" disabled={!picked}><Icon name="trash" size="sm" /><span>Hapus</span></button>
         {Boolean(picked) && <button type="button" className="btn btn--sm btn--flat" data-do="mgr-clear">Batal pilih</button>}
       </div>
