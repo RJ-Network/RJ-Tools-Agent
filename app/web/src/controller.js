@@ -29,6 +29,7 @@ export const ui = {
   matView: 'semua',    // Bahan: semua, teks, file or kumpulan
   pick: {},            // the item open in a list-and-detail room, by room: { sites, scripts, data }
   openRow: null,
+  platform: '',      // the sidebar's platform filter: '' or a platform id
   category: 'all',   // the sidebar filter: 'all', 'uncategorized', or a category id
   chat: false,       // the Obrolan agent panel is open
   menu: null,        // the open menu: { kind: 'card' | 'context' | 'category' | 'layouts', id?, anchor?, x?, y?, key }
@@ -420,15 +421,15 @@ async function openMenu(menu) {
 
 const toggleMenu = menu => (ui.menu ? closeMenu({ focus: true }) : openMenu(menu));
 
-async function openContextMenu(id, x, y) {
+async function openContextMenu(id, x, y, kind = 'context') {
   await motion;
   if (drag || marquee?.active || motion || $('dialog').open) return;
   if (ui.menu) {
     // Already frozen for an open menu: reposition smoothly without unfreezing.
-    update({ menu: { id, kind: 'context', x, y, key: performance.now() } });
+    update({ menu: { id, kind, x, y, key: performance.now() } });
     return;
   }
-  await openMenu({ id, kind: 'context', x, y });
+  await openMenu({ id, kind, x, y });
 }
 
 /** Resolves once the panels are on their way back; `focus` returns to the button that opened the menu. */
@@ -555,7 +556,7 @@ export function mgrRows() {
   const tabs = a => ui.state.accounts.filter(t => t.account === a.account);
   return ui.state.accounts
     .filter(a => a.id === a.account)
-    .map(a => ({ ...a, siteName: tabs(a).map(t => t.siteName).join(', '), sites: tabs(a).map(t => t.site), live: tabs(a).some(t => t.live) }))
+    .map(a => ({ ...a, tabList: tabs(a), siteName: tabs(a).map(t => t.siteName).join(', '), sites: tabs(a).map(t => t.site), live: tabs(a).some(t => t.live) }))
     .filter(a => (!m.platform || a.sites.includes(m.platform)) && (!m.category || (m.category === '-' ? !a.category : a.category === m.category)) && (!q || `${a.label} ${a.username ?? ''} ${a.siteName}`.toLowerCase().includes(q)))
     .sort((x, y) => same(key(x), key(y)) || same(x.label, y.label));
 }
@@ -1290,6 +1291,14 @@ const actions = {
   'playback-stop': async () => { await invoke('stop_playback'); say('Pemutaran rekaman dihentikan sebelum langkah berikutnya.'); },
   categories: () => categoriesDialog(),
   filter: (_, id) => update({ category: id }),
+  'platform-menu': () => toggleMenu({ kind: 'platform', anchor: '#platform-filter', value: $('platform-filter').value }),
+  'platform-filter': (_, id) => update({ platform: id }),
+  platforms: (_, id) => toggleMenu({ kind: 'platforms', id, anchor: `#accounts li[data-account="${id}"] .picon-more` }),
+  // A platform icon: shown in the cell of its account when one is on screen (no reload), else a cell of its own.
+  'platform-show': (t, id) => {
+    const from = ui.state.view.panels.find(p => p !== id && t.tabs.includes(p));
+    return ui.state.view.panels.includes(id) || !from ? actions.show(t) : actions.tab(t, id, { from });
+  },
   move: a => ask({
     title: `Pindah kategori: ${a.label}`, ok: 'Pindah',
     fields: [
@@ -1476,6 +1485,8 @@ function onContextMenu(event) {
   event.preventDefault();
   const row = event.target.closest?.('#accounts li[data-account]');
   const card = event.target.closest?.('#grid .card[data-account]');
+  // A row's right click lists the account's platforms ("+N" menu); the row's own click keeps the account actions.
+  if (row && !PHONE && account(row.dataset.account)) return openContextMenu(row.dataset.account, event.clientX, event.clientY, 'platforms').catch(problem);
   const tab = event.target.closest?.('.tabs [role="tab"]');
   const id = tab?.dataset.id ?? row?.dataset.account ?? card?.dataset.account;
   if (!id || !account(id)) {

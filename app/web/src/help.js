@@ -27,7 +27,7 @@ export const HELP = [
     intro: 'Tempat kerja utama: setiap akun tampil sebagai panel browser di grid, dengan sesi login sendiri.',
     steps: [
       'Tekan Tambah akun, isi nama atau email, pilih platformnya (centang Buka juga untuk platform lain di sesi yang sama), lalu login di panel yang muncul. Sesi login tersimpan untuk lain kali.',
-      'Daftar akun menampilkan satu baris per akun. Akun dengan beberapa platform punya chip per platform; klik chip untuk menampilkan tab itu.',
+      'Daftar akun menampilkan satu baris per akun: nama, ikon platform (paling banyak tiga, sisanya +N), dan satu status. Klik ikon untuk menampilkan tab itu; cincin hijau menandai tab yang tampil. Klik +N atau klik kanan baris untuk semua platform akun dan Buka platform lain. Filter Semua platform menyaring akun per platform.',
       'Atur jumlah panel per layar dengan preset grid, lalu simpan susunan lewat Tata letak (Simpan, lalu Muat kapan saja).',
       'Klik nama akun di kepala panel untuk tindakannya. Seret kepala panel untuk mengurutkan.',
       'Pilih beberapa panel dengan Pilih panel atau Ctrl+A, lalu tekan Kendali bersama: ketikan dan klik di satu panel ikut di panel lain.',

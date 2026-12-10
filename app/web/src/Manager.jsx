@@ -3,12 +3,24 @@
 // Passwords are never in `ui.state`: a revealed one lives in `ui.mgr.shown` for 30 seconds, then is dropped.
 import { useState } from 'react';
 import { Icon } from './demo/Icons';
+import * as A from '../../ui/accounts.js';
 import { MGR_ROW, cancelManager, pill, categoryName, closeManager, invoke, managerClosed, mgrRows, refresh, ui, update } from './controller';
 
 const MASK = '••••••••';
 const MAX_BULK = 200;
 const set = patch => update({ mgr: { ...ui.mgr, ...patch } });
 const message = error => String(error?.message ?? error);
+
+/** The account's platforms as the sidebar draws them: three icons, the rest as "+N" (named in its tooltip). */
+function Platforms({ tabs }) {
+  const { icons, more } = A.iconsOf(tabs, new Set());
+  return (
+    <span className="picons" title={tabs.map(t => t.siteName).join(', ')}>
+      {icons.map(t => <span className="picon" style={{ '--h': `var(--h${A.hue(t.site)})` }} aria-label={t.siteName} role="img" key={t.id}>{A.initials(t.siteName)}</span>)}
+      {more > 0 && <span className="picon-more" aria-label={`${more} platform lain`}>{`+${more}`}</span>}
+    </span>
+  );
+}
 
 function Row({ a, index, selected }) {
   const shown = ui.mgr.shown[a.id];
@@ -25,7 +37,7 @@ function Row({ a, index, selected }) {
         </> : '—'}
       </span>
       <span role="cell" className="mgr-cell">{(([text, tone]) => <span className={`pill pill--${tone}`}>{text}</span>)(a.live || a.asleep || a.agent.stopped ? pill(a) : ['Tersimpan', 'plain'])}</span>
-      <span role="cell" className="mgr-cell" title={a.siteName}>{a.siteName}</span>
+      <span role="cell" className="mgr-cell"><Platforms tabs={a.tabList} /></span>
       <span role="cell" className="mgr-cell">{categoryName(a.category) || '—'}</span>
       <span role="cell"><button type="button" className="ibtn ibtn--sm ibtn--flat" data-do="mgr-edit" data-id={a.id} aria-label={`Ubah data akun ${a.label}`} title="Ubah nama, username, password"><Icon name="edit" /></button></span>
     </div>

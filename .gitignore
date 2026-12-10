@@ -80,6 +80,7 @@
 !/app/src/webview2.rs
 !/app/src/workflow.rs
 !/app/ui/grid.js
+!/app/ui/accounts.js
 !/app/web/index.html
 !/app/web/package.json
 !/app/web/package-lock.json
@@ -105,6 +106,7 @@
 
 !/tests/server.js
 !/tests/ui/grid.test.mjs
+!/tests/ui/accounts.test.mjs
 !/tests/ui/sync-capture.test.mjs
 !/tests/ui/chat.test.mjs
 !/tests/ui/help.test.mjs
