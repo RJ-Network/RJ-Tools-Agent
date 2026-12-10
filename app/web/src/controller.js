@@ -551,8 +551,12 @@ export function mgrRows() {
   const m = ui.mgr, q = m.search.trim().toLowerCase();
   const key = { name: a => a.label, platform: a => a.siteName, category: a => categoryName(a.category) }[m.sort] ?? (a => a.label);
   const same = (x, y) => x.localeCompare(y, 'id', { numeric: true, sensitivity: 'base' });
+  // One row per account (its first tab carries the account's id); the platform filter keeps accounts with a tab there.
+  const tabs = a => ui.state.accounts.filter(t => t.account === a.account);
   return ui.state.accounts
-    .filter(a => (!m.platform || a.site === m.platform) && (!m.category || (m.category === '-' ? !a.category : a.category === m.category)) && (!q || `${a.label} ${a.username ?? ''} ${a.siteName}`.toLowerCase().includes(q)))
+    .filter(a => a.id === a.account)
+    .map(a => ({ ...a, siteName: tabs(a).map(t => t.siteName).join(', '), sites: tabs(a).map(t => t.site), live: tabs(a).some(t => t.live) }))
+    .filter(a => (!m.platform || a.sites.includes(m.platform)) && (!m.category || (m.category === '-' ? !a.category : a.category === m.category)) && (!q || `${a.label} ${a.username ?? ''} ${a.siteName}`.toLowerCase().includes(q)))
     .sort((x, y) => same(key(x), key(y)) || same(x.label, y.label));
 }
 
@@ -843,18 +847,24 @@ async function addDialog() {
   if (!ui.state.sites.length) { await showTab('sites'); return problem('Belum ada platform. Tambah dulu di tab Platform, lalu tambah akun.'); }
   return ask({
     title: 'Tambah akun', ok: 'Tambah',
-    text: 'Sesi tiap akun terpisah. Username dan password bersifat opsional; password disimpan terenkripsi di PC ini (Windows DPAPI) dan tidak dikirim lewat MCP/agent RJ Tools, log, atau panel lain, tetapi program atau agent lain yang berjalan sebagai pengguna Windows yang sama bisa membuka data terenkripsi itu. Tidak ada isi otomatis ke halaman: login tetap Anda ketik sendiri di panel. Kode (OTP) tidak disimpan.',
+    text: 'Satu akun = satu sesi login. Untuk dua akun Facebook, buat dua akun. Sesi tiap akun terpisah. Username dan password bersifat opsional; password disimpan terenkripsi di PC ini (Windows DPAPI) dan tidak dikirim lewat MCP/agent RJ Tools, log, atau panel lain, tetapi program atau agent lain yang berjalan sebagai pengguna Windows yang sama bisa membuka data terenkripsi itu. Tidak ada isi otomatis ke halaman: login tetap Anda ketik sendiri di panel. Kode (OTP) tidak disimpan.',
     fields: [
+      { name: 'label', label: 'Nama atau email akun', max: 60 },
       { name: 'site', label: 'Platform', options: ui.state.sites.map(s => ({ value: s.id, label: s.name })) },
-      { name: 'label', label: 'Nama akun (bebas)', max: 60 },
+      // More platforms in the same session, opened as tabs (the one picked above is skipped).
+      ...(ui.state.sites.length > 1 ? ui.state.sites.map(s => ({ name: `also:${s.id}`, type: 'check', label: `Buka juga ${s.name}` })) : []),
       { name: 'username', label: 'Username atau email (opsional)', max: 120 },
       { name: 'password', type: 'password', label: 'Password (opsional)', max: 256 },
       ...(ui.state.categories.length ? [{ name: 'category', label: 'Kategori', options: categoryOptions(), value: selectedCategoryValue() }] : []),
     ],
     submit: async v => {
+      if (!v.label?.trim()) throw new Error('Isi nama atau email akun.');
       const id = await invoke('add_account', { site: v.site, label: v.label, address: '', domains: '', username: v.username || null, password: v.password || null });
       // The account exists now: failing here must not keep the dialog open, or a retry would add it twice.
       if (v.category) await invoke('set_account_category', { id, category: v.category }).catch(problem);
+      for (const key of Object.keys(v).filter(k => k.startsWith('also:') && k.slice(5) !== v.site)) {
+        await invoke('open_tab', { id, site: key.slice(5) }).catch(problem);
+      }
       ui.state = await invoke('get_state');
       if (ui.state.view.panels.length < ui.state.maxInGrid) await invoke('set_view', { view: G.show(ui.state.view, id, ui.state.maxInGrid) });
       say(`Akun "${v.label.trim()}" ditambahkan.`);

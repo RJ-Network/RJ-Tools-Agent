@@ -26,7 +26,8 @@ export const HELP = [
     id: 'accounts', title: 'Akun',
     intro: 'Tempat kerja utama: setiap akun tampil sebagai panel browser di grid, dengan sesi login sendiri.',
     steps: [
-      'Tekan Tambah akun, pilih platformnya, lalu login di panel yang muncul. Sesi login tersimpan untuk lain kali.',
+      'Tekan Tambah akun, isi nama atau email, pilih platformnya (centang Buka juga untuk platform lain di sesi yang sama), lalu login di panel yang muncul. Sesi login tersimpan untuk lain kali.',
+      'Daftar akun menampilkan satu baris per akun. Akun dengan beberapa platform punya chip per platform; klik chip untuk menampilkan tab itu.',
       'Atur jumlah panel per layar dengan preset grid, lalu simpan susunan lewat Tata letak (Simpan, lalu Muat kapan saja).',
       'Klik nama akun di kepala panel untuk tindakannya. Seret kepala panel untuk mengurutkan.',
       'Pilih beberapa panel dengan Pilih panel atau Ctrl+A, lalu tekan Kendali bersama: ketikan dan klik di satu panel ikut di panel lain.',
