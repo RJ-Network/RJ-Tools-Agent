@@ -419,9 +419,23 @@ fn create(app: &AppHandle, label: &str, account: &str, data: &rj_core::store::Ac
 
 /// Keep a grid panel that is not on screen running, outside the window. Each one gets its own spot, so that
 /// none covers another. Hold `ops`.
+/// The grid's tabs, each followed by the other tabs of its account: all of them stay usable (shown or parked).
+pub fn grid_tabs(state: &rj_core::store::State) -> Vec<String> {
+    let mut all: Vec<String> = vec![];
+    for id in &state.view.panels {
+        for tab in std::iter::once(id.clone()).chain(state.tabs_of(id).unwrap_or_default()) {
+            if !all.contains(&tab) {
+                all.push(tab);
+            }
+        }
+    }
+    all
+}
+
 pub fn park(app: &AppHandle, account: &str) -> Result<(), String> {
     let shared = app.state::<Shared>();
-    let Some(spot) = lock(&shared.store).state.view.panels.iter().position(|id| id == account) else { return Ok(()) };
+    // Each parked tab has its own place off the screen.
+    let Some(spot) = grid_tabs(&lock(&shared.store).state).iter().position(|id| id == account) else { return Ok(()) };
     let view = webview(app, account).ok_or("Panel belum dibuka.")?;
     if lock(&shared.live).panels.get(account).is_none_or(|p| p.asleep) {
         return Ok(());

@@ -32,9 +32,11 @@ export const HELP = [
       'Pilih beberapa panel dengan Pilih panel atau Ctrl+A, lalu tekan Kendali bersama: ketikan dan klik di satu panel ikut di panel lain.',
       'Tidurkan panel yang jarang dipakai untuk menghemat memori, lalu Bangunkan saat perlu.',
       'Kelola akun membuka daftar semua akun: ubah nama dan kategori, Buat banyak akun, Impor, atau Ekspor.',
-      'Satu akun = satu sesi login. Buka platform lain (menu nama akun) menambah tab platform di sesi yang sama, jadi cukup login sekali. Logout dan Hapus berlaku untuk semua tab akun itu.',
+      'Satu akun = satu sesi login. Tombol + di kepala panel (atau Buka platform lain) menambah tab platform di sesi yang sama dan membukanya tepat di samping panel itu, jadi cukup login sekali. Logout dan Hapus berlaku untuk semua tab akun itu.',
+      'Klik tab di kepala panel (atau panah kiri/kanan) untuk berpindah. Tab yang ditinggal tidak dimuat ulang: misalnya buka tab Gmail untuk membaca kode OTP, lalu kembali ke tab muse.ai dan halamannya masih utuh.',
+      'Klik kanan tab untuk Keluarkan jadi panel (tab tampil berdampingan) dan Gabungkan kembali. Dua akun Facebook berarti dua akun: satu sesi hanya menyimpan satu login per situs.',
     ],
-    buttons: ['Tambah akun', 'Tata letak', 'Kelola akun', 'Pilih panel', 'Kendali bersama', 'Tidurkan', 'Bangunkan', 'Impor cookie', 'Minimalkan', 'Pulihkan', 'Tutup panel', 'Ganti nama', 'Pindah kategori', 'Buka platform lain', 'Tutup tab', 'Logout', 'Hapus', 'Stop agent', 'Lanjutkan agent', 'Buat banyak akun'],
+    buttons: ['Tambah akun', 'Tata letak', 'Kelola akun', 'Pilih panel', 'Kendali bersama', 'Tidurkan', 'Bangunkan', 'Impor cookie', 'Minimalkan', 'Pulihkan', 'Tutup panel', 'Ganti nama', 'Pindah kategori', 'Buka platform lain', 'Keluarkan jadi panel', 'Gabungkan kembali', 'Tutup tab', 'Logout', 'Hapus', 'Stop agent', 'Lanjutkan agent', 'Buat banyak akun'],
   },
   {
     id: 'sites', title: 'Platform',

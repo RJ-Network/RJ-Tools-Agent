@@ -81,6 +81,7 @@ const MenuItem = ({ a, act, icon, label, danger, ...props }) => (
 /** What can be done to an account. `inCard` adds the two header buttons a narrow card has no room for. */
 function AccountActions({ a, state, props, inCard }) {
   const isShown = G.shownIds(state.view).includes(a.id), inGrid = state.view.panels.includes(a.id);
+  const siblingInGrid = (a.tabs ?? []).some(t => t !== a.id && state.view.panels.includes(t));
   const item = (act, icon, label, danger) => <MenuItem a={a} act={act} icon={icon} label={label} danger={danger} {...props} />;
   return (
     <>
@@ -94,6 +95,8 @@ function AccountActions({ a, state, props, inCard }) {
       {item('move', 'tag', 'Pindah kategori')}
       {item('rename', 'edit', 'Ganti nama')}
       {item('open-tab', 'all', 'Buka platform lain')}
+      {!inGrid && siblingInGrid && item('tab-out', 'external', 'Keluarkan jadi panel')}
+      {inGrid && siblingInGrid && item('tab-in', 'swap', 'Gabungkan kembali')}
       {a.tabs?.length > 1 && item('close-tab', 'minus', 'Tutup tab')}
       <div className="menu__sep" role="separator" />
       {a.live && item('close', 'close', 'Tutup panel')}
@@ -814,6 +817,47 @@ function Menus({ state }) {
   return a ? <PopMenu menu={menu} label={`Aksi lain: ${a.label}`} key={menu.key}><AccountActions a={a} state={state} props={menuProps} inCard={menu.kind === 'card'} /></PopMenu> : null;
 }
 
+/** The account's tabs, one platform each, in one login session. A click shows that tab in this cell; the tab that
+ *  leaves stays alive, hidden, so its page (an OTP form, say) is still there when the user comes back. */
+function TabStrip({ a, state }) {
+  const tabs = (a.tabs ?? [a.id]).map(id => state.accounts.find(t => t.id === id)).filter(Boolean);
+  const list = useRef(null), thumb = useRef(null);
+  useLayoutEffect(() => {
+    const active = list.current.querySelector('[aria-selected="true"]');
+    const slide = ui.tabSlide?.account === a.account && ui.tabSlide;
+    if (slide) {
+      // This cell just switched tabs: the marker moves from the tab it showed before.
+      ui.tabSlide = null;
+      clipIndicator(thumb.current, list.current.querySelector(`[data-id="${slide.from}"]`), { animate: false, radius: 7 });
+    }
+    clipIndicator(thumb.current, active, { animate: Boolean(slide), radius: 7 });
+  });
+  const onKeyDown = event => {
+    const step = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
+    if (!step) return;
+    event.preventDefault();
+    const all = [...list.current.querySelectorAll('[role="tab"]')];
+    const next = all[(all.indexOf(document.activeElement) + step + all.length) % all.length];
+    next?.focus();
+    next?.click();
+  };
+  return (
+    <div className="tabbar">
+      <div className="tabs" role="tablist" aria-label={`Tab platform ${a.label}`} ref={list} onKeyDown={onKeyDown}>
+        <span className="tabs__thumb" ref={thumb} aria-hidden="true" />
+        {tabs.map(t => {
+          const own = t.id !== a.id && state.view.panels.includes(t.id);
+          return (
+            <button type="button" role="tab" className={`tab${own ? ' is-out' : ''}${t.asleep ? ' is-asleep' : ''}`} aria-selected={t.id === a.id} tabIndex={t.id === a.id ? 0 : -1}
+              data-do="tab" data-id={t.id} data-from={a.id} key={t.id} title={own ? `${t.siteName}: punya panel sendiri` : t.siteName}>{t.siteName}</button>
+          );
+        })}
+      </div>
+      <button type="button" className="ibtn tabs__add" data-do="open-tab" data-id={a.id} aria-label={`Buka platform lain: ${a.label}`} title="Buka platform lain"><Icon name="plus" size="sm" /></button>
+    </div>
+  );
+}
+
 function Card({ a, state }) {
   const view = ui.grid.view;
   // Agent status changes with every command; React patches the existing nodes, so Stop never moves from under the pointer.
@@ -844,6 +888,7 @@ function Card({ a, state }) {
           </div>
           <span ref={pillNode} className={`pill pill--${tone}`} data-st={key} title={pillText} role="img" aria-label={`Status: ${pillText}`}><span className="pill-text">{pillText}</span></span>
         </div>
+        <TabStrip a={a} state={state} />
         <div className="tools">
           {/* "Stop all" is lifted only by "resume all", not card by card. */}
           <ToolButton a={a} act={stopAct} icon={stopIcon} label={stopLabel} className={a.agent.busy || a.agent.stopped ? ' is-alert' : ''} disabled={state.agentsStopped} title={state.agentsStopped ? 'Semua agent dihentikan. Lanjutkan semua di tab Agent.' : stopLabel} />
