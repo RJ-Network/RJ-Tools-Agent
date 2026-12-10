@@ -156,3 +156,7 @@ node_modules/
 # Exception to the *.woff2 rule above: the Inter font (SIL OFL, redistributable) that app.css loads.
 !/app/web/src/inter-latin.woff2
 !/app/icons/icon.png
+# Exception to /docs/ above: only these design documents, checked for private data like any other file.
+!/docs/
+!/docs/superpowers/specs/2026-12-11-akun-tab-platform-design.md
+!/docs/superpowers/plans/2026-12-11-akun-tab-platform.md
