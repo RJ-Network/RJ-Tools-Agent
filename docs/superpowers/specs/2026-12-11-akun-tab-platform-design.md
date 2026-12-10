@@ -248,8 +248,10 @@ dengan username sama: alasannya sama dengan migrasi butir 5, dan aturan "dua aku
 
 ## 8. Keputusan terbuka
 
-- **K1. Navigasi ketat (4.2).** Rekomendasi: ya, sesuai permintaan, dengan tombol "Tambahkan ke platform" agar login
-  OAuth bisa dipulihkan tanpa membuka pengaturan.
+- **K1. Navigasi ketat (4.2).** **Diputuskan user (2026-12-11): tetap bebas seperti sekarang.** `panel_may_navigate`
+  tidak berubah: panel boleh ke http(s) mana pun kecuali host aplikasi. Alasan: login Google/OAuth dan iframe pihak
+  ketiga tidak boleh terganggu. Domain platform tab hanya dipakai untuk impor cookie (sudah sejak Tahap 1). Rancangan
+  4.2 disimpan sebagai pilihan bila kelak diminta, termasuk varian "ketat hanya untuk alat navigate agent".
 - **K2. Menegakkan `agent_max` per platform.** Rekomendasi: tidak di perombakan ini; tetap catatan seperti sekarang.
   Jika ingin ditegakkan, perlu langkah terpisah dengan nilai awal yang tidak memblokir agent yang sedang dipakai.
 - **K3. Tab platform sama dua kali dalam satu akun.** Rekomendasi: boleh (login sama, dua halaman).

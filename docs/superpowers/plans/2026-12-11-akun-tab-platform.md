@@ -1,6 +1,6 @@
 # Rencana: akun = satu sesi, panel bertab platform
 
-Spesifikasi: `docs/superpowers/specs/2026-12-11-akun-tab-platform-design.md`. Status: **menunggu persetujuan**.
+Spesifikasi: `docs/superpowers/specs/2026-12-11-akun-tab-platform-design.md`. Status: **disetujui**; Tahap 1 (PR #9) dan Tahap 2 (PR #10) selesai, Tahap 3 dibatalkan (K1).
 Tidak ada kode yang diubah sebelum user menyetujui spesifikasi dan rencana ini.
 
 Aturan setiap tahap:
@@ -61,6 +61,10 @@ Uji:
   reload" (cek dengan penanda di `tests/pages/app.html`).
 
 ## Tahap 3 — Navigasi per daftar Platform (`feat/navigasi-platform`)
+
+**Status: dibatalkan oleh keputusan K1 (2026-12-11, "Tetap bebas seperti sekarang").** Tidak ada perubahan kode:
+navigasi panel tetap bebas, dan impor cookie sudah memakai domain platform tab sejak Tahap 1 (butir 3). Butir di bawah
+hanya berlaku bila K1 kelak diubah.
 
 1. `core/src/policy.rs`: `tab_may_navigate(url, allowed)` + uji unit (subdomain, host aplikasi, blob, about,
    domain asing, loopback uji).
