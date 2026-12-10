@@ -27,8 +27,6 @@ fn describe(tool: &str) -> (&'static str, &'static [&'static str]) {
         "add_account" => ("Add an account: a new, empty login session whose first panel opens site (a platform id from list_panels). Returns account and panel; open_tab adds other platforms to it.", &["label", "site"]),
         "open_tab" => ("Open another platform in an account's session: a new panel, signed in wherever the account already is. account is an account id from list_panels; site a platform id. When the account is in the grid the new panel gets a cell right beside it (in its cell when the grid is full, the old panel stays open off screen); otherwise the grid is left as it is. Returns panel, placed (beside, replaced or none) and next_to. E.g. open the mail platform in the same account to read a code, then type it in the first panel.", &["account", "site"]),
         "close_tab" => ("Take a panel out of its account. The account and its session stay; its last panel cannot be closed.", &["panel"]),
-        "delete_account" => ("Delete the panel's whole account: every panel of it and its local session data.", &["panel"]),
-        "logout_account" => ("Remove the local session data of the panel's account: every panel of it logs out. It does not end the session on the site's server.", &["panel"]),
         "set_view" => ("Set the grid: preset 1, 2, 2x2 or 3, and the panel ids to show. Every listed panel is opened, also those below the visible rows; wait until list_panels says siap.", &["preset", "panels"]),
         "sleep_panel" => ("Suspend an open panel.", &["panel"]),
         "wake_panel" => ("Wake a sleeping panel.", &["panel"]),

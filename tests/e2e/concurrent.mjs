@@ -237,7 +237,9 @@ try {
   await check('closing and deleting stay refused while the panel is in use; a read waits its turn', async () => {
     const waiting = a.call('wait_for', { panel: p1, text: 'tidak akan ada', timeout_ms: 3000 });
     await sleep(500);
-    for (const tool of ['close_panel', 'delete_account', 'logout_account']) assert.match((await b.call(tool, { panel: p1 })).text, /^ditolak: sibuk/, tool);
+    assert.match((await b.call('close_panel', { panel: p1 })).text, /^ditolak: sibuk/);
+    // Logout and delete are never an agent's: refused whether or not the panel is in use.
+    for (const tool of ['delete_account', 'logout_account']) assert.match((await b.call(tool, { panel: p1 })).text, /hanya_user|hanya oleh user/, tool);
     const t0 = Date.now();
     await ok(b, 'snapshot', { panel: p1 });
     assert.ok(Date.now() - t0 > 1500, 'waited ' + (Date.now() - t0));

@@ -140,10 +140,6 @@ fn manage(app: &AppHandle, shared: &Shared, id: &str, command: &Manage) -> Resul
             panels::close_tab(app, id)?;
             done
         }
-        Manage::DeleteAccount => json!({ "done": true, "session_data_removed": panels::delete(app, id)? }),
-        // Logout ends the session of every tab of the account, also those the agent never asked for: that stays the user's choice.
-        Manage::LogoutAccount if panels::tabs_of(app, id)?.len() > 1 => return Err("Akun panel ini punya beberapa tab yang ikut logout; logout hanya oleh user.".into()),
-        Manage::LogoutAccount => json!({ "done": true, "session_data_removed": panels::logout(app, id)? }),
         Manage::SetView { view } => {
             let saved = lock(&shared.store).change(|s| {
                 s.set_view(view);
