@@ -126,8 +126,8 @@ fn code(result: Result<Value, Denial>) -> &'static str {
 }
 
 const PAGE_TOOLS: [&str; 10] = ["snapshot", "screenshot", "wait_for", "media_info", "click", "type", "press", "navigate", "upload_file", "download"];
-const APP_TOOLS: [&str; 18] = [
-    "add_account", "open_tab", "close_tab", "delete_account", "logout_account", "set_view", "sleep_panel", "wake_panel", "close_panel", "panel_action",
+const APP_TOOLS: [&str; 16] = [
+    "add_account", "open_tab", "close_tab", "set_view", "sleep_panel", "wake_panel", "close_panel", "panel_action",
     "add_category", "rename_category", "delete_category", "set_category", "take_task", "finish_task", "list_materials", "get_material",
 ];
 
@@ -249,7 +249,12 @@ fn what_is_still_refused_has_fixed_reason_codes_and_nothing_runs() {
     let call = |tool: &str, panel: Option<&str>, args: Value| code(gate.call(&fake, "satu", tool, panel, &args));
     assert_eq!(call("snapshot", Some("bukan-panel"), json!({})), "panel_tak_dikenal");
     assert_eq!(call("snapshot", None, json!({})), "panel_tak_dikenal");
-    assert_eq!(call("delete_account", None, json!({})), "panel_tak_dikenal");
+    // Logout and delete are the user's alone: refused before anything else, nothing changes.
+    for tool in ["delete_account", "logout_account"] {
+        assert_eq!(call(tool, Some(&a), json!({})), "hanya_user", "{tool}");
+        assert_eq!(call(tool, None, json!({})), "hanya_user", "{tool}");
+    }
+    assert!(fake.managed.borrow().is_empty() && fake.data.borrow().account(&a).is_ok(), "the account was changed");
     for tool in ["get_cookies", "storage", "cdp", "eval", "set_grant", "rename_account"] {
         assert_eq!(call(tool, Some(&a), json!({})), "tool_tak_dikenal", "{tool}");
     }
@@ -307,7 +312,7 @@ fn stop_per_panel_and_stop_all_block_until_resumed_and_end_a_running_command() {
     let (fake, gate, [a, b]) = fake("stop");
     let call = |tool: &str, panel: &str| code(gate.call(&fake, "satu", tool, Some(panel), &args_for(&fake, tool)));
     gate.stop(&a);
-    for tool in ["snapshot", "click", "download", "delete_account", "logout_account", "close_panel", "sleep_panel", "wake_panel", "panel_action"] {
+    for tool in ["snapshot", "click", "download", "close_panel", "sleep_panel", "wake_panel", "panel_action"] {
         assert_eq!(call(tool, &a), "dihentikan", "{tool}");
     }
     assert!(fake.managed.borrow().is_empty(), "a stopped panel was changed");
@@ -480,7 +485,7 @@ fn every_call_is_logged_without_arguments_and_no_log_means_no_action() {
     fake.ran.borrow_mut().clear();
     fake.managed.borrow_mut().clear();
     fake.log_broken.set(true);
-    for tool in ["click", "delete_account", "list_panels"] {
+    for tool in ["click", "close_tab", "list_panels"] {
         assert_eq!(code(gate.call(&fake, "satu", tool, Some(&a), &args_for(&fake, tool))), "log_gagal", "{tool}");
     }
     assert!(fake.ran.borrow().is_empty() && fake.managed.borrow().is_empty(), "acted without a log");

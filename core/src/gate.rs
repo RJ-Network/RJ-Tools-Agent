@@ -25,9 +25,9 @@ pub const MAX_PARALLEL: usize = 8;
 pub const QUEUE_LIMIT: Duration = Duration::from_secs(45);
 
 /// Every tool that exists. There is none for cookies, storage, raw engine commands or free script.
-pub const TOOLS: [&str; 29] = [
+pub const TOOLS: [&str; 27] = [
     "list_panels", "snapshot", "screenshot", "wait_for", "media_info", "click", "type", "press", "navigate", "upload_file", "download",
-    "add_account", "open_tab", "close_tab", "delete_account", "logout_account", "set_view", "sleep_panel", "wake_panel", "close_panel", "panel_action",
+    "add_account", "open_tab", "close_tab", "set_view", "sleep_panel", "wake_panel", "close_panel", "panel_action",
     "add_category", "rename_category", "delete_category", "set_category", "take_task", "finish_task", "list_materials", "get_material",
 ];
 
@@ -52,6 +52,7 @@ pub enum Reason {
     Busy,
     NoLog,
     Failed,
+    UserOnly,
 }
 
 impl Reason {
@@ -70,6 +71,7 @@ impl Reason {
             Reason::Busy => "sibuk",
             Reason::NoLog => "log_gagal",
             Reason::Failed => "gagal",
+            Reason::UserOnly => "hanya_user",
         }
     }
 
@@ -87,6 +89,7 @@ impl Reason {
             Reason::Busy => "Panel masih dipakai perintah lain dan giliran tidak datang. Perintah ini TIDAK dijalankan; coba lagi.",
             Reason::NoLog => "Log agent tidak bisa ditulis, jadi hasil tidak diberikan.",
             Reason::Failed => "Perintah gagal.",
+            Reason::UserOnly => "Logout dan hapus akun hanya oleh user: minta user melakukannya dari UI. Tidak ada yang diubah.",
         }
     }
 }
@@ -142,10 +145,6 @@ pub enum Manage {
     OpenTab { account: String, site: String },
     /// Take the panel's tab out of its account; the session stays.
     CloseTab,
-    /// The panel's whole account: every tab and the session.
-    DeleteAccount,
-    /// The panel's whole account: every tab logs out.
-    LogoutAccount,
     SetView { view: View },
     Sleep,
     Wake,
@@ -368,8 +367,6 @@ fn parse_manage(tool: &str, args: &Value) -> Result<Option<Manage>, Reason> {
             result: optional(args, "result", 4000)?,
             agent: String::new(),
         },
-        "delete_account" => Manage::DeleteAccount,
-        "logout_account" => Manage::LogoutAccount,
         "set_view" => {
             let given = json!({
                 "preset": args["preset"], "panels": args["panels"],
@@ -659,6 +656,10 @@ impl Gate {
     }
 
     fn call_as(&self, host: &dyn Host, agent: &str, holder: Option<u64>, tool: &str, panel: Option<&str>, args: &Value) -> Result<Value, Denial> {
+        // Logout and delete end sessions for good (an incident lost 8 logins): never an agent's to do, whatever it asks.
+        if matches!(tool, "logout_account" | "delete_account") {
+            return Err(Reason::UserOnly.into());
+        }
         let data = host.data();
         let agent = caller_name(agent);
         let known_tool = TOOLS.iter().find(|t| **t == tool).copied();
@@ -723,7 +724,7 @@ impl Gate {
                 }
             }
             // What cannot be taken back is not left waiting to happen later: refused at once, as before.
-            let queue = !matches!(command, Manage::DeleteAccount | Manage::LogoutAccount | Manage::Close | Manage::CloseTab);
+            let queue = !matches!(command, Manage::Close | Manage::CloseTab);
             let hold = self.claim(id.unwrap_or(APP), owner.filter(|_| id.is_some()).unwrap_or(APP), agent, holder, queue, false)?;
             trace.claimed = true;
             // Fail closed: nothing changes before the log accepted it.
