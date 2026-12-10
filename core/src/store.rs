@@ -1234,6 +1234,32 @@ impl State {
         self.view = self.clean_view(view);
     }
 
+    /// Show a tab just opened in `tab`'s account, as the shell's "+" does (`openBeside` in app/ui/grid.js): a cell of
+    /// its own right beside the account's first tab in the grid, or that tab's cell when the grid is full. Returns
+    /// where it went ("beside", "replaced" or "none" when the account is not in the grid) and the tab it sits by.
+    pub fn open_beside(&mut self, tab: &str) -> Result<(&'static str, Option<String>), String> {
+        let tabs = self.tabs_of(tab)?;
+        let Some(at) = self.view.panels.iter().position(|p| p != tab && tabs.contains(p)) else { return Ok(("none", None)) };
+        if self.view.panels.iter().any(|p| p == tab) {
+            return Ok(("none", None)); // it has a cell already
+        }
+        let from = self.view.panels[at].clone();
+        let mut view = self.view.clone();
+        let placed = if view.panels.len() < MAX_IN_GRID {
+            view.panels.insert(at + 1, tab.into());
+            view.maximized = None;
+            "beside"
+        } else {
+            view.panels[at] = tab.into();
+            if view.maximized.as_deref() == Some(from.as_str()) {
+                view.maximized = Some(tab.into());
+            }
+            "replaced"
+        };
+        self.set_view(&view);
+        Ok((placed, Some(from)))
+    }
+
     /// Take one panel off the grid (and out of "maximized"); the account stays.
     pub fn remove_from_view(&mut self, id: &str) {
         let mut view = self.view.clone();
@@ -1602,6 +1628,31 @@ mod tests {
         s.set_view(&View { panels: vec![other.clone()], ..View::default() });
         s.delete_account(&other).unwrap();
         assert!(s.account(&muse).is_err() && s.view.panels.is_empty() && s.trash.len() == 2);
+    }
+
+    #[test]
+    fn a_new_tab_opens_beside_its_account_like_the_plus_button() {
+        let mut s = State::default();
+        let muse = s.add_account(&site(), "Saya", "a.com", "").unwrap();
+        let other = s.add_account(&site(), "Lain", "b.com", "").unwrap();
+        let gmail_site = s.tab(&other).unwrap().1.site.clone();
+        // In the grid: a cell of its own right beside the account's tab, the others keep theirs.
+        s.set_view(&View { panels: vec![muse.clone(), other.clone()], maximized: Some(muse.clone()), ..View::default() });
+        let gmail = s.add_tab(&muse, &gmail_site).unwrap();
+        assert_eq!(s.open_beside(&gmail).unwrap(), ("beside", Some(muse.clone())));
+        assert_eq!((s.view.panels.clone(), s.view.maximized.clone()), (vec![muse.clone(), gmail.clone(), other.clone()], None));
+        assert_eq!(s.open_beside(&gmail).unwrap(), ("none", None), "a tab with a cell keeps it");
+        // A full grid: the new tab takes the account's cell (the tab it replaces stays alive, off the grid).
+        let full: Vec<String> = (0..MAX_IN_GRID - 1).map(|i| s.add_account(&site(), &format!("F{i}"), "c.com", "").unwrap()).collect();
+        s.set_view(&View { panels: [vec![muse.clone()], full].concat(), maximized: Some(muse.clone()), ..View::default() });
+        let mail2 = s.add_tab(&muse, &gmail_site).unwrap();
+        assert_eq!(s.open_beside(&mail2).unwrap(), ("replaced", Some(muse.clone())));
+        assert_eq!((s.view.panels[0].as_str(), s.view.panels.len(), s.view.maximized.as_deref()), (mail2.as_str(), MAX_IN_GRID, Some(mail2.as_str())));
+        // Not in the grid: the grid stays as it is.
+        let before = s.view.clone();
+        let tab = s.add_tab(&other, &gmail_site).unwrap();
+        assert_eq!(s.open_beside(&tab).unwrap(), ("none", None));
+        assert_eq!(s.view, before);
     }
 
     #[test]

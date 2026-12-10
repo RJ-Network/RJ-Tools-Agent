@@ -120,7 +120,22 @@ fn manage(app: &AppHandle, shared: &Shared, id: &str, command: &Manage) -> Resul
             let id = commands::create_account(shared, site, label, "", "")?;
             json!({ "account": id, "panel": id })
         }
-        Manage::OpenTab { account, site } => json!({ "panel": panels::open_tab(app, account, site)? }),
+        Manage::OpenTab { account, site } => {
+            // Shown as the shell's "+" shows it: beside the account's panel in the grid, or in its cell when full.
+            let (panel, placed, next_to) = lock(&shared.store).change(|s| {
+                let tab = s.add_tab(account, site)?;
+                let (placed, next_to) = s.open_beside(&tab)?;
+                Ok((tab, placed, next_to))
+            })?;
+            // Opened at once and parked until the shell places it, so the agent can work in it straight away.
+            if placed != "none" && panels::ensure_live(app, &panel).and_then(|_| panels::park(app, &panel)).is_err() {
+                return Ok(json!({ "panel": panel, "placed": placed, "next_to": next_to, "not_opened": true }));
+            }
+            match next_to {
+                Some(next_to) => json!({ "panel": panel, "placed": placed, "next_to": next_to }),
+                None => json!({ "panel": panel, "placed": placed }),
+            }
+        }
         Manage::CloseTab => {
             panels::close_tab(app, id)?;
             done
