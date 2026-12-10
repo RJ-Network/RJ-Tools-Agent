@@ -339,7 +339,7 @@ pub struct State {
     pub trash: Vec<String>,
     /// A phone without WebView profiles: the profile whose cookies the one shared store holds, until it is deleted.
     pub shared_profile: String,
-    /// Accounts whose agent access the user stopped. Stays until the user resumes it.
+    /// Accounts (by account id, covering all their tabs) whose agent access the user stopped. Stays until the user resumes it.
     pub stopped: Vec<String>,
     /// "Stop all agents": also covers accounts added later. Stays until "resume all".
     pub all_stopped: bool,
@@ -607,9 +607,8 @@ impl State {
         Ok(())
     }
 
-    /// Panels that no longer exist leave every layout and the Stop list.
+    /// Panels that no longer exist leave every layout.
     fn forget_panels(&mut self, ids: &[String]) {
-        self.stopped.retain(|a| !ids.contains(a));
         for view in std::iter::once(&mut self.view).chain(self.slots.iter_mut().flatten()) {
             view.panels.retain(|p| !ids.contains(p));
             if view.maximized.as_ref().is_some_and(|m| ids.contains(m)) {
@@ -1194,6 +1193,7 @@ impl State {
     pub fn delete_account(&mut self, id: &str) -> Result<(), String> {
         let account = self.account(id)?.clone();
         self.accounts.retain(|a| a.id != account.id);
+        self.stopped.retain(|a| *a != account.id);
         self.trash.push(account.profile);
         let mut gone: Vec<String> = account.tabs.into_iter().map(|t| t.id).collect();
         gone.push(account.id);
@@ -1333,6 +1333,9 @@ impl Loaded {
             }
             seen.push(name);
         }
+        // Stop is per account: an id that names a tab (a merged account's, before version 2 held accounts) names its account.
+        let stopped: Vec<String> = state.stopped.iter().filter_map(|id| state.account(id).ok().map(|a| a.id.clone())).collect();
+        state.stopped = stopped.iter().enumerate().filter(|(i, id)| !stopped[..*i].contains(id)).map(|(_, id)| id.clone()).collect();
         state.version = VERSION;
         Ok((state, notes))
     }
@@ -1952,7 +1955,7 @@ b", "a.example.org", ""),
               {{"id":"x1","profile":"{c}","label":"Hilang","site":"dihapus","startUrl":"https://mail.google.com/","domains":["mail.google.com"]}}],
             "categories":[{{"id":"k","name":"Kerja"}}],
             "tasks":[{{"id":"t","title":"x","account":"f1","status":"antre","agent":null,"result":null,"created":1,"updated":1}}],
-            "view":{{"preset":"2","panels":["f1","m2"],"widths":[1,1],"maximized":"m2"}},"stopped":["m2"]}}"#,
+            "view":{{"preset":"2","panels":["f1","m2"],"widths":[1,1],"maximized":"m2"}},"stopped":["m2","f1","m1"]}}"#,
             a = p('a'), b = p('b'), c = p('c')
         );
         std::fs::write(&path, &old).unwrap();
@@ -1969,7 +1972,7 @@ b", "a.example.org", ""),
         assert_eq!(s.modules.len(), 3);
         // Everything that named an old account names its tab now.
         assert_eq!((s.tab("f1").unwrap().0.id.as_str(), s.view.panels.clone(), s.view.maximized.as_deref()), ("m1", vec!["f1".to_string(), "m2".to_string()], Some("m2")));
-        assert_eq!((s.tasks[0].account.as_deref(), s.stopped.clone()), (Some("f1"), vec!["m2".to_string()]));
+        assert_eq!((s.tasks[0].account.as_deref(), s.stopped.clone()), (Some("f1"), vec!["m2".to_string(), "m1".to_string()]), "Stop names accounts, once each");
         // The user is told what was merged, what was dropped and what was left apart.
         let warning = warning.unwrap();
         assert!(warning.contains("Muse saya, Flow saya, Umum saya") && warning.contains("lain@contoh.com") && warning.contains("Muse saya, Muse dua"), "{warning}");

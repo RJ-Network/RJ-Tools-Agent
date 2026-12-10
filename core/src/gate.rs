@@ -25,9 +25,9 @@ pub const MAX_PARALLEL: usize = 8;
 pub const QUEUE_LIMIT: Duration = Duration::from_secs(45);
 
 /// Every tool that exists. There is none for cookies, storage, raw engine commands or free script.
-pub const TOOLS: [&str; 27] = [
+pub const TOOLS: [&str; 29] = [
     "list_panels", "snapshot", "screenshot", "wait_for", "media_info", "click", "type", "press", "navigate", "upload_file", "download",
-    "add_account", "delete_account", "logout_account", "set_view", "sleep_panel", "wake_panel", "close_panel", "panel_action",
+    "add_account", "open_tab", "close_tab", "delete_account", "logout_account", "set_view", "sleep_panel", "wake_panel", "close_panel", "panel_action",
     "add_category", "rename_category", "delete_category", "set_category", "take_task", "finish_task", "list_materials", "get_material",
 ];
 
@@ -133,11 +133,18 @@ impl Action {
     }
 }
 
-/// A command on the app itself. Those with a panel get its account id next to it.
+/// A command on the app itself. Those with a panel get its id (a tab's) next to it.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Manage {
-    AddAccount { site: String, label: String, address: String, domains: String },
+    /// A new account (one login session) whose first tab opens the platform `site`.
+    AddAccount { label: String, site: String },
+    /// Another platform in an account's session: a new tab, logged in as the account is.
+    OpenTab { account: String, site: String },
+    /// Take the panel's tab out of its account; the session stays.
+    CloseTab,
+    /// The panel's whole account: every tab and the session.
     DeleteAccount,
+    /// The panel's whole account: every tab logs out.
     LogoutAccount,
     SetView { view: View },
     Sleep,
@@ -164,6 +171,7 @@ impl Manage {
         !matches!(
             self,
             Manage::AddAccount { .. }
+                | Manage::OpenTab { .. }
                 | Manage::SetView { .. }
                 | Manage::AddCategory { .. }
                 | Manage::RenameCategory { .. }
@@ -344,12 +352,9 @@ fn allowed_download_folder(host: &dyn Host, chosen: Option<&Path>) -> Result<(),
 /// `Ok(None)`: not an app command.
 fn parse_manage(tool: &str, args: &Value) -> Result<Option<Manage>, Reason> {
     Ok(Some(match tool {
-        "add_account" => Manage::AddAccount {
-            site: string(args, "site", 60)?.to_string(),
-            label: string(args, "label", 60)?.to_string(),
-            address: optional(args, "address", 4000)?,
-            domains: optional(args, "domains", 4000)?,
-        },
+        "add_account" => Manage::AddAccount { label: string(args, "label", 60)?.to_string(), site: string(args, "site", 64)?.to_string() },
+        "open_tab" => Manage::OpenTab { account: string(args, "account", 64)?.to_string(), site: string(args, "site", 64)?.to_string() },
+        "close_tab" => Manage::CloseTab,
         "add_category" => Manage::AddCategory { name: string(args, "name", 40)?.to_string() },
         "rename_category" => Manage::RenameCategory { category: string(args, "category", 64)?.to_string(), name: string(args, "name", 40)?.to_string() },
         "delete_category" => Manage::DeleteCategory { category: string(args, "category", 64)?.to_string() },
@@ -444,6 +449,8 @@ impl Default for Gate {
 pub struct Hold<'a> {
     gate: &'a Gate,
     account: String,
+    /// The Stop that ends it: the account of the panel's tab, or the app's.
+    stop: String,
     counted: bool,
     /// The panel's Stop count when the command got its turn.
     mark: (u64, u64),
@@ -549,12 +556,13 @@ impl Gate {
         inner.all_stopped || inner.stopped.contains(account)
     }
 
-    pub fn status(&self, account: &str) -> PanelStatus {
+    /// `panel` is a tab; Stop is its `account`'s.
+    pub fn status(&self, panel: &str, account: &str) -> PanelStatus {
         let inner = self.lock();
         PanelStatus {
-            agent: inner.busy.get(account).filter(|a| !a.is_empty()).or_else(|| inner.leased.get(account).map(|(name, _)| name)).cloned(),
+            agent: inner.busy.get(panel).filter(|a| !a.is_empty()).or_else(|| inner.leased.get(panel).map(|(name, _)| name)).cloned(),
             stopped: inner.all_stopped || inner.stopped.contains(account),
-            needs_user: inner.needs_user.contains(account),
+            needs_user: inner.needs_user.contains(panel),
         }
     }
 
@@ -571,7 +579,7 @@ impl Gate {
         }
         inner.busy.insert(account.to_string(), String::new());
         let mark = stop_mark(&inner, account);
-        Some(Hold { gate: self, account: account.to_string(), counted: false, mark })
+        Some(Hold { gate: self, account: account.to_string(), stop: account.to_string(), counted: false, mark })
     }
 
     /// Hold a panel for `agent` across many commands (a workflow's chain of nodes): other agents and the app
@@ -591,9 +599,9 @@ impl Gate {
     /// One command at a time per panel. With `queue`, wait for the turn (in order of arrival) instead of
     /// refusing at once. `counted` commands also wait for one of the parallel places. A Stop that arrives
     /// while waiting ends the wait, even if it is lifted again before the turn comes.
-    fn claim(&self, key: &str, agent: &str, holder: Option<u64>, queue: bool, counted: bool) -> Result<Hold<'_>, Reason> {
+    fn claim(&self, key: &str, stop: &str, agent: &str, holder: Option<u64>, queue: bool, counted: bool) -> Result<Hold<'_>, Reason> {
         let mut inner = self.lock();
-        if inner.all_stopped || inner.stopped.contains(key) {
+        if inner.all_stopped || inner.stopped.contains(stop) {
             return Err(Reason::Stopped);
         }
         // Queued on a held panel, a caller would block the holder's own commands until its patience ran out.
@@ -601,13 +609,13 @@ impl Gate {
         if held_by_other(&inner) {
             return Err(Reason::Busy);
         }
-        let before = stop_mark(&inner, key);
+        let before = stop_mark(&inner, stop);
         inner.tickets += 1;
         let ticket = inner.tickets;
         inner.queue.entry(key.to_string()).or_default().push_back(ticket);
         let deadline = Instant::now() + if queue { self.patience } else { Duration::ZERO };
         let outcome = loop {
-            if stop_mark(&inner, key) != before {
+            if stop_mark(&inner, stop) != before {
                 break Err(Reason::Stopped);
             }
             let first = inner.queue.get(key).and_then(VecDeque::front) == Some(&ticket);
@@ -631,13 +639,13 @@ impl Gate {
         }
         drop(inner);
         self.freed.notify_all();
-        outcome.map(|_| Hold { gate: self, account: key.to_string(), counted, mark: before })
+        outcome.map(|_| Hold { gate: self, account: key.to_string(), stop: stop.to_string(), counted, mark: before })
     }
 
     /// Stopped now, or since this command got its turn: a Stop ends it even if it is lifted again at once.
     fn stopped_since(&self, hold: &Hold<'_>) -> bool {
         let inner = self.lock();
-        inner.all_stopped || inner.stopped.contains(&hold.account) || stop_mark(&inner, &hold.account) != hold.mark
+        inner.all_stopped || inner.stopped.contains(&hold.stop) || stop_mark(&inner, &hold.stop) != hold.mark
     }
 
     /// Run one agent command. Every call, allowed or refused, ends up in the log without its arguments.
@@ -654,8 +662,13 @@ impl Gate {
         let data = host.data();
         let agent = caller_name(agent);
         let known_tool = TOOLS.iter().find(|t| **t == tool).copied();
-        // A panel is a tab; its account gives the name. Below, `account.id` is the tab's id, the panel's key.
-        let tab = panel.and_then(|id| data.tab(id).ok()).map(|(a, t)| Account { id: t.id.clone(), ..a.clone() });
+        // A panel is a tab; its account gives the name and the Stop. Below, `account.id` is the tab's id, the panel's key.
+        let found = panel.and_then(|id| data.tab(id).ok());
+        let owner = found.map(|(a, _)| a.id.clone());
+        let tab = found.map(|(a, t)| {
+            let platform = data.modules.iter().find(|m| m.id == t.site).map_or(t.site.as_str(), |m| m.name.as_str());
+            Account { id: t.id.clone(), label: format!("{} · {platform}", a.label), ..a.clone() }
+        });
         let account = tab.as_ref();
         // Besides the caller's short name, only fixed or user-visible names are logged, never an argument.
         let entry = |domain: &str, result: &str| Entry {
@@ -667,7 +680,7 @@ impl Gate {
             result: result.to_string(),
         };
         let mut trace = Trace::default();
-        let result = self.decide(host, &data, agent, holder, known_tool, account, args, &mut trace, &|domain| host.log(entry(domain, "mulai")));
+        let result = self.decide(host, &data, agent, holder, known_tool, account, owner.as_deref(), args, &mut trace, &|domain| host.log(entry(domain, "mulai")));
         let logged = host.log(entry(&trace.domain, result.as_ref().map_or_else(|d| d.reason.code(), |_| "ok")));
         if trace.claimed {
             host.changed(); // after the reservation is released, whatever the outcome
@@ -688,6 +701,7 @@ impl Gate {
         holder: Option<u64>,
         tool: Option<&str>,
         account: Option<&Account>,
+        owner: Option<&str>,
         args: &Value,
         trace: &mut Trace,
         log_start: &dyn Fn(&str) -> Result<(), String>,
@@ -701,9 +715,16 @@ impl Gate {
                 true => Some(account.ok_or(Reason::UnknownPanel)?.id.as_str()),
                 false => None,
             };
+            // A new tab in a stopped account would be a way around its Stop.
+            if let Manage::OpenTab { account, .. } = &command {
+                let target = data.account(account).map_err(|_| Reason::BadArgs)?;
+                if self.is_stopped(&target.id) {
+                    return Err(Reason::Stopped.into());
+                }
+            }
             // What cannot be taken back is not left waiting to happen later: refused at once, as before.
-            let queue = !matches!(command, Manage::DeleteAccount | Manage::LogoutAccount | Manage::Close);
-            let hold = self.claim(id.unwrap_or(APP), agent, holder, queue, false)?;
+            let queue = !matches!(command, Manage::DeleteAccount | Manage::LogoutAccount | Manage::Close | Manage::CloseTab);
+            let hold = self.claim(id.unwrap_or(APP), owner.filter(|_| id.is_some()).unwrap_or(APP), agent, holder, queue, false)?;
             trace.claimed = true;
             // Fail closed: nothing changes before the log accepted it.
             log_start("").map_err(|_| Reason::NoLog)?;
@@ -715,7 +736,8 @@ impl Gate {
             return host.manage(id, &command);
         }
         let account = account.ok_or(Reason::UnknownPanel)?;
-        if self.is_stopped(&account.id) {
+        let owner = owner.ok_or(Reason::UnknownPanel)?;
+        if self.is_stopped(owner) {
             return Err(Reason::Stopped.into());
         }
         let mut action = parse(tool, args)?;
@@ -726,7 +748,7 @@ impl Gate {
             trace.domain = policy::origin(url);
         }
         let counted = matches!(action, Action::Snapshot | Action::Screenshot { .. } | Action::MediaInfo);
-        let hold = self.claim(&account.id, agent, holder, true, counted)?;
+        let hold = self.claim(&account.id, owner, agent, holder, true, counted)?;
         trace.claimed = true;
         // Looked at after the wait: the command before this one may have closed, slept or removed the panel,
         // and a file or folder named long ago is resolved again.
@@ -794,8 +816,9 @@ impl Gate {
         let panels: Vec<Value> = data
             .panels()
             .map(|(account, tab)| {
+                let owner = &account.id;
                 let account = &Account { id: tab.id.clone(), ..account.clone() };
-                let status = self.status(&account.id);
+                let status = self.status(&account.id, owner);
                 let presence = host.presence(&account.id);
                 let state = if status.stopped {
                     "dihentikan"
@@ -810,14 +833,17 @@ impl Gate {
                 } else {
                     "siap"
                 };
-                json!({ "panel": account.id, "label": account.label, "site": tab.site, "status": state, "category": account.category })
+                let platform = data.modules.iter().find(|m| m.id == tab.site).map(|m| m.name.as_str());
+                json!({ "panel": account.id, "account": owner, "label": account.label, "site": tab.site, "platform": platform, "status": state, "category": account.category })
             })
             .collect();
-        // The user's platforms (editable in the app), then the one built-in entry that takes an address.
-        let sites: Vec<Value> = data.modules.iter().map(|m| json!({ "site": m.id, "name": m.name, "needs_address": false, "start_url": m.start_url }))
-            .chain(host.sites().iter().filter(|s| s.start_url.is_none()).map(|s| json!({ "site": s.id, "name": s.name, "needs_address": true })))
+        // Which panels share one login session.
+        let accounts: Vec<Value> = data.accounts.iter()
+            .map(|a| json!({ "account": a.id, "label": a.label, "category": a.category, "panels": a.tabs.iter().map(|t| &t.id).collect::<Vec<_>>() }))
             .collect();
-        json!({ "panels": panels, "categories": data.categories, "view": data.view, "sites": sites, "download_folder": host.download_dir(), "all_stopped": self.all_stopped() })
+        // The user's platforms (editable in the app): the only places a panel opens.
+        let sites: Vec<Value> = data.modules.iter().map(|m| json!({ "site": m.id, "name": m.name, "start_url": m.start_url })).collect();
+        json!({ "panels": panels, "accounts": accounts, "categories": data.categories, "view": data.view, "sites": sites, "download_folder": host.download_dir(), "all_stopped": self.all_stopped() })
     }
 }
 
