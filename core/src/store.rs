@@ -32,8 +32,11 @@ pub const MAX_BULK: usize = 200;
 pub const SLOTS: usize = 3;
 const MAX_DOWNLOADS: usize = 200;
 /// A file with another version is set aside, so new fields get `serde(default)` and this stays 1.
-const VERSION: u32 = 1;
+/// 2: an account is one session with tabs (see `Store::open` for how version 1 files are moved over).
+const VERSION: u32 = 2;
 
+/// One login session: one web engine profile, opened in one or more tabs, each on one of the user's platforms.
+/// The first tab made with the account (or kept from the account it was migrated from) has the account's id.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Account {
@@ -41,9 +44,9 @@ pub struct Account {
     /// Web engine profile. It changes on logout so a removed profile is never reused.
     pub profile: String,
     pub label: String,
-    pub site: String,
-    pub start_url: String,
-    pub domains: Vec<String>,
+    /// In the order of the tab strip. Its ids are the "panel" ids of the grid, agents, tasks and schedules.
+    #[serde(default)]
+    pub tabs: Vec<Tab>,
     /// A `Category` id, only for grouping the list.
     #[serde(default)]
     pub category: Option<String>,
@@ -54,6 +57,32 @@ pub struct Account {
     /// the UI, an agent, a log or a sync; only `reveal_password` decrypts it, for the user's own click.
     #[serde(default)]
     pub secret: Option<String>,
+}
+
+/// One webview of an account, on one platform (a `Module` id). Address and domains are read from the platform,
+/// so a change there reaches every tab.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Tab {
+    pub id: String,
+    pub site: String,
+}
+
+/// An account as files before version 2 kept it: one platform, its address and domains copied in.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AccountV1 {
+    id: String,
+    profile: String,
+    label: String,
+    site: String,
+    start_url: String,
+    domains: Vec<String>,
+    #[serde(default)]
+    category: Option<String>,
+    #[serde(default)]
+    username: Option<String>,
+    #[serde(default)]
+    secret: Option<String>,
 }
 
 /// A site module the user made: a name, a fixed address and the domains that panel may visit. Accounts copy
@@ -405,6 +434,10 @@ fn is_date(text: &str) -> bool {
     }
 }
 
+fn missing_account() -> String {
+    "Akun tidak ditemukan.".to_string()
+}
+
 fn missing_module() -> String {
     "Platform tidak ditemukan.".to_string()
 }
@@ -482,15 +515,40 @@ impl State {
         Ok(())
     }
 
+    /// The account with this id, or the account that has a tab with this id: commands on the whole account
+    /// (rename, password, logout, delete) may be given either.
     pub fn account(&self, id: &str) -> Result<&Account, String> {
-        self.accounts.iter().find(|a| a.id == id).ok_or_else(|| "Akun tidak ditemukan.".to_string())
+        self.accounts.iter().find(|a| a.id == id).or_else(|| self.accounts.iter().find(|a| a.tabs.iter().any(|t| t.id == id))).ok_or_else(missing_account)
     }
 
     fn account_mut(&mut self, id: &str) -> Result<&mut Account, String> {
-        self.accounts.iter_mut().find(|a| a.id == id).ok_or_else(|| "Akun tidak ditemukan.".to_string())
+        let at = self.accounts.iter().position(|a| a.id == id).or_else(|| self.accounts.iter().position(|a| a.tabs.iter().any(|t| t.id == id))).ok_or_else(missing_account)?;
+        Ok(&mut self.accounts[at])
     }
 
-    /// `address` and `domains` are used only by modules without a fixed start address.
+    /// A panel: one tab and the account whose session it uses.
+    pub fn tab(&self, id: &str) -> Result<(&Account, &Tab), String> {
+        self.panels().find(|(_, t)| t.id == id).ok_or_else(missing_account)
+    }
+
+    /// Every tab of every account, in list order.
+    pub fn panels(&self) -> impl Iterator<Item = (&Account, &Tab)> {
+        self.accounts.iter().flat_map(|a| a.tabs.iter().map(move |t| (a, t)))
+    }
+
+    /// The platform a tab opens.
+    pub fn tab_module(&self, id: &str) -> Result<&Module, String> {
+        let site = &self.tab(id)?.1.site;
+        self.modules.iter().find(|m| &m.id == site).ok_or_else(|| "Platform tab ini sudah tidak ada.".to_string())
+    }
+
+    /// The tab ids of the account `id` belongs to (account or tab id), itself included.
+    pub fn tabs_of(&self, id: &str) -> Result<Vec<String>, String> {
+        Ok(self.account(id)?.tabs.iter().map(|t| t.id.clone()).collect())
+    }
+
+    /// A built-in site: one with a fixed address, or the one that takes `address` and `domains`. The account opens
+    /// it as a platform of the user's list, found by address and domains or made for them.
     pub fn add_account(&mut self, site: &Site, label: &str, address: &str, domains: &str) -> Result<String, String> {
         let label = clean_label(label)?;
         let (start, domains) = match &site.start_url {
@@ -501,13 +559,63 @@ impl State {
                 (start, domains)
             }
         };
-        self.push_account(&site.id, label, start.into(), domains)
+        let module = match self.modules.iter().find(|m| m.start_url == start.as_str() && m.domains == domains) {
+            Some(m) => m.id.clone(),
+            None if self.modules.len() >= MAX_MODULES => return Err(format!("Paling banyak {MAX_MODULES} platform.")),
+            None => self.platform_for(start.as_str(), &domains)?,
+        };
+        self.push_account(&module, label)
     }
 
-    fn push_account(&mut self, site: &str, label: String, start_url: String, domains: Vec<String>) -> Result<String, String> {
-        let id = new_id()?;
-        self.accounts.push(Account { id: id.clone(), profile: new_id()?, label, site: site.into(), start_url, domains, category: None, username: None, secret: None });
+    /// A new platform for an address that is in no platform yet, named after its host.
+    fn platform_for(&mut self, start_url: &str, domains: &[String]) -> Result<String, String> {
+        let host = url::Url::parse(start_url).ok().and_then(|u| u.host_str().map(str::to_string)).unwrap_or_else(|| "Situs".into());
+        let free = |name: &str| !self.modules.iter().any(|m| m.name.to_lowercase() == name.to_lowercase());
+        let name = (1..).map(|n| if n == 1 { host.clone() } else { format!("{host} ({n})") }).find(|n| free(n)).unwrap_or(host);
+        let id = format!("u-{}", &new_id()?[..8]);
+        self.modules.push(Module { id: id.clone(), name, start_url: start_url.into(), domains: domains.to_vec(), agent_max: "none".into(), ..Module::default() });
         Ok(id)
+    }
+
+    /// A new account with one tab on `site`; the tab has the account's id.
+    fn push_account(&mut self, site: &str, label: String) -> Result<String, String> {
+        let id = new_id()?;
+        let tabs = vec![Tab { id: id.clone(), site: site.into() }];
+        self.accounts.push(Account { id: id.clone(), profile: new_id()?, label, tabs, category: None, username: None, secret: None });
+        Ok(id)
+    }
+
+    /// Open another platform in the account `id` belongs to. Returns the new tab's id.
+    pub fn add_tab(&mut self, id: &str, site: &str) -> Result<String, String> {
+        if !self.modules.iter().any(|m| m.id == site) {
+            return Err(missing_module());
+        }
+        let tab = new_id()?;
+        self.account_mut(id)?.tabs.push(Tab { id: tab.clone(), site: site.into() });
+        Ok(tab)
+    }
+
+    /// Take a tab out of its account and off every layout. The session stays; the last tab cannot go.
+    pub fn close_tab(&mut self, id: &str) -> Result<(), String> {
+        self.tab(id)?;
+        let account = self.account_mut(id)?;
+        if account.tabs.len() < 2 {
+            return Err("Ini tab terakhir akun. Hapus akunnya bila tidak dipakai lagi.".into());
+        }
+        account.tabs.retain(|t| t.id != id);
+        self.forget_panels(&[id.to_string()]);
+        Ok(())
+    }
+
+    /// Panels that no longer exist leave every layout and the Stop list.
+    fn forget_panels(&mut self, ids: &[String]) {
+        self.stopped.retain(|a| !ids.contains(a));
+        for view in std::iter::once(&mut self.view).chain(self.slots.iter_mut().flatten()) {
+            view.panels.retain(|p| !ids.contains(p));
+            if view.maximized.as_ref().is_some_and(|m| ids.contains(m)) {
+                view.maximized = None;
+            }
+        }
     }
 
     /// `username`: None keeps it, Some("") removes it. `secret`: None keeps the password, Some(None) removes it,
@@ -538,7 +646,7 @@ impl State {
             .map(|row| {
                 let label = clean_label(&row.label)?;
                 let username = clean_username(row.username.as_deref().unwrap_or(""))?;
-                let id = self.push_account(&m.id, label, m.start_url.clone(), m.domains.clone())?;
+                let id = self.push_account(&m.id, label)?;
                 let account = self.account_mut(&id)?;
                 (account.username, account.secret, account.category) = (username, row.secret.clone(), category.map(str::to_string));
                 Ok(id)
@@ -552,27 +660,6 @@ impl State {
             return Err("Pola nama harus memuat {n}, misalnya akun-{n}.".into());
         }
         Ok(ids.iter().enumerate().map(|(i, id)| self.rename_account(id, &pattern.replace("{n}", &(i + 1).to_string()))).collect())
-    }
-
-    /// Move accounts to another platform: they take its address and domains. `busy` accounts (a panel is open)
-    /// are refused, because the open page keeps the old address. One result per account.
-    pub fn change_platform(&mut self, ids: &[String], module: &str, busy: &dyn Fn(&str) -> bool) -> Result<Vec<Result<(), String>>, String> {
-        let m = self.modules.iter().find(|m| m.id == module).ok_or_else(missing_module)?.clone();
-        Ok(ids
-            .iter()
-            .map(|id| {
-                if busy(id) {
-                    return Err("Panel masih terbuka. Tutup dulu.".to_string());
-                }
-                let profile = self.account(id)?.profile.clone();
-                if self.accounts.iter().any(|o| o.id != *id && o.profile == profile && o.site == m.id) {
-                    return Err("Akun lain yang berbagi sesi ini sudah di platform itu. Pisahkan sesinya dulu.".to_string());
-                }
-                let a = self.account_mut(id)?;
-                (a.site, a.start_url, a.domains) = (m.id.clone(), m.start_url.clone(), m.domains.clone());
-                Ok(())
-            })
-            .collect())
     }
 
     /// Remove accounts. The sessions' profile folders are queued for deletion only when `drop_profiles`.
@@ -610,13 +697,14 @@ impl State {
     /// A new account from one of the user's platforms: nothing to type but a name.
     pub fn add_account_from_module(&mut self, module: &str, label: &str) -> Result<String, String> {
         let label = clean_label(label)?;
-        let m = self.modules.iter().find(|m| m.id == module).ok_or_else(missing_module)?.clone();
-        self.push_account(&m.id, label, m.start_url, m.domains)
+        let m = self.modules.iter().find(|m| m.id == module).ok_or_else(missing_module)?.id.clone();
+        self.push_account(&m, label)
     }
 
     /// Add (`id` None) or change a module. Address and domains get the same checks as an address typed for
     /// an account, plus: no public suffix such as `com`, and the start address must be inside the list.
-    /// `taken` are the names of the built-in sites that have no fixed address (they cannot be platforms). Accounts are never touched.
+    /// `taken` are the names of the built-in sites that have no fixed address (they cannot be platforms). Tabs read
+    /// the platform when they open, so a change reaches them at their next start.
     pub fn save_module(&mut self, id: Option<&str>, name: &str, address: &str, domains: &str, records: &ModuleRecords, taken: &[&str], is_suffix: impl Fn(&str) -> bool) -> Result<String, String> {
         let name = name.trim();
         if name.is_empty() || name.chars().count() > 60 || name.chars().any(char::is_control) {
@@ -762,7 +850,7 @@ impl State {
                     return Err(if kind == "rekaman" { "Pilih akun tempat rekaman diputar." } else { "Pilih akun tempat workflow dijalankan." }.into());
                 }
                 for id in accounts {
-                    self.account(id)?;
+                    self.tab(id)?;
                 }
             }
             "data" => {
@@ -865,7 +953,7 @@ impl State {
             return Err("Isi tugas wajib diisi, paling panjang 1000 karakter.".into());
         }
         if let Some(id) = account {
-            self.account(id)?;
+            self.tab(id)?;
         }
         if let Some(run) = &run {
             match run.kind.as_str() {
@@ -875,7 +963,7 @@ impl State {
                         return Err("Pilih akun tempat skrip dijalankan.".into());
                     }
                     for id in &run.accounts {
-                        self.account(id)?;
+                        self.tab(id)?;
                     }
                 }
                 "data" => {
@@ -887,7 +975,7 @@ impl State {
                         return Err("Pilih akun tempat workflow dijalankan.".into());
                     }
                     for id in &run.accounts {
-                        self.account(id)?;
+                        self.tab(id)?;
                     }
                     if let Err(issues) = validate(w, self) {
                         let first = issues.values().flatten().next().map(|i| i.message.as_str()).unwrap_or("graf tidak valid.");
@@ -988,7 +1076,7 @@ impl State {
         if name.is_empty() || name.chars().count() > 60 || name.chars().any(char::is_control) {
             return Err("Nama tabel wajib diisi, paling panjang 60 karakter.".into());
         }
-        self.account(account)?;
+        self.tab(account)?;
         if !(1..=20).contains(&index) {
             return Err("Tabel ke- ditulis 1 sampai 20: urutannya di halaman.".into());
         }
@@ -1078,11 +1166,15 @@ impl State {
         Ok(())
     }
 
-    /// The accounts made from it keep working with their own address and domains. Returns how many there are.
-    pub fn delete_module(&mut self, id: &str) -> Result<usize, String> {
+    /// Refused while a tab opens it: the tab would have no address left.
+    pub fn delete_module(&mut self, id: &str) -> Result<(), String> {
         let at = self.modules.iter().position(|m| m.id == id).ok_or_else(missing_module)?;
+        let used = self.panels().filter(|(_, t)| t.site == id).count();
+        if used > 0 {
+            return Err(format!("Platform dipakai {used} tab. Tutup tabnya dulu."));
+        }
         self.modules.remove(at);
-        Ok(self.accounts.iter().filter(|a| a.site == id).count())
+        Ok(())
     }
 
     pub fn rename_account(&mut self, id: &str, label: &str) -> Result<(), String> {
@@ -1090,82 +1182,22 @@ impl State {
         Ok(())
     }
 
-    /// Logout: the account, and every account sharing its session, get one fresh profile; the old one is
-    /// queued for deletion. Sharers stay together, now logged out.
+    /// Logout: the account gets a fresh profile, every tab of it logged out; the old one is queued for deletion.
     pub fn reset_profile(&mut self, id: &str) -> Result<(), String> {
-        let (old, fresh) = (self.account(id)?.profile.clone(), new_id()?);
-        for a in self.accounts.iter_mut().filter(|a| a.profile == old) {
-            a.profile = fresh.clone();
-        }
+        let fresh = new_id()?;
+        let old = std::mem::replace(&mut self.account_mut(id)?.profile, fresh);
         self.trash.push(old);
         Ok(())
     }
 
-    /// The accounts that use `profile`, so share one login session.
-    pub fn sharers(&self, profile: &str) -> Vec<String> {
-        self.accounts.iter().filter(|a| a.profile == profile).map(|a| a.id.clone()).collect()
-    }
-
-    /// Let `id` use the session of `from`. A profile holds one login per site, so two accounts of one
-    /// platform never share. The old profile of `id` is queued for deletion once no account uses it.
-    pub fn share_profile(&mut self, id: &str, from: &str) -> Result<(), String> {
-        if id == from {
-            return Err("Pilih akun lain sebagai sumber sesi.".into());
-        }
-        let (target, site) = (self.account(from)?.profile.clone(), self.account(id)?.site.clone());
-        if self.account(id)?.profile == target {
-            return Ok(());
-        }
-        if let Some(clash) = self.accounts.iter().find(|a| a.profile == target && a.site == site) {
-            return Err(format!("Akun {} di platform yang sama sudah memakai sesi itu. Satu sesi hanya untuk satu akun per platform.", clash.label));
-        }
-        let old = std::mem::replace(&mut self.account_mut(id)?.profile, target);
-        self.drop_if_unused(old);
-        Ok(())
-    }
-
-    /// Give `id` its own new, empty session; the accounts it shared with keep theirs.
-    pub fn unshare_profile(&mut self, id: &str) -> Result<(), String> {
-        if self.sharers(&self.account(id)?.profile).len() < 2 {
-            return Err("Akun ini tidak berbagi sesi.".into());
-        }
-        self.account_mut(id)?.profile = new_id()?;
-        Ok(())
-    }
-
-    /// Pairs (account, source) for "share by email": each account with the same username as an account on
-    /// `module`, on another platform and not sharing yet, takes that account's session.
-    pub fn username_matches(&self, module: &str) -> Vec<(String, String)> {
-        let key = |a: &Account| a.username.as_deref().map(|u| u.trim().to_lowercase()).filter(|u| !u.is_empty());
-        let mut pairs: Vec<(String, String)> = Vec::new();
-        for source in self.accounts.iter().filter(|a| a.site == module) {
-            let Some(name) = key(source) else { continue };
-            for other in self.accounts.iter().filter(|a| a.site != module && a.profile != source.profile && key(a).as_deref() == Some(name.as_str())) {
-                if !pairs.iter().any(|(id, _)| *id == other.id) {
-                    pairs.push((other.id.clone(), source.id.clone()));
-                }
-            }
-        }
-        pairs
-    }
-
-    fn drop_if_unused(&mut self, profile: String) {
-        if !self.accounts.iter().any(|a| a.profile == profile) {
-            self.trash.push(profile);
-        }
-    }
-
+    /// `id`: the account's id or one of its tabs'. Its profile is queued for deletion.
     pub fn delete_account(&mut self, id: &str) -> Result<(), String> {
-        let profile = self.account(id)?.profile.clone();
-        self.accounts.retain(|a| a.id != id);
-        self.drop_if_unused(profile);
-        self.stopped.retain(|a| a != id);
-        for view in std::iter::once(&mut self.view).chain(self.slots.iter_mut().flatten()) {
-            view.panels.retain(|p| p != id);
-            if view.maximized.as_deref() == Some(id) {
-                view.maximized = None;
-            }
-        }
+        let account = self.account(id)?.clone();
+        self.accounts.retain(|a| a.id != account.id);
+        self.trash.push(account.profile);
+        let mut gone: Vec<String> = account.tabs.into_iter().map(|t| t.id).collect();
+        gone.push(account.id);
+        self.forget_panels(&gone);
         Ok(())
     }
 
@@ -1174,7 +1206,7 @@ impl State {
         let (preset, columns) = Self::preset(&view.preset);
         let mut panels: Vec<String> = vec![];
         for id in &view.panels {
-            if panels.len() < MAX_IN_GRID && !panels.contains(id) && self.account(id).is_ok() {
+            if panels.len() < MAX_IN_GRID && !panels.contains(id) && self.tab(id).is_ok() {
                 panels.push(id.clone());
             }
         }
@@ -1237,6 +1269,75 @@ impl State {
     }
 }
 
+/// A file as read: its state, and for version 1 its accounts still in the old shape.
+struct Loaded {
+    state: State,
+    old: Vec<AccountV1>,
+}
+
+impl State {
+    /// The file's state and version. None: not JSON, or a version or shape this app does not know.
+    fn read(text: &str) -> Option<(Loaded, u64)> {
+        let mut value: serde_json::Value = serde_json::from_str(text).ok()?;
+        let version = value.get("version")?.as_u64()?;
+        let old = match version {
+            1 => serde_json::from_value(value.as_object_mut()?.remove("accounts").unwrap_or_else(|| serde_json::json!([]))).ok()?,
+            v if v == u64::from(VERSION) => vec![],
+            _ => return None,
+        };
+        Some((Loaded { state: serde_json::from_value(value).ok()?, old }, version))
+    }
+}
+
+impl Loaded {
+    /// Version 1 accounts become accounts with tabs. Accounts that shared one profile (one login session) become
+    /// one account with a tab each; a tab keeps the old account's id, so tasks, schedules, tables and layouts that
+    /// name it stay valid. An address that is in no platform gets one. Returns notes for the user.
+    fn into_v2(self) -> Result<(State, Vec<String>), String> {
+        let Loaded { mut state, old } = self;
+        let mut notes = vec![];
+        let mut merged: Vec<(String, Vec<String>)> = vec![];
+        for a in old {
+            let known = state.modules.iter().find(|m| m.id == a.site).or_else(|| state.modules.iter().find(|m| m.start_url == a.start_url && m.domains == a.domains));
+            let site = match known {
+                Some(m) => m.id.clone(),
+                None => state.platform_for(&a.start_url, &a.domains)?,
+            };
+            let tab = Tab { id: a.id.clone(), site };
+            match state.accounts.iter_mut().find(|n| n.profile == a.profile) {
+                Some(n) => {
+                    if a.username.is_some() && n.username.is_some() && a.username != n.username {
+                        notes.push(format!("Username {} dari {} tidak dipakai: akun {} memakai {}.", a.username.as_deref().unwrap_or_default(), a.label, n.label, n.username.as_deref().unwrap_or_default()));
+                    }
+                    n.tabs.push(tab);
+                    n.username = n.username.take().or(a.username);
+                    n.secret = n.secret.take().or(a.secret);
+                    n.category = n.category.take().or(a.category);
+                    if let Some((_, labels)) = merged.iter_mut().find(|(id, _)| *id == n.id) {
+                        labels.push(a.label);
+                    }
+                }
+                None => {
+                    merged.push((a.id.clone(), vec![a.label.clone()]));
+                    state.accounts.push(Account { id: a.id, profile: a.profile, label: a.label, tabs: vec![tab], category: a.category, username: a.username, secret: a.secret });
+                }
+            }
+        }
+        notes.extend(merged.iter().filter(|(_, labels)| labels.len() > 1).map(|(_, labels)| format!("Akun yang berbagi sesi kini satu akun bertab: {}.", labels.join(", "))));
+        let key = |a: &Account| a.username.as_deref().map(|u| u.trim().to_lowercase()).filter(|u| !u.is_empty());
+        let mut seen: Vec<String> = vec![];
+        for name in state.accounts.iter().filter_map(key) {
+            let same: Vec<&str> = state.accounts.iter().filter(|o| key(o).as_ref() == Some(&name)).map(|o| o.label.as_str()).collect();
+            if same.len() > 1 && !seen.contains(&name) {
+                notes.push(format!("{} memakai username yang sama tetapi sesinya terpisah, jadi tidak digabung. Untuk satu sesi: buka platformnya di satu akun, login, lalu hapus akun lainnya.", same.join(", ")));
+            }
+            seen.push(name);
+        }
+        state.version = VERSION;
+        Ok((state, notes))
+    }
+}
+
 /// State plus its file. Every change is written atomically; if the write fails, memory is rolled back.
 pub struct Store {
     path: PathBuf,
@@ -1248,8 +1349,18 @@ impl Store {
     pub fn open(path: &Path) -> Result<(Store, Option<String>), String> {
         let mut warning = None;
         let mut state = match std::fs::read_to_string(path) {
-            Ok(text) => match serde_json::from_str::<State>(&text) {
-                Ok(state) if state.version == VERSION => {
+            Ok(text) => match State::read(&text) {
+                Some((state, 1)) => {
+                    // Version 1 is about to be rewritten in a shape older versions cannot read: keep it first.
+                    let aside = path.with_extension(format!("json.bak-v1-{}", today()));
+                    if !aside.exists() {
+                        std::fs::copy(path, &aside).map_err(|e| format!("Salinan data lama tidak bisa dibuat, data tidak diubah: {e}"))?;
+                    }
+                    let (state, notes) = state.into_v2()?;
+                    warning = (!notes.is_empty()).then(|| notes.join(" "));
+                    state
+                }
+                Some((state, _)) => {
                     // A file written before scripts existed is about to be rewritten by this version, and an older
                     // version would drop what this one adds. Keep a copy of it once; never over an earlier copy.
                     if !text.contains("\"scripts\"") {
@@ -1258,9 +1369,9 @@ impl Store {
                             let _ = std::fs::copy(path, &aside);
                         }
                     }
-                    state
+                    state.into_v2()?.0
                 }
-                _ => {
+                None => {
                     // Keep the original: it is the only record of which profile belongs to which account.
                     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
                     let aside = path.with_extension(format!("corrupt-{stamp}.json"));
@@ -1456,46 +1567,38 @@ mod tests {
         let mut fixed = site();
         fixed.start_url = Some("http://127.0.0.1:8791/panel.html".into());
         let id = s.add_account(&fixed, "A", "https://evil.example", "evil.example").unwrap();
-        assert_eq!(s.account(&id).unwrap().start_url, "http://127.0.0.1:8791/panel.html");
+        assert_eq!(s.tab_module(&id).unwrap().start_url, "http://127.0.0.1:8791/panel.html");
     }
 
     #[test]
-    fn shared_session_rules() {
+    fn an_account_is_one_session_with_tabs() {
         let mut s = State::default();
-        let mut flow = site();
-        flow.id = "flow".into();
-        let muse = s.add_account(&site(), "Muse", "a.com", "").unwrap();
-        let muse2 = s.add_account(&site(), "Muse 2", "a.com", "").unwrap();
-        let g = s.add_account(&flow, "Flow", "b.com", "").unwrap();
-        for id in [&muse, &g] {
-            s.set_credentials(id, Some("Saya@Contoh.com"), None).unwrap();
-        }
-        // Same username on another platform: suggested once, from the chosen platform.
-        assert_eq!(s.username_matches("flow"), [(muse.clone(), g.clone())]);
-        let muse_old = s.account(&muse).unwrap().profile.clone();
-        s.share_profile(&muse, &g).unwrap();
-        let shared = s.account(&g).unwrap().profile.clone();
-        assert_eq!(s.account(&muse).unwrap().profile, shared);
-        assert_eq!(s.trash, [muse_old]); // nobody uses the old session any more
-        assert!(s.username_matches("flow").is_empty());
-        // One login per site: a second account of the same platform is refused.
-        assert!(s.share_profile(&muse2, &g).unwrap_err().contains("platform yang sama"));
-        s.modules.push(Module { id: "generic".into(), name: "Umum".into(), start_url: "https://a.com/".into(), domains: vec!["a.com".into()], ..Default::default() });
-        assert!(s.change_platform(&[g.clone()], "generic", &|_| false).unwrap()[0].is_err());
-        // Logout moves both to one fresh session; delete keeps a session that is still used.
-        s.reset_profile(&g).unwrap();
-        let fresh = s.account(&g).unwrap().profile.clone();
-        assert!(fresh != shared && s.account(&muse).unwrap().profile == fresh && s.trash.ends_with(&[shared]));
-        let before = s.trash.len();
-        s.delete_account(&g).unwrap();
-        assert_eq!((s.trash.len(), s.account(&muse).unwrap().profile.clone()), (before, fresh.clone()));
-        // Unshare: only an account that shares can leave, and the others keep theirs.
-        assert!(s.unshare_profile(&muse).is_err());
-        let g2 = s.add_account(&flow, "Flow 2", "b.com", "").unwrap();
-        s.share_profile(&g2, &muse).unwrap();
-        s.unshare_profile(&g2).unwrap();
-        assert!(s.account(&g2).unwrap().profile != fresh && s.account(&muse).unwrap().profile == fresh);
-        assert!(s.share_profile(&muse, &muse).is_err());
+        let muse = s.add_account(&site(), "Saya", "a.com", "").unwrap();
+        let gmail_site = s.add_account(&site(), "Lain", "b.com", "").map(|id| s.tab(&id).unwrap().1.site.clone()).unwrap();
+        // The first tab has the account's id; another tab gets its own id and shares the profile.
+        let gmail = s.add_tab(&muse, &gmail_site).unwrap();
+        let (account, tab) = s.tab(&gmail).unwrap();
+        assert_eq!((account.id.as_str(), tab.site.as_str(), account.tabs.len()), (muse.as_str(), gmail_site.as_str(), 2));
+        assert_eq!(s.account(&gmail).unwrap().id, muse, "an account command may name any of its tabs");
+        assert_eq!(s.tabs_of(&gmail).unwrap(), [muse.clone(), gmail.clone()]);
+        assert!(s.add_tab(&muse, "nope").is_err());
+        // The platform cannot go while a tab opens it.
+        assert!(s.delete_module(&gmail_site).unwrap_err().contains("2 tab"));
+        // Logout gives the whole account one fresh session.
+        let old = s.account(&muse).unwrap().profile.clone();
+        s.reset_profile(&gmail).unwrap();
+        assert!(s.account(&muse).unwrap().profile != old && s.trash == [old]);
+        // Closing a tab takes it off the layouts; the last tab stays.
+        s.set_view(&View { panels: vec![muse.clone(), gmail.clone()], maximized: Some(gmail.clone()), ..View::default() });
+        s.close_tab(&gmail).unwrap();
+        assert_eq!((s.view.panels.clone(), s.view.maximized.clone()), (vec![muse.clone()], None));
+        assert!(s.close_tab(&muse).unwrap_err().contains("tab terakhir"));
+        assert!(s.close_tab(&gmail).is_err());
+        // Delete through a tab id removes the account, every tab and its session.
+        let other = s.add_tab(&muse, &gmail_site).unwrap();
+        s.set_view(&View { panels: vec![other.clone()], ..View::default() });
+        s.delete_account(&other).unwrap();
+        assert!(s.account(&muse).is_err() && s.view.panels.is_empty() && s.trash.len() == 2);
     }
 
     #[test]
@@ -1578,24 +1681,24 @@ mod tests {
     }
 
     #[test]
-    fn modules_fill_in_the_address_and_never_change_accounts() {
+    fn tabs_open_their_platform_as_it_is_now() {
         let dir = temp("modules");
         let path = dir.join("state.json");
         let mut store = Store::open(&path).unwrap().0;
         let id = store.change(|s| s.save_module(None, " Toko ", "https://toko.example.com/masuk?token=RAHASIA", "toko.example.com, cdn.example.net", &ModuleRecords::default(), &["Situs umum"], suffix)).unwrap();
         assert!(id.starts_with("u-"));
         let a = store.change(|s| s.add_account_from_module(&id, "Akun satu")).unwrap();
-        assert_eq!(store.state.account(&a).unwrap().start_url, "https://toko.example.com/masuk");
+        assert_eq!(store.state.tab_module(&a).unwrap().start_url, "https://toko.example.com/masuk");
         assert!(!serde_json::to_string(&store.state).unwrap().contains("RAHASIA"));
-        // Editing: the account keeps its own copy, so nothing widens. A new account gets the new data.
+        // Editing the platform reaches its tabs.
         store.change(|s| s.save_module(Some(&id), "Toko baru", "https://toko.example.com/", "example.com", &ModuleRecords::default(), &[], suffix)).unwrap();
-        assert_eq!(store.state.account(&a).unwrap().domains, ["toko.example.com", "cdn.example.net"]);
-        let b = store.change(|s| s.add_account_from_module(&id, "Akun dua")).unwrap();
-        assert_eq!(store.state.account(&b).unwrap().domains, ["example.com"]);
-        // Deleting a module keeps its accounts and their sessions.
+        assert_eq!(store.state.tab_module(&a).unwrap().domains, ["example.com"]);
+        // A platform in use cannot be deleted; once its tabs are gone it can, and the session stays until then.
         let profile = store.state.account(&a).unwrap().profile.clone();
-        assert_eq!(store.change(|s| s.delete_module(&id)).unwrap(), 2);
-        assert_eq!((store.state.accounts.len(), store.state.account(&a).unwrap().profile.clone(), store.state.trash.len()), (2, profile, 0));
+        assert!(store.change(|s| s.delete_module(&id)).is_err());
+        assert_eq!((store.state.account(&a).unwrap().profile.clone(), store.state.trash.len()), (profile, 0));
+        store.change(|s| s.delete_account(&a)).unwrap();
+        store.change(|s| s.delete_module(&id)).unwrap();
         assert!(store.change(|s| s.add_account_from_module(&id, "Lagi")).is_err());
         assert!(store.change(|s| s.delete_module(&id)).is_err());
         // Saved and read back.
@@ -1636,7 +1739,9 @@ b", "a.example.org", ""),
         let path = dir.join("state.json");
         std::fs::write(&path, r#"{"version":1,"accounts":[{"id":"a","profile":"00000000000000000000000000000000","label":"Lama","site":"generic","startUrl":"https://a.com/","domains":["a.com"]}],"categories":[],"view":{"preset":"2","panels":["a"],"widths":[1,1],"maximized":null}}"#).unwrap();
         let (store, warning) = Store::open(&path).unwrap();
-        assert_eq!((warning, store.state.modules.len(), store.state.accounts.len()), (None, 0, 1));
+        // The typed address became a platform of its own, opened by the account's one tab.
+        assert_eq!((warning, store.state.modules.len(), store.state.accounts.len()), (None, 1, 1));
+        assert_eq!(store.state.tab_module("a").unwrap().start_url, "https://a.com/");
     }
 
     #[test]
@@ -1656,7 +1761,7 @@ b", "a.example.org", ""),
         assert!(!s.toggle_schedule(&hours).unwrap());
         assert_eq!(s.take_due("2026-12-07", 1, 1080).len(), 1);
 
-        let a = s.push_account("x", "A".into(), "https://a.example.org/".into(), vec!["a.example.org".into()]).unwrap();
+        let a = s.push_account("x", "A".into()).unwrap();
         s.add_recording("Posting", 2, "sealed".into()).unwrap();
         let rec = s.recordings[0].id.clone();
         let run = |kind: &str, target: &str, accounts: Vec<String>| Some(Run { kind: kind.into(), target: target.into(), accounts });
@@ -1816,10 +1921,6 @@ b", "a.example.org", ""),
         assert!(s.rename_accounts(&ids, "tanpa").is_err());
         assert!(s.rename_accounts(&ids, "akun-{n}").unwrap().iter().all(Result::is_ok));
         assert_eq!((s.accounts[0].label.as_str(), s.accounts[1].label.as_str()), ("akun-1", "akun-2"));
-        let busy_first = ids[0].clone();
-        let moved = s.change_platform(&ids, "n", &|id| id == busy_first).unwrap();
-        assert!(moved[0].is_err() && moved[1].is_ok());
-        assert_eq!((s.accounts[0].site.as_str(), s.accounts[1].site.as_str(), s.accounts[1].domains.clone()), ("m", "n", vec!["n.example.org".to_string()]));
         s.set_credentials(&ids[0], Some(""), Some(None)).unwrap();
         assert_eq!((s.accounts[0].username.clone(), s.accounts[0].secret.clone()), (None, None));
         s.set_credentials(&ids[1], Some("new"), None).unwrap();
@@ -1837,15 +1938,70 @@ b", "a.example.org", ""),
     }
 
     #[test]
+    fn version_1_accounts_become_sessions_with_tabs() {
+        let dir = temp("v1");
+        let path = dir.join("state.json");
+        let p = |c: char| c.to_string().repeat(32);
+        let old = format!(
+            r#"{{"version":1,"modules":[{{"id":"muse","name":"muse.ai","startUrl":"https://muse.ai/","domains":["muse.ai"]}},{{"id":"flow","name":"Flow","startUrl":"https://labs.google/","domains":["labs.google"]}}],
+            "accounts":[
+              {{"id":"m1","profile":"{a}","label":"Muse saya","site":"muse","startUrl":"https://muse.ai/","domains":["muse.ai"],"username":"saya@contoh.com"}},
+              {{"id":"f1","profile":"{a}","label":"Flow saya","site":"flow","startUrl":"https://labs.google/","domains":["labs.google"],"secret":"BLOB","category":"k"}},
+              {{"id":"g1","profile":"{a}","label":"Umum saya","site":"generic","startUrl":"https://mail.google.com/","domains":["mail.google.com"],"username":"lain@contoh.com"}},
+              {{"id":"m2","profile":"{b}","label":"Muse dua","site":"muse","startUrl":"https://muse.ai/","domains":["muse.ai"],"username":"SAYA@contoh.com"}},
+              {{"id":"x1","profile":"{c}","label":"Hilang","site":"dihapus","startUrl":"https://mail.google.com/","domains":["mail.google.com"]}}],
+            "categories":[{{"id":"k","name":"Kerja"}}],
+            "tasks":[{{"id":"t","title":"x","account":"f1","status":"antre","agent":null,"result":null,"created":1,"updated":1}}],
+            "view":{{"preset":"2","panels":["f1","m2"],"widths":[1,1],"maximized":"m2"}},"stopped":["m2"]}}"#,
+            a = p('a'), b = p('b'), c = p('c')
+        );
+        std::fs::write(&path, &old).unwrap();
+        let (store, warning) = Store::open(&path).unwrap();
+        let s = &store.state;
+        // The three that shared one profile are one account, a tab each, in list order, keeping the old ids.
+        let first = s.account("m1").unwrap();
+        assert_eq!((first.label.as_str(), first.profile.clone(), s.accounts.len()), ("Muse saya", p('a'), 3));
+        assert_eq!(first.tabs.iter().map(|t| (t.id.as_str(), t.site.as_str())).collect::<Vec<_>>()[..2], [("m1", "muse"), ("f1", "flow")]);
+        assert_eq!((first.username.as_deref(), first.secret.as_deref(), first.category.as_deref()), (Some("saya@contoh.com"), Some("BLOB"), Some("k")));
+        // A typed address and a deleted platform's address became one platform, shared by both.
+        let made = &first.tabs[2].site;
+        assert_eq!((s.tab_module("g1").unwrap().start_url.as_str(), &s.tab("x1").unwrap().1.site), ("https://mail.google.com/", made));
+        assert_eq!(s.modules.len(), 3);
+        // Everything that named an old account names its tab now.
+        assert_eq!((s.tab("f1").unwrap().0.id.as_str(), s.view.panels.clone(), s.view.maximized.as_deref()), ("m1", vec!["f1".to_string(), "m2".to_string()], Some("m2")));
+        assert_eq!((s.tasks[0].account.as_deref(), s.stopped.clone()), (Some("f1"), vec!["m2".to_string()]));
+        // The user is told what was merged, what was dropped and what was left apart.
+        let warning = warning.unwrap();
+        assert!(warning.contains("Muse saya, Flow saya, Umum saya") && warning.contains("lain@contoh.com") && warning.contains("Muse saya, Muse dua"), "{warning}");
+        // The old file is kept once, as it was; the next start reads version 2 and changes nothing.
+        let copy = path.with_extension(format!("json.bak-v1-{}", today()));
+        assert_eq!(std::fs::read_to_string(&copy).unwrap(), old);
+        let mut store = store;
+        store.change(|_| Ok(())).unwrap();
+        let (again, warning) = Store::open(&path).unwrap();
+        assert_eq!((again.state.accounts, warning), (store.state.accounts.clone(), None));
+        assert_eq!(std::fs::read_to_string(&copy).unwrap(), old);
+    }
+
+    #[test]
+    fn an_unknown_version_is_set_aside() {
+        let dir = temp("v9");
+        let path = dir.join("state.json");
+        std::fs::write(&path, r#"{"version":9,"accounts":[]}"#).unwrap();
+        let (store, warning) = Store::open(&path).unwrap();
+        assert!(store.state.accounts.is_empty() && warning.unwrap().contains("tidak terbaca"));
+    }
+
+    #[test]
     fn a_state_file_from_before_scripts_is_copied_once_before_it_is_rewritten() {
         let dir = temp("backup");
         let path = dir.join("state.json");
-        std::fs::write(&path, r#"{"version":1,"accounts":[],"modules":[]}"#).unwrap();
+        std::fs::write(&path, r#"{"version":2,"accounts":[],"modules":[]}"#).unwrap();
         let mut store = Store::open(&path).unwrap().0;
         let copies = || std::fs::read_dir(&dir).unwrap().filter_map(Result::ok).filter(|e| e.file_name().to_string_lossy().starts_with("state.json.bak-")).count();
         assert_eq!(copies(), 1);
         let copy = std::fs::read_dir(&dir).unwrap().filter_map(Result::ok).find(|e| e.file_name().to_string_lossy().starts_with("state.json.bak-")).unwrap().path();
-        assert_eq!(std::fs::read_to_string(&copy).unwrap(), r#"{"version":1,"accounts":[],"modules":[]}"#, "the copy is the old file as it was");
+        assert_eq!(std::fs::read_to_string(&copy).unwrap(), r#"{"version":2,"accounts":[],"modules":[]}"#, "the copy is the old file as it was");
         assert_eq!(copy.file_name().unwrap().to_string_lossy().len(), "state.json.bak-".len() + 8);
         store.change(|s| s.save_script(None, "A", "x").map(|_| ())).unwrap();
         drop(Store::open(&path).unwrap());
@@ -1872,16 +2028,15 @@ b", "a.example.org", ""),
         // The one without an address (generic) cannot be a platform.
         assert_eq!(s.modules, [Module { id: "muse-ai".into(), name: "muse.ai".into(), start_url: "https://muse.ai/".into(), domains: vec!["muse.ai".into()], agent_max: "none".into(), ..Default::default() }]);
         let a = s.add_account_from_module("muse-ai", "Satu").unwrap();
-        assert_eq!(s.account(&a).unwrap().domains, ["muse.ai"]);
-        // Edited: only accounts made afterwards see it; the old one keeps what it had.
+        assert_eq!(s.tab_module(&a).unwrap().domains, ["muse.ai"]);
+        // Edited: its tabs open the new address.
         s.save_module(Some("muse-ai"), "Muse", "https://muse.example.org/", "muse.example.org", &ModuleRecords::default(), &["Situs umum"], |_| false).unwrap();
-        assert_eq!(s.account(&a).unwrap().domains, ["muse.ai"]);
-        let b = s.add_account_from_module("muse-ai", "Dua").unwrap();
-        assert_eq!(s.account(&b).unwrap().start_url, "https://muse.example.org/");
-        // Deleted: its accounts stay, and it does not come back at the next start.
-        assert_eq!(s.delete_module("muse-ai").unwrap(), 2);
+        assert_eq!(s.tab_module(&a).unwrap().start_url, "https://muse.example.org/");
+        // Deleted once unused: it does not come back at the next start.
+        s.delete_account(&a).unwrap();
+        s.delete_module("muse-ai").unwrap();
         s.seed_platforms(&built_in);
-        assert!(s.modules.is_empty() && s.accounts.len() == 2);
+        assert!(s.modules.is_empty());
     }
 
     #[test]

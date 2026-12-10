@@ -45,8 +45,9 @@ pub fn build(state: &State, ids: Option<&[String]>, password: Option<PasswordRea
     let mut platforms: Vec<Value> = vec![];
     let mut accounts = vec![];
     let mut skipped = 0;
-    for a in state.accounts.iter().filter(|a| ids.is_none_or(|ids| ids.contains(&a.id))) {
-        let Some(m) = state.modules.iter().find(|m| m.id == a.site) else {
+    // shortcut: still version 1, one row per tab (an account with two tabs is two rows); version 2 comes with the tab UI.
+    for (a, t) in state.panels().filter(|(a, t)| ids.is_none_or(|ids| ids.contains(&t.id) || ids.contains(&a.id))) {
+        let Some(m) = state.modules.iter().find(|m| m.id == t.site) else {
             skipped += 1;
             continue;
         };
@@ -133,8 +134,8 @@ pub fn plan(state: &State, parsed: &Parsed) -> (Vec<Plan>, Vec<Platform>) {
                 }
                 return Plan::New;
             };
-            match state.accounts.iter().find(|a| a.site == module.id && a.label.to_lowercase() == row.label.to_lowercase()) {
-                Some(a) => Plan::Duplicate(a.id.clone()),
+            match state.panels().find(|(a, t)| t.site == module.id && a.label.to_lowercase() == row.label.to_lowercase()) {
+                Some((_, t)) => Plan::Duplicate(t.id.clone()),
                 None => Plan::New,
             }
         })

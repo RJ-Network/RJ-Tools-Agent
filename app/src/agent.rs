@@ -117,8 +117,8 @@ fn manage(app: &AppHandle, shared: &Shared, id: &str, command: &Manage) -> Resul
     Ok(match command {
         Manage::AddAccount { site, label, address, domains } => json!({ "panel": commands::create_account(shared, site, label, address, domains)? }),
         Manage::DeleteAccount => json!({ "done": true, "session_data_removed": panels::delete(app, id)? }),
-        // A shared session would log out accounts the agent never asked for: that stays the user's choice.
-        Manage::LogoutAccount if panels::sharers(app, id)?.len() > 1 => return Err("Sesi panel ini dipakai bersama akun lain; logout hanya oleh user.".into()),
+        // Logout ends the session of every tab of the account, also those the agent never asked for: that stays the user's choice.
+        Manage::LogoutAccount if panels::tabs_of(app, id)?.len() > 1 => return Err("Akun panel ini punya beberapa tab yang ikut logout; logout hanya oleh user.".into()),
         Manage::LogoutAccount => json!({ "done": true, "session_data_removed": panels::logout(app, id)? }),
         Manage::SetView { view } => {
             let saved = lock(&shared.store).change(|s| {

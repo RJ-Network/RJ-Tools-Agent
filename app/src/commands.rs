@@ -28,22 +28,22 @@ pub async fn get_state(app: AppHandle, shared: State<'_, Shared>) -> R<Value> {
     let sync = sync::view(&app); // before the other locks
     let data = lock(&shared.store).state.clone();
     let live = lock(&shared.live);
+    // One entry per panel, that is per tab: `id` is the tab's, `account` the session's it belongs to.
     let accounts: Vec<Value> = data
-        .accounts
-        .iter()
-        .map(|a| {
-            let panel = live.panels.get(&a.id);
-            // The platform's current name; an account whose platform was deleted keeps working and says so.
-            let site = data.modules.iter().find(|m| m.id == a.site).map(|m| m.name.as_str()).or_else(|| shared.sites.iter().find(|s| s.id == a.site).filter(|s| s.start_url.is_none()).map(|s| s.name.as_str())).unwrap_or("Platform dihapus");
+        .panels()
+        .map(|(a, t)| {
+            let panel = live.panels.get(&t.id);
+            let module = data.modules.iter().find(|m| m.id == t.site);
             json!({
-                "id": a.id, "label": a.label, "username": a.username, "hasPassword": a.secret.is_some(), "category": a.category, "site": a.site, "siteName": site, "domains": a.domains,
+                "id": t.id, "account": a.id, "tabs": a.tabs.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
+                "label": a.label, "username": a.username, "hasPassword": a.secret.is_some(), "category": a.category,
+                "site": t.site, "siteName": module.map_or("Platform dihapus", |m| m.name.as_str()), "domains": module.map(|m| &m.domains),
                 // Changes when logout gives the account a fresh profile: a cached picture of the old session must not be shown.
                 "sessionId": session_id(&a.profile),
-                "sharedWith": data.accounts.iter().filter(|o| o.profile == a.profile && o.id != a.id).map(|o| o.id.as_str()).collect::<Vec<_>>(),
                 "live": panel.is_some(), "asleep": panel.is_some_and(|p| p.asleep),
-                "origin": panel.map_or_else(|| tauri::Url::parse(&a.start_url).map(|u| policy::origin(&u)).unwrap_or_default(), |p| p.origin.clone()),
+                "origin": panel.map_or_else(|| module.and_then(|m| tauri::Url::parse(&m.start_url).ok()).map(|u| policy::origin(&u)).unwrap_or_default(), |p| p.origin.clone()),
                 "popup": panel.and_then(|p| p.popup.as_ref()).map(policy::origin),
-                "agent": agent_info(&shared, a),
+                "agent": agent_info(&shared, &t.id),
             })
         })
         .collect();
@@ -95,8 +95,8 @@ fn session_id(profile: &str) -> &str {
 }
 
 /// What the shell shows about agent activity on one account.
-fn agent_info(shared: &Shared, account: &Account) -> Value {
-    let status = shared.gate.status(&account.id);
+fn agent_info(shared: &Shared, panel: &str) -> Value {
+    let status = shared.gate.status(panel);
     json!({ "busy": status.agent, "stopped": status.stopped, "needsUser": status.needs_user })
 }
 
@@ -346,15 +346,6 @@ pub async fn rename_accounts(shared: State<'_, Shared>, ids: Vec<String>, patter
     Ok(bulk_report(&ids, &names, results))
 }
 
-/// The accounts take the new platform's address and domains. An account with an open panel is refused.
-#[tauri::command]
-pub async fn move_accounts_platform(shared: State<'_, Shared>, ids: Vec<String>, site: String) -> R<Value> {
-    let names = labels_of(&shared, &ids);
-    let open: Vec<String> = lock(&shared.live).panels.keys().cloned().collect();
-    let results = lock(&shared.store).change(|s| s.change_platform(&ids, &site, &|id| open.iter().any(|o| o == id))).map_err(|e| if e == "Platform tidak ditemukan." { "Platform tidak ada.".to_string() } else { e })?;
-    Ok(bulk_report(&ids, &names, results))
-}
-
 #[tauri::command]
 pub async fn set_accounts_category(shared: State<'_, Shared>, ids: Vec<String>, category: Option<String>) -> R<Value> {
     let names = labels_of(&shared, &ids);
@@ -519,16 +510,16 @@ pub fn create_account(shared: &Shared, site: &str, label: &str, address: &str, d
     }
 }
 
-/// The platforms (name, address, domains), only from the shell. `id` None adds one. Accounts are never changed.
+/// The platforms (name, address, domains), only from the shell. `id` None adds one. Tabs open the new address next time.
 #[tauri::command]
 pub async fn save_site(shared: State<'_, Shared>, id: Option<String>, name: String, address: String, domains: String, records: store::ModuleRecords) -> R<String> {
     let built_in: Vec<&str> = shared.sites.iter().filter(|s| s.start_url.is_none()).map(|s| s.name.as_str()).collect();
     lock(&shared.store).change(|s| s.save_module(id.as_deref(), &name, &address, &domains, &records, &built_in, cookie_import::is_public_suffix))
 }
 
-/// Returns how many accounts were made from it: they stay as they are.
+/// Refused while a tab opens it.
 #[tauri::command]
-pub async fn delete_site(shared: State<'_, Shared>, id: String) -> R<usize> {
+pub async fn delete_site(shared: State<'_, Shared>, id: String) -> R<()> {
     lock(&shared.store).change(|s| s.delete_module(&id))
 }
 
@@ -1045,11 +1036,12 @@ fn write_cookies(view: &crate::engine::View, import: &cookie_import::Import) -> 
 pub async fn import_cookie_text(app: AppHandle, shared: State<'_, Shared>, id: String, origin: String, text: String) -> R<Value> {
     let _ops = panels::exclusive(&shared.ops);
     let _hold = shared.gate.reserve(&id).ok_or("Panel sedang dipakai agent; coba lagi.")?;
-    let account = lock(&shared.store).state.account(&id)?.clone();
-    let start = policy::parse_start_url(&account.start_url)?;
+    // The tab's platform gives the address and the domains a paste may set cookies for.
+    let platform = lock(&shared.store).state.tab_module(&id)?.clone();
+    let start = policy::parse_start_url(&platform.start_url)?;
     // The same source as the origin `get_state` shows: the live panel, else the start address.
     let current = lock(&shared.live).panels.get(&id).map_or_else(|| policy::origin(&start), |p| p.origin.clone());
-    let import = cookie_import::parse_paste(&text, &origin, &current, &account.domains)?;
+    let import = cookie_import::parse_paste(&text, &origin, &current, &platform.domains)?;
     if lock(&shared.live).panels.get(&id).is_some_and(|p| p.asleep) {
         panels::wake(&app, &id)?;
     }
@@ -1118,22 +1110,18 @@ pub async fn logout_account(app: AppHandle, shared: State<'_, Shared>, id: Strin
     panels::logout(&app, &id)
 }
 
+/// Open another platform in the session of the account `id` (an account or tab id) belongs to. Returns the tab's id.
 #[tauri::command]
-pub async fn share_session(app: AppHandle, shared: State<'_, Shared>, id: String, from: String) -> R<bool> {
+pub async fn open_tab(app: AppHandle, shared: State<'_, Shared>, id: String, site: String) -> R<String> {
     let _ops = panels::exclusive(&shared.ops);
-    panels::share(&app, &id, &from)
+    panels::open_tab(&app, &id, &site)
 }
 
+/// Close one tab; the account and its session stay.
 #[tauri::command]
-pub async fn unshare_session(app: AppHandle, shared: State<'_, Shared>, id: String) -> R<()> {
+pub async fn close_tab(app: AppHandle, shared: State<'_, Shared>, id: String) -> R<()> {
     let _ops = panels::exclusive(&shared.ops);
-    panels::unshare(&app, &id)
-}
-
-#[tauri::command]
-pub async fn share_by_email(app: AppHandle, shared: State<'_, Shared>, site: String) -> R<Value> {
-    let _ops = panels::exclusive(&shared.ops);
-    panels::share_by_email(&app, &site)
+    panels::close_tab(&app, &id)
 }
 
 #[tauri::command]
