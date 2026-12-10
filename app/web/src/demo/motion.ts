@@ -454,6 +454,15 @@ export function clipIndicator(e, t, { animate: n = true, radius: r = 13, line: i
       onUpdate: y,
     }));
 }
+/** A block that opens by its height, such as a list under a row; with reduced motion it is open at once. */
+export function growHeight(e, { duration: t = 0.16 } = {}) {
+  if (!e) return gsap.timeline();
+  return gsap.fromTo(
+    e,
+    { height: 0, opacity: 0, overflow: `hidden` },
+    { height: `auto`, opacity: 1, duration: motionDur(t), ease: `power2.out`, clearProps: `height,opacity,overflow` },
+  );
+}
 export function growBars(e, { axis: t = `x`, delay: n = 0, stagger: r = 0.04 } = {}) {
   let i = t === `y` ? `scaleY` : `scaleX`;
   e.forEach((e, t) => {

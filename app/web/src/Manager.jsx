@@ -11,15 +11,16 @@ const MAX_BULK = 200;
 const set = patch => update({ mgr: { ...ui.mgr, ...patch } });
 const message = error => String(error?.message ?? error);
 
-/** The account's platforms as the sidebar draws them: three icons, the rest as "+N" (named in its tooltip). */
-function Platforms({ tabs }) {
-  const { icons, more } = A.iconsOf(tabs, new Set());
-  return (
-    <span className="picons" title={tabs.map(t => t.siteName).join(', ')}>
-      {icons.map(t => <span className="picon" style={{ '--h': `var(--h${A.hue(t.site)})` }} aria-label={t.siteName} role="img" key={t.id}>{A.initials(t.siteName)}</span>)}
-      {more > 0 && <span className="picon-more" aria-label={`${more} platform lain`}>{`+${more}`}</span>}
-    </span>
-  );
+/** A platform's picture: one white letter on its own colour (no picture is fetched from the web). */
+export const PlatformIcon = ({ t }) => <span className="picon" style={{ '--c': A.colorOf(t.site) }} aria-hidden="true">{A.initial(t.siteName)}</span>;
+
+/** Overlapping platform icons, three slots at most (past three the third is "+N"). With `act` it is one button. */
+export function PlatformStack({ tabs, shown = new Set(), act, id, open, label }) {
+  const { icons, more } = A.stackOf(tabs, shown);
+  const names = tabs.map(t => t.siteName).join(', ');
+  const body = <>{icons.map(t => <PlatformIcon t={t} key={t.id} />)}{more > 0 && <span className="picon picon--more" aria-hidden="true">{`+${more}`}</span>}</>;
+  if (!act) return <span className="pstack" role="img" aria-label={names} title={names}>{body}</span>;
+  return <button type="button" className="pstack" data-do={act} data-id={id} aria-expanded={open} aria-label={`Platform ${label}: ${names}`} title={names}>{body}</button>;
 }
 
 function Row({ a, index, selected }) {
@@ -37,7 +38,7 @@ function Row({ a, index, selected }) {
         </> : '—'}
       </span>
       <span role="cell" className="mgr-cell">{(([text, tone]) => <span className={`pill pill--${tone}`}>{text}</span>)(a.live || a.asleep || a.agent.stopped ? pill(a) : ['Tersimpan', 'plain'])}</span>
-      <span role="cell" className="mgr-cell"><Platforms tabs={a.tabList} /></span>
+      <span role="cell" className="mgr-cell"><PlatformStack tabs={a.tabList} /></span>
       <span role="cell" className="mgr-cell">{categoryName(a.category) || '—'}</span>
       <span role="cell"><button type="button" className="ibtn ibtn--sm ibtn--flat" data-do="mgr-edit" data-id={a.id} aria-label={`Ubah data akun ${a.label}`} title="Ubah nama, username, password"><Icon name="edit" /></button></span>
     </div>
