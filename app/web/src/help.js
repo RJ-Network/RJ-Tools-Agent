@@ -146,7 +146,9 @@ export const HELP = [
     intro: 'Folder unduhan dan folder data RJ Tools.',
     steps: [
       'Folder unduhan berlaku langsung untuk unduhan berikutnya.',
-      'Folder data pindah setelah RJ Tools ditutup dan dibuka lagi. Folder tujuan harus kosong; folder lama tidak dihapus.',
+      'Folder data pindah setelah RJ Tools ditutup dan dibuka lagi. Folder tujuan harus kosong; setelah semua tersalin, data lama dihapus.',
+      'Jangan hapus folder %LOCALAPPDATA%\\RJTools: penunjuk ke folder data ada di sana.',
+      'Akun hilang setelah folder itu terhapus? Isi "Pakai folder data yang sudah ada" dengan folder data lama, lalu buka ulang RJ Tools.',
     ],
     buttons: ['Folder unduhan'],
   },

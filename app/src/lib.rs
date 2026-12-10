@@ -17,7 +17,7 @@ macro_rules! handlers {
             commands::add_category, commands::rename_category, commands::delete_category, commands::set_account_category, commands::save_categories,
             commands::set_view, commands::save_slot, commands::load_slot, commands::place_panels, commands::sleep_panel,
             commands::wake_panel, commands::close_panel, commands::panel_action, commands::snapshot_panels, commands::reveal_download,
-            commands::dismiss_notice, commands::stop_agents, commands::set_download_dir, commands::set_data_dir, commands::set_agent_settings, builtin::chat_send, builtin::chat_stop, builtin::chat_clear,
+            commands::dismiss_notice, commands::stop_agents, commands::set_download_dir, commands::set_data_dir, commands::use_data_dir,commands::set_agent_settings, builtin::chat_send, builtin::chat_stop, builtin::chat_clear,
             commands::resume_agents, commands::get_agent_log,
             commands::add_workflow, commands::add_workflow_template, commands::save_workflow, commands::duplicate_workflow, commands::delete_workflow, commands::run_workflow, commands::stop_workflow
         ]
@@ -99,7 +99,8 @@ fn boot_dir() -> PathBuf {
 
 #[cfg(windows)]
 /// The data folder in use, and a notice about a move that was asked for. A move chosen in the shell runs here, before
-/// any file is opened; the old folder stays. A failed copy is dropped, not retried at every start.
+/// any file is opened; the old data is removed after a whole copy, the pointer file kept. A failed copy is dropped,
+/// not retried at every start.
 fn data_dir(boot: &std::path::Path) -> (PathBuf, Option<String>) {
     if cfg!(feature = "e2e") {
         require_single_instance(boot);
@@ -114,15 +115,23 @@ fn data_dir(boot: &std::path::Path) -> (PathBuf, Option<String>) {
         if copied.is_ok() {
             require_single_instance(&to);
         }
-        let _ = settings::update(boot, |s| {
+        let saved = settings::update(boot, |s| {
             s.move_data_to = None;
             if copied.is_ok() {
                 s.data_dir = Some(to.clone());
             }
         });
-        return match copied {
-            Ok(()) => (to.clone(), Some(format!("Data dipindah ke {}. Folder lama ({}) tidak dihapus.", to.display(), current.display()))),
-            Err(why) => (current, Some(why)),
+        return match (copied, saved) {
+            // The old data goes only once the pointer to the new folder is on disk.
+            (Ok(()), Ok(_)) => {
+                let note = match settings::remove_old_data(&current) {
+                    Ok(()) => format!("Data dipindah ke {}. Data lama di {} sudah dihapus; jangan hapus folder {}, karena penunjuk ke data ada di sana.", to.display(), current.display(), boot.display()),
+                    Err(why) => format!("Data dipindah ke {}. Sebagian data lama di {} tidak bisa dihapus ({why}); hapus sendiri, kecuali settings.json.", to.display(), current.display()),
+                };
+                (to.clone(), Some(note))
+            }
+            (Ok(()), Err(why)) => (current, Some(format!("Data sudah disalin ke {}, tapi pengaturan tidak bisa disimpan ({why}); data lama tetap dipakai.", to.display()))),
+            (Err(why), _) => (current, Some(why)),
         };
     }
     // A folder that is gone (a drive that is not plugged in) must not start the app on empty data.
