@@ -654,7 +654,9 @@ impl Gate {
         let data = host.data();
         let agent = caller_name(agent);
         let known_tool = TOOLS.iter().find(|t| **t == tool).copied();
-        let account = panel.and_then(|id| data.accounts.iter().find(|a| a.id == id));
+        // A panel is a tab; its account gives the name. Below, `account.id` is the tab's id, the panel's key.
+        let tab = panel.and_then(|id| data.tab(id).ok()).map(|(a, t)| Account { id: t.id.clone(), ..a.clone() });
+        let account = tab.as_ref();
         // Besides the caller's short name, only fixed or user-visible names are logged, never an argument.
         let entry = |domain: &str, result: &str| Entry {
             time: host.now(),
@@ -728,7 +730,7 @@ impl Gate {
         trace.claimed = true;
         // Looked at after the wait: the command before this one may have closed, slept or removed the panel,
         // and a file or folder named long ago is resolved again.
-        if host.data().account(&account.id).is_err() {
+        if host.data().tab(&account.id).is_err() {
             return Err(Reason::UnknownPanel.into());
         }
         match host.presence(&account.id) {
@@ -749,7 +751,7 @@ impl Gate {
         host.changed();
 
         // Stop, and the account being removed, both end the command.
-        let cancelled = || self.stopped_since(&hold) || host.data().account(&account.id).is_err();
+        let cancelled = || self.stopped_since(&hold) || host.data().tab(&account.id).is_err();
         if cancelled() {
             return Err(Reason::Stopped.into());
         }
@@ -790,9 +792,9 @@ impl Gate {
 
     fn list(&self, host: &dyn Host, data: &State) -> Value {
         let panels: Vec<Value> = data
-            .accounts
-            .iter()
-            .map(|account| {
+            .panels()
+            .map(|(account, tab)| {
+                let account = &Account { id: tab.id.clone(), ..account.clone() };
                 let status = self.status(&account.id);
                 let presence = host.presence(&account.id);
                 let state = if status.stopped {
@@ -808,7 +810,7 @@ impl Gate {
                 } else {
                     "siap"
                 };
-                json!({ "panel": account.id, "label": account.label, "site": account.site, "status": state, "category": account.category })
+                json!({ "panel": account.id, "label": account.label, "site": tab.site, "status": state, "category": account.category })
             })
             .collect();
         // The user's platforms (editable in the app), then the one built-in entry that takes an address.

@@ -1,4 +1,5 @@
-//! Panel lifecycle: one native webview per live account, all in one web engine data folder.
+//! Panel lifecycle: one native webview per live tab, all in one web engine data folder. A panel is a tab: the
+//! `account` these functions take is a tab id, and an account's tabs share its profile (one login session).
 //!
 //! Locking: engine callbacks run on the UI thread and take `store` or `live` briefly. So neither lock may
 //! be held while calling into a webview. `ops` serialises lifecycle commands and is never taken by callbacks.
@@ -324,8 +325,13 @@ fn ensure_live_inner(app: &AppHandle, account: &str, navigate_start: bool) -> Re
             false => Err("Panel belum siap (gagal dibuka atau sedang ditutup). Coba lagi.".into()),
         };
     }
-    let data = lock(&shared.store).state.account(account)?.clone();
-    let start = policy::parse_start_url(&data.start_url)?;
+    let (data, start) = {
+        let store = lock(&shared.store);
+        let (owner, _) = store.state.tab(account)?;
+        // The tab's id names the panel; the account gives the profile and the name.
+        (rj_core::store::Account { id: account.to_string(), ..owner.clone() }, store.state.tab_module(account)?.start_url.clone())
+    };
+    let start = policy::parse_start_url(&start)?;
     // The profile is part of the label: after logout the new panel never collides with the closing one.
     let label = format!("panel-{}-{}", data.id, &data.profile[..8]);
     let panel = Panel { label: label.clone(), origin: policy::origin(&start), last_shown: now_ms(), ..Panel::default() };
@@ -509,7 +515,7 @@ pub fn action(app: &AppHandle, account: &str, action: &str) -> Result<(), String
     match action {
         "reload" => view.reload().map_err(|e| e.to_string()),
         "home" => {
-            let start = lock(&shared.store).state.account(account)?.start_url.clone();
+            let start = lock(&shared.store).state.tab_module(account)?.start_url.clone();
             view.navigate(policy::parse_start_url(&start)?).map_err(|e| e.to_string())
         }
         "popup" => {
@@ -530,8 +536,8 @@ pub fn action(app: &AppHandle, account: &str, action: &str) -> Result<(), String
 /// Returns false when old session data is still on disk: it stays queued, the shell shows a lasting
 /// warning, and nobody may claim the data is gone.
 pub fn logout(app: &AppHandle, account: &str) -> Result<bool, String> {
-    // Every account sharing the session logs out with it: their panels hold the profile open.
-    for id in &sharers(app, account)? {
+    // Every tab of the account logs out with it: their panels hold the profile open.
+    for id in &tabs_of(app, account)? {
         sync::account_removed(app, id);
         close(app, id)?;
     }
@@ -539,62 +545,51 @@ pub fn logout(app: &AppHandle, account: &str) -> Result<bool, String> {
     Ok(empty_trash(app).is_ok())
 }
 
-/// The accounts sharing `account`'s session, itself included.
-pub fn sharers(app: &AppHandle, account: &str) -> Result<Vec<String>, String> {
-    let shared = app.state::<Shared>();
-    let store = lock(&shared.store);
-    Ok(store.state.sharers(&store.state.account(account)?.profile))
+/// The tabs of the account `account` (an account or tab id) belongs to.
+pub fn tabs_of(app: &AppHandle, account: &str) -> Result<Vec<String>, String> {
+    lock(&app.state::<Shared>().store).state.tabs_of(account)
 }
 
-/// Let `account` use the session of `from`. Its panel closes: it reopens in the shared profile.
-/// Same return value as `logout`.
-pub fn share(app: &AppHandle, account: &str, from: &str) -> Result<bool, String> {
-    sync::account_removed(app, account);
-    close(app, account)?;
-    lock(&app.state::<Shared>().store).change(|s| s.share_profile(account, from))?;
-    Ok(empty_trash(app).is_ok())
+/// Open another platform in an account's session. Returns the new tab's id; its panel opens when shown.
+pub fn open_tab(app: &AppHandle, account: &str, site: &str) -> Result<String, String> {
+    lock(&app.state::<Shared>().store).change(|s| s.add_tab(account, site))
 }
 
-/// Give `account` its own new, empty session again.
-pub fn unshare(app: &AppHandle, account: &str) -> Result<(), String> {
-    sync::account_removed(app, account);
-    close(app, account)?;
-    lock(&app.state::<Shared>().store).change(|s| s.unshare_profile(account))
-}
-
-/// Accounts with the same username as an account on `module` take its session. Returns
-/// `{ shared, failed, sessionsRemain }`; one refused account never stops the others.
-pub fn share_by_email(app: &AppHandle, module: &str) -> Result<serde_json::Value, String> {
-    let pairs = lock(&app.state::<Shared>().store).state.username_matches(module);
-    let (mut shared, mut failed) = (0, Vec::new());
-    for (id, from) in &pairs {
-        sync::account_removed(app, id);
-        close(app, id)?;
-        match lock(&app.state::<Shared>().store).change(|s| s.share_profile(id, from)) {
-            Ok(()) => shared += 1,
-            Err(e) => failed.push(e),
-        }
-    }
-    let sessions_remain = empty_trash(app).is_err();
-    Ok(serde_json::json!({ "shared": shared, "failed": failed, "sessionsRemain": sessions_remain }))
+/// Close a tab's panel and take it out of its account. The session stays.
+pub fn close_tab(app: &AppHandle, tab: &str) -> Result<(), String> {
+    lock(&app.state::<Shared>().store).state.tab(tab)?;
+    sync::account_removed(app, tab);
+    close(app, tab)?;
+    lock(&app.state::<Shared>().store).change(|s| s.close_tab(tab))
 }
 
 /// Same return value as `logout`.
 pub fn delete(app: &AppHandle, account: &str) -> Result<bool, String> {
-    sync::account_removed(app, account);
-    close(app, account)?;
+    for id in &tabs_of(app, account)? {
+        sync::account_removed(app, id);
+        close(app, id)?;
+    }
     lock(&app.state::<Shared>().store).change(|s| s.delete_account(account))?;
     Ok(empty_trash(app).is_ok())
 }
 
-/// Remove several accounts: close their panels, take them out of the list in one write, and delete their
-/// saved sessions from disk only when `drop_sessions`. Returns `{ removed, sessionsRemain }`.
+/// Remove several accounts (named by account or tab ids): close their panels, take them out of the list in one
+/// write, and delete their saved sessions from disk only when `drop_sessions`. Returns `{ removed, sessionsRemain }`.
 pub fn delete_many(app: &AppHandle, ids: &[String], drop_sessions: bool) -> Result<serde_json::Value, String> {
     let shared = app.state::<Shared>();
-    let known: Vec<String> = ids.iter().filter(|id| lock(&shared.store).state.account(id).is_ok()).cloned().collect();
+    let mut known: Vec<String> = vec![];
+    for id in ids {
+        if let Ok(account) = lock(&shared.store).state.account(id).map(|a| a.id.clone()) {
+            if !known.contains(&account) {
+                known.push(account); // two tabs of one account remove it once
+            }
+        }
+    }
     for id in &known {
-        sync::account_removed(app, id);
-        close(app, id)?;
+        for tab in &tabs_of(app, id)? {
+            sync::account_removed(app, tab);
+            close(app, tab)?;
+        }
     }
     let removed = lock(&shared.store).change(|s| s.remove_accounts(&known, drop_sessions))?;
     let sessions_remain = drop_sessions && empty_trash(app).is_err();
