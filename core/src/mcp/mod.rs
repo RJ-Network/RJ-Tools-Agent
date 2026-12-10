@@ -13,7 +13,7 @@ pub type Ask<'a> = dyn Fn(&Value) -> Result<Value, String> + Sync + 'a;
 
 fn describe(tool: &str) -> (&'static str, &'static [&'static str]) {
     match tool {
-        "list_panels" => ("List every account panel with its status, the grid layout, the registered platforms and the default download folder. find: only the panels whose label, id, site or status contains it.", &[]),
+        "list_panels" => ("List every panel with its status, the grid layout, the registered platforms and the default download folder. An account is one login session; each of its panels (tabs) opens one platform in that session, and accounts lists which panels belong together. find: only the panels whose label, id, site, platform or status contains it.", &[]),
         "snapshot" => ("Visible text and interactive elements of a panel, progress bars and notices (status). The normal way to read and check a panel. Element ids (e1, e2, ...) work until the page changes. A long page is trimmed and 'more' says what was left out: find filters by text, offset and limit page the elements, text_offset reads other text, full returns everything.", &["panel"]),
         "screenshot" => ("Picture of a panel, scaled to at most 1024 pixels. Only when the user asks, or snapshot, wait_for and media_info cannot answer (snapshot's 'unseen' counts canvases and frames it cannot read). full: the original size PNG.", &["panel"]),
         "wait_for" => ("Wait until the text is on the page. timeout_ms: 1 to 30000, default 10000. snapshot: also return the snapshot.", &["panel", "text"]),
@@ -24,9 +24,11 @@ fn describe(tool: &str) -> (&'static str, &'static [&'static str]) {
         "navigate" => ("Open a web address in the panel. snapshot: also return the new snapshot.", &["panel", "url"]),
         "upload_file" => ("Put a file from this PC into a file field. path is a full path.", &["panel", "element", "path"]),
         "download" => ("Click an element and save the file it downloads, of any type. folder is a full path (default: download_folder of list_panels); the Windows Startup folders are refused. The file is only saved, never opened.", &["panel", "element"]),
-        "add_account" => ("Add an account. site is a platform id from list_panels (the platforms the user registered); address (and domains) only for the entry with needs_address.", &["site", "label"]),
-        "delete_account" => ("Delete an account and its local session data.", &["panel"]),
-        "logout_account" => ("Remove an account's local session data. It does not end the session on the site's server.", &["panel"]),
+        "add_account" => ("Add an account: a new, empty login session whose first panel opens site (a platform id from list_panels). Returns account and panel; open_tab adds other platforms to it.", &["label", "site"]),
+        "open_tab" => ("Open another platform in an account's session: a new panel, signed in wherever the account already is. account is an account id from list_panels; site a platform id. Returns panel. E.g. open the mail platform in the same account to read a code, then type it in the first panel.", &["account", "site"]),
+        "close_tab" => ("Take a panel out of its account. The account and its session stay; its last panel cannot be closed.", &["panel"]),
+        "delete_account" => ("Delete the panel's whole account: every panel of it and its local session data.", &["panel"]),
+        "logout_account" => ("Remove the local session data of the panel's account: every panel of it logs out. It does not end the session on the site's server.", &["panel"]),
         "set_view" => ("Set the grid: preset 1, 2, 2x2 or 3, and the panel ids to show. Every listed panel is opened, also those below the visible rows; wait until list_panels says siap.", &["preset", "panels"]),
         "sleep_panel" => ("Suspend an open panel.", &["panel"]),
         "wake_panel" => ("Wake a sleeping panel.", &["panel"]),
@@ -53,7 +55,6 @@ fn optional(tool: &str) -> &'static [&'static str] {
         "wait_for" => &["timeout_ms", "snapshot", "find"],
         "click" | "type" | "press" | "navigate" => &["snapshot", "find"],
         "download" => &["folder"],
-        "add_account" => &["address", "domains"],
         "set_view" => &["widths", "maximized"],
         "set_category" => &["category"],
         "finish_task" => &["result"],
@@ -226,7 +227,7 @@ fn trim_media(info: &mut Value, options: &Map<String, Value>) {
 fn filter_panels(list: &mut Value, needle: &str) {
     let Some(panels) = list["panels"].as_array() else { return };
     let needle = needle.to_lowercase();
-    let found: Vec<Value> = panels.iter().filter(|p| ["label", "panel", "site", "status"].iter().any(|k| mentions(&p[k], &needle))).cloned().collect();
+    let found: Vec<Value> = panels.iter().filter(|p| ["label", "panel", "site", "platform", "status"].iter().any(|k| mentions(&p[k], &needle))).cloned().collect();
     let note = format!("{} of {} panels match; call without find for view, sites, categories and download_folder", found.len(), panels.len());
     *list = json!({ "panels": found, "more": note, "all_stopped": list["all_stopped"] });
 }
