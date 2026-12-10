@@ -1,6 +1,7 @@
 // Panel controller, ported from the old app.js. React draws from `ui`; this module owns everything that has
 // to stay in step with the native web panels: freezing to still pictures, placement, glides and drags.
 import * as G from '../../ui/grid.js';
+import * as A from '../../ui/accounts.js';
 import { gsap } from 'gsap';
 import { Flip } from 'gsap/Flip';
 import { dealCards, motionDur, shake } from './demo/motion';
@@ -29,6 +30,8 @@ export const ui = {
   matView: 'semua',    // Bahan: semua, teks, file or kumpulan
   pick: {},            // the item open in a list-and-detail room, by room: { sites, scripts, data }
   openRow: null,
+  stackOpen: null, // the one account whose platform list is open under its row (PC)
+  platform: '',      // the sidebar's platform filter: '' or a platform id
   category: 'all',   // the sidebar filter: 'all', 'uncategorized', or a category id
   chat: false,       // the Obrolan agent panel is open
   menu: null,        // the open menu: { kind: 'card' | 'context' | 'category' | 'layouts', id?, anchor?, x?, y?, key }
@@ -420,15 +423,15 @@ async function openMenu(menu) {
 
 const toggleMenu = menu => (ui.menu ? closeMenu({ focus: true }) : openMenu(menu));
 
-async function openContextMenu(id, x, y) {
+async function openContextMenu(id, x, y, kind = 'context') {
   await motion;
   if (drag || marquee?.active || motion || $('dialog').open) return;
   if (ui.menu) {
     // Already frozen for an open menu: reposition smoothly without unfreezing.
-    update({ menu: { id, kind: 'context', x, y, key: performance.now() } });
+    update({ menu: { id, kind, x, y, key: performance.now() } });
     return;
   }
-  await openMenu({ id, kind: 'context', x, y });
+  await openMenu({ id, kind, x, y });
 }
 
 /** Resolves once the panels are on their way back; `focus` returns to the button that opened the menu. */
@@ -551,8 +554,12 @@ export function mgrRows() {
   const m = ui.mgr, q = m.search.trim().toLowerCase();
   const key = { name: a => a.label, platform: a => a.siteName, category: a => categoryName(a.category) }[m.sort] ?? (a => a.label);
   const same = (x, y) => x.localeCompare(y, 'id', { numeric: true, sensitivity: 'base' });
+  // One row per account (its first tab carries the account's id); the platform filter keeps accounts with a tab there.
+  const tabs = a => ui.state.accounts.filter(t => t.account === a.account);
   return ui.state.accounts
-    .filter(a => (!m.platform || a.site === m.platform) && (!m.category || (m.category === '-' ? !a.category : a.category === m.category)) && (!q || `${a.label} ${a.username ?? ''} ${a.siteName}`.toLowerCase().includes(q)))
+    .filter(a => a.id === a.account)
+    .map(a => ({ ...a, tabList: tabs(a), siteName: tabs(a).map(t => t.siteName).join(', '), sites: tabs(a).map(t => t.site), live: tabs(a).some(t => t.live) }))
+    .filter(a => (!m.platform || a.sites.includes(m.platform)) && (!m.category || (m.category === '-' ? !a.category : a.category === m.category)) && (!q || `${a.label} ${a.username ?? ''} ${a.siteName}`.toLowerCase().includes(q)))
     .sort((x, y) => same(key(x), key(y)) || same(x.label, y.label));
 }
 
@@ -843,18 +850,24 @@ async function addDialog() {
   if (!ui.state.sites.length) { await showTab('sites'); return problem('Belum ada platform. Tambah dulu di tab Platform, lalu tambah akun.'); }
   return ask({
     title: 'Tambah akun', ok: 'Tambah',
-    text: 'Sesi tiap akun terpisah. Username dan password bersifat opsional; password disimpan terenkripsi di PC ini (Windows DPAPI) dan tidak dikirim lewat MCP/agent RJ Tools, log, atau panel lain, tetapi program atau agent lain yang berjalan sebagai pengguna Windows yang sama bisa membuka data terenkripsi itu. Tidak ada isi otomatis ke halaman: login tetap Anda ketik sendiri di panel. Kode (OTP) tidak disimpan.',
+    text: 'Satu akun = satu sesi login. Untuk dua akun Facebook, buat dua akun. Sesi tiap akun terpisah. Username dan password bersifat opsional; password disimpan terenkripsi di PC ini (Windows DPAPI) dan tidak dikirim lewat MCP/agent RJ Tools, log, atau panel lain, tetapi program atau agent lain yang berjalan sebagai pengguna Windows yang sama bisa membuka data terenkripsi itu. Tidak ada isi otomatis ke halaman: login tetap Anda ketik sendiri di panel. Kode (OTP) tidak disimpan.',
     fields: [
+      { name: 'label', label: 'Nama atau email akun', max: 60 },
       { name: 'site', label: 'Platform', options: ui.state.sites.map(s => ({ value: s.id, label: s.name })) },
-      { name: 'label', label: 'Nama akun (bebas)', max: 60 },
+      // More platforms in the same session, opened as tabs (the one picked above is skipped).
+      ...(ui.state.sites.length > 1 ? ui.state.sites.map(s => ({ name: `also:${s.id}`, type: 'check', label: `Buka juga ${s.name}` })) : []),
       { name: 'username', label: 'Username atau email (opsional)', max: 120 },
       { name: 'password', type: 'password', label: 'Password (opsional)', max: 256 },
       ...(ui.state.categories.length ? [{ name: 'category', label: 'Kategori', options: categoryOptions(), value: selectedCategoryValue() }] : []),
     ],
     submit: async v => {
+      if (!v.label?.trim()) throw new Error('Isi nama atau email akun.');
       const id = await invoke('add_account', { site: v.site, label: v.label, address: '', domains: '', username: v.username || null, password: v.password || null });
       // The account exists now: failing here must not keep the dialog open, or a retry would add it twice.
       if (v.category) await invoke('set_account_category', { id, category: v.category }).catch(problem);
+      for (const key of Object.keys(v).filter(k => k.startsWith('also:') && k.slice(5) !== v.site)) {
+        await invoke('open_tab', { id, site: key.slice(5) }).catch(problem);
+      }
       ui.state = await invoke('get_state');
       if (ui.state.view.panels.length < ui.state.maxInGrid) await invoke('set_view', { view: G.show(ui.state.view, id, ui.state.maxInGrid) });
       say(`Akun "${v.label.trim()}" ditambahkan.`);
@@ -1280,6 +1293,15 @@ const actions = {
   'playback-stop': async () => { await invoke('stop_playback'); say('Pemutaran rekaman dihentikan sebelum langkah berikutnya.'); },
   categories: () => categoriesDialog(),
   filter: (_, id) => update({ category: id }),
+  'platform-menu': () => toggleMenu({ kind: 'platform', anchor: '#platform-filter', value: $('platform-filter').value }),
+  'platform-filter': (_, id) => update({ platform: id }),
+  'clear-filters': () => update({ category: 'all', platform: '' }),
+  stack: (_, id) => update({ stackOpen: A.toggleOpen(ui.stackOpen, id) }),
+  // A platform in an account's list: shown in the cell of its account when one is on screen (no reload), else a cell of its own.
+  'platform-show': (t, id) => {
+    const from = ui.state.view.panels.find(p => p !== id && t.tabs.includes(p));
+    return ui.state.view.panels.includes(id) || !from ? actions.show(t) : actions.tab(t, id, { from });
+  },
   move: a => ask({
     title: `Pindah kategori: ${a.label}`, ok: 'Pindah',
     fields: [
@@ -1472,7 +1494,28 @@ function onContextMenu(event) {
     if (ui.menu) closeMenu();
     return;
   }
-  openContextMenu(id, event.clientX, event.clientY).catch(problem);
+  // Shift+F10 or the menu key has no pointer: open the menu at the element.
+  let { clientX: x, clientY: y } = event;
+  if (!x && !y) ({ left: x, bottom: y } = event.target.getBoundingClientRect());
+  openContextMenu(id, x, y).catch(problem);
+}
+
+/** The account list: ↑↓ move between rows, → opens the row's platform list, ← and Esc close it. */
+function accountsKey(event) {
+  if (PHONE || ui.menu || $('dialog').open || event.ctrlKey || event.altKey || event.metaKey) return false;
+  const li = event.target.closest?.('#accounts li.srow');
+  if (!li) return false;
+  const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
+  if (step && event.target.classList.contains('sitem')) {
+    const rows = [...document.querySelectorAll('#accounts li.srow .sitem')];
+    rows[rows.indexOf(event.target) + step]?.focus();
+  } else if (event.key === 'ArrowRight' && !ui.mini) update({ stackOpen: li.dataset.acct });
+  else if ((event.key === 'ArrowLeft' || event.key === 'Escape') && ui.stackOpen) {
+    update({ stackOpen: null });
+    if (event.target.closest('.plist')) li.querySelector('.sitem').focus();
+  } else return false;
+  event.preventDefault();
+  return true;
 }
 
 // ---------- keyboard and pointer: reorder, resize and marquee block-select ----------
@@ -1500,6 +1543,7 @@ async function onKeyDown(event) {
     try { await shortcut(); } catch (error) { problem(error); }
     return;
   }
+  if (accountsKey(event)) return;
   if (ui.menu && event.key === 'Escape') { event.preventDefault(); return closeMenu({ focus: ui.menu.kind !== 'context' }); }
   if (!ui.menu && !$('dialog').open && ui.selected.size > 0 && event.key === 'Escape') {
     event.preventDefault();

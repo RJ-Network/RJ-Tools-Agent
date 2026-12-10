@@ -79,6 +79,51 @@ body.rail-mini .shell { grid-template-columns: 72px 72px minmax(0, 1fr); }
 .sitem { display: flex; align-items: center; gap: 10px; min-width: 0; width: 100%; min-height: 46px; padding: 4px 8px 4px 6px; border-radius: 14px; text-align: left; transition: background-color .2s var(--ease), transform .12s var(--ease); }
 .sitem:hover { background: var(--card-2); }
 .sitem .meta { flex: 1; }
+/* One row per account, 36px: status dot, name (cut, first claim on the room), the platform stack (54px at most). */
+#accounts li.srow { border-radius: 10px; }
+.srow__line { display: flex; align-items: center; gap: 2px; height: 36px; padding-right: 2px; }
+.srow__line .sitem { flex: 1 1 0; min-width: 0; height: 36px; min-height: 36px; gap: 8px; padding: 0 6px 0 8px; border-radius: 10px; }
+.srow__line .meta { min-width: 0; }
+.srow__line .meta b { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 500; }
+li.srow.is-asleep > .srow__line { opacity: .62; }
+.sdot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+.sdot--aktif { background: var(--good); }
+.sdot--agent { background: var(--info); }
+.sdot--perlu { background: var(--warn); }
+.sdot--dihentikan { background: var(--bad); }
+.sdot--tersimpan { background: var(--muted); opacity: .7; }
+.sdot--tidur { background: transparent; box-shadow: inset 0 0 0 1.5px var(--muted); }
+/* The stack is one button (at least 28x28): 18px circles overlapping 5px, each ringed in the card colour. */
+.pstack { display: flex; flex: none; align-items: center; justify-content: flex-end; min-width: 28px; height: 28px; padding: 0 5px; border: 0; border-radius: 99px; background: transparent; cursor: pointer; transition: background-color .15s var(--ease); }
+button.pstack:hover, .pstack[aria-expanded="true"] { background: var(--card-2); }
+.pstack:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.picon { display: grid; flex: none; place-items: center; width: 18px; height: 18px; border-radius: 50%; background: var(--c, #475569); box-shadow: 0 0 0 2px var(--card); color: #fff; font: 700 10px/1 var(--font); }
+.pstack .picon + .picon { margin-left: -5px; }
+.picon--more { width: auto; min-width: 18px; padding: 0 4px; border-radius: 99px; background: var(--solid-2); color: var(--ink-2); font-size: 9.5px; letter-spacing: -.02em; }
+/* The platform list opens inline under its row: indented, with a guide line; the tab on screen is lit with a green ring. */
+#accounts ul.plist { gap: 0; margin: 0 0 4px 18px; padding-left: 6px; border-left: 1px solid var(--line); }
+.plist__item { display: flex; align-items: center; gap: 8px; width: 100%; height: 30px; padding: 0 8px; border: 0; border-radius: 8px; background: transparent; color: var(--ink-2); font-size: var(--fs-sm); text-align: left; cursor: pointer; transition: background-color .15s var(--ease); }
+.plist__item:hover { background: var(--card-2); }
+.plist__item:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.plist__item > span:not(.picon) { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.plist__item > small { flex: none; color: var(--muted); font-size: var(--fs-2xs); }
+.plist__item .picon { width: 16px; height: 16px; box-shadow: none; font-size: 9px; }
+.plist__item.is-on { background: var(--card-2); color: var(--ink); font-weight: 600; }
+.plist__item.is-on .picon { box-shadow: 0 0 0 1.5px var(--card-2), 0 0 0 3px var(--good); }
+.plist__item.is-on > small { color: var(--good); }
+.plist__add { color: var(--good); font-weight: 600; }
+.plist__add svg { width: 16px; height: 16px; flex: none; }
+/* Category and platform filters share the row equally; a set filter is green with its value and a clear button. */
+.catbar .filter { position: relative; display: flex; flex: 1 1 0; min-width: 0; }
+.catbar .filter .picker { flex: 1; min-width: 0; gap: 4px; padding: 0 8px 0 10px; justify-content: flex-start; }
+.catbar .filter .picker > span { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.catbar .filter.is-on .picker { padding-right: 30px; background: var(--good-soft); box-shadow: inset 0 0 0 1px var(--good); color: var(--good); }
+.filter__x { position: absolute; top: 50%; right: 4px; display: grid; place-items: center; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 50%; background: transparent; color: var(--good); cursor: pointer; translate: 0 -50%; }
+.filter__x:hover { background: var(--good-soft); }
+.filter__x svg { width: 14px; height: 14px; }
+.filter-sum { margin: -2px 6px 0; color: var(--muted); font-size: var(--fs-xs); }
+.filter-sum button { padding: 0; border: 0; background: none; color: inherit; font: inherit; text-decoration: underline; cursor: pointer; }
+.pop .menu__item .picon { flex: none; }
 .sel-check { width: 18px; height: 18px; border-radius: 5px; flex: none; opacity: .72; transition: opacity .15s var(--ease), background-color .15s var(--ease), box-shadow .15s var(--ease); }
 .sel-check svg { width: 12px; height: 12px; }
 .top-row:hover .sel-check, .sel-check[aria-checked="true"], .sel-check:focus-visible { opacity: 1; }
@@ -106,12 +151,10 @@ li[data-st="tidur"] .dot { background: var(--muted); border-color: transparent; 
 
 /* ---------- categories ---------- */
 .catbar { display: flex; flex: none; align-items: center; gap: 6px; flex-wrap: nowrap; min-width: 0; }
-.catbar #category-filter { flex: 1; min-width: 0; justify-content: flex-start; }
 .picker > svg:last-child { width: 14px; height: 14px; }
 .picker[aria-expanded="true"] > svg:last-child { transform: rotate(180deg); }
 #category-filter > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-#category-filter > small { color: var(--muted); }
-#category-filter > svg { margin-left: auto; }
+.catbar .picker > svg { margin-left: auto; }
 .pop.pop--category { width: 220px; max-height: min(360px, calc(100vh - 20px)); }
 .pop--category .menu__item svg { opacity: 0; color: var(--accent-text); }
 .pop--category .menu__item[aria-checked="true"] svg { opacity: 1; }
@@ -142,7 +185,7 @@ li[data-st="tidur"] .dot { background: var(--muted); border-color: transparent; 
 body:not(.rail-mini) .sitem .tile { display: none; }
 .side__add { flex: none; justify-content: center; gap: 6px; width: 100%; }
 body.rail-mini:not([data-room]) .side { padding: 12px 8px; }
-body.rail-mini:not([data-room]) :is(#counts, .search-wrap, .catbar, #accounts .section-label, .sitem .meta, .sitem__pill, #accounts .detail, .side__add > span) { display: none !important; }
+body.rail-mini:not([data-room]) :is(#counts, .search-wrap, .catbar, #accounts .section-label, .sitem .meta, .sdot, .pstack, .plist, .filter-sum, #accounts .detail, .side__add > span) { display: none !important; }
 body.rail-mini:not([data-room]) .sitem { justify-content: center; padding: 5px 0; }
 body.rail-mini:not([data-room]) .side__add { padding: 0; }
 

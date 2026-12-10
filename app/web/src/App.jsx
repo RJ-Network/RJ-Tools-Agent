@@ -4,11 +4,12 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { gsap } from 'gsap';
 import { Icon } from './demo/Icons';
-import { clipIndicator, flash, growIn, initMagnetic, motionDur, popIn, pressPop, revealCards, revealList, shake } from './demo/motion';
+import { clipIndicator, flash, growHeight, growIn, initMagnetic, motionDur, popIn, pressPop, revealCards, revealList, shake } from './demo/motion';
 import { chatKeyAction, chatStatusText } from './chat';
 import { ABOUT, HELP } from './help.js';
-import { Manager } from './Manager';
+import { Manager, PlatformIcon, PlatformStack } from './Manager';
 import { Workflow } from './Workflow.jsx';
+import * as A from '../../ui/accounts.js';
 import { DAYS, G, TOAST_OUT, bindStep, ghostOut, cancelDialog, charCount, closeDialog, closeMenu, hpList, PHONE, releasePanel, stepPanel, columnsOf, rowsOf, connect, connectDialog, invoke, pill, connectMenu, dialogClosed, init, saveSite, status, stillFor, submitDialog, toggleTheme, ui, update } from './controller';
 
 /** What full access means. The user chose it; the app must not make it sound smaller. */
@@ -115,7 +116,8 @@ function syncInfo(state, id) {
   return { kind: 'synced', label: 'Sinkron', tone: 'good' };
 }
 
-const categoryChoices = (categories, accounts) => {
+const categoryChoices = (categories, tabs) => {
+  const accounts = tabs.filter(a => a.id === a.account); // counted per account, not per tab
   const countOf = id => accounts.filter(a => (a.category ?? null) === id).length;
   return [
     { id: 'all', name: 'Semua', count: accounts.length },
@@ -125,9 +127,16 @@ const categoryChoices = (categories, accounts) => {
 };
 
 /** A themed drop-down instead of the system list, which cannot be styled or animated. */
-function CategoryBar({ categories, accounts, selected }) {
+/** "Semua platform": only accounts with a tab of that platform. */
+const platformChoices = (sites, tabs) => [
+  { id: '', name: 'Semua platform', count: A.perAccount(tabs).length },
+  ...sites.map(s => ({ id: s.id, name: s.name, count: A.perAccount(tabs).filter(g => A.matches(g, '', s.id)).length })),
+];
+
+function CategoryBar({ categories, accounts, selected, sites, platform, summary }) {
   const choices = categoryChoices(categories, accounts);
   const current = choices.find(c => c.id === selected);
+  const platformName = sites.find(s => s.id === platform)?.name ?? 'Semua platform';
   // On a phone the categories are chips to tap, as in the FigCraft HP screens; "Tanpa kategori" only when it has accounts.
   if (PHONE) return (
     <div className="catbar catbar--chips" role="group" aria-label="Filter kategori">
@@ -137,13 +146,43 @@ function CategoryBar({ categories, accounts, selected }) {
       <button type="button" className="ibtn ibtn--sm ibtn--ring" data-do="categories" aria-label="Kelola kategori" title="Buat atau kelola kategori"><Icon name="plus" /></button>
     </div>
   );
+  const site = sites.find(s => s.id === platform);
   return (
-    <div className="catbar">
-      <button type="button" id="category-filter" className="btn btn--sm picker" data-do="category-menu" value={selected} aria-haspopup="menu" aria-expanded={ui.menu?.kind === 'category'} aria-label={`Filter kategori: ${current.name} (${current.count})`}>
-        <span>{current.name}</span><small>{current.count}</small><Icon name="chevD" size="sm" />
-      </button>
-      <button type="button" className="ibtn ibtn--sm ibtn--ring" data-do="categories" aria-label="Kelola kategori" title="Buat atau kelola kategori"><Icon name="plus" /></button>
-    </div>
+    <>
+      <div className="catbar">
+        <Filter id="category-filter" act="category-menu" kind="category" value={selected} text={selected === 'all' ? 'Kategori' : current.name} on={selected !== 'all'} clear="filter" clearId="all" what="kategori" />
+        <Filter id="platform-filter" act="platform-menu" kind="platform" value={platform} text={site?.name ?? 'Platform'} on={Boolean(site)} clear="platform-filter" clearId="" what="platform" />
+      </div>
+      {summary && <p className="filter-sum">{summary}{' · '}<button type="button" data-do="clear-filters">Hapus filter</button></p>}
+    </>
+  );
+}
+
+/** A filter of equal width: its value without a count; once set it is green with a ✕ that clears it. */
+const Filter = ({ id, act, kind, value, text, on, clear, clearId, what }) => (
+  <span className={`filter${on ? ' is-on' : ''}`}>
+    <button type="button" id={id} className="btn btn--sm picker" data-do={act} value={value} aria-haspopup="menu" aria-expanded={ui.menu?.kind === kind} aria-label={`Filter ${what}: ${text}`} title={text}>
+      <span>{text}</span>{!on && <Icon name="chevD" size="sm" />}
+    </button>
+    {on && <button type="button" className="filter__x" data-do={clear} data-id={clearId} aria-label={`Hapus filter ${what}`} title={`Hapus filter ${what}`}><Icon name="close" size="sm" /></button>}
+  </span>
+);
+
+/** The account's platforms right under its row (not a floating menu): show one, or open another. */
+function PlatformList({ a, tabs, shown }) {
+  const box = useRef(null);
+  useLayoutEffect(() => { growHeight(box.current); }, []);
+  return (
+    <ul className="plist" ref={box} aria-label={`Platform ${a.label}`}>
+      {tabs.map(t => (
+        <li key={t.id}>
+          <button type="button" className={`plist__item${shown.has(t.id) ? ' is-on' : ''}`} data-do="platform-show" data-id={t.id} aria-current={shown.has(t.id) || undefined}>
+            <PlatformIcon t={t} /><span>{t.siteName}</span><small>{A.placeText(t, shown)}</small>
+          </button>
+        </li>
+      ))}
+      <li><button type="button" className="plist__item plist__add" data-do="open-tab" data-id={a.id}><Icon name="plus" size="sm" /><span>Buka platform lain</span></button></li>
+    </ul>
   );
 }
 
@@ -158,40 +197,55 @@ function Accounts({ state }) {
   const shown = new Set(state ? G.shownIds(state.view) : []);
   const query = ui.search.trim().toLowerCase();
   const count = test => accounts.filter(test).length;
-  const found = accounts.filter(a => !query || `${a.label} ${a.origin} ${a.siteName}`.toLowerCase().includes(query));
+  // A removed platform cannot stay selected; the narrow sidebar shows everyone.
+  const platform = (state?.sites ?? []).some(s => s.id === ui.platform) ? ui.platform : '';
+  // One row per account; listed when it has a tab of the platform and any tab matches the search.
+  const found = A.perAccount(accounts).filter(tabs => A.matches(tabs, query, ui.mini ? '' : platform));
   const groups = categories.length
     ? [...categories, { id: null, name: 'Tanpa kategori' }]
         .filter(c => filter === 'all' || (filter === 'uncategorized' ? c.id === null : c.id === filter))
-        .map(c => ({ ...c, items: found.filter(a => (a.category ?? null) === c.id) }))
+        .map(c => ({ ...c, items: found.filter(tabs => (tabs[0].category ?? null) === c.id) }))
         .filter(g => g.items.length)
-    : [{ id: null, name: '', items: found.filter(a => filter !== 'uncategorized' || (a.category ?? null) === null) }].filter(g => g.items.length);
-  const listed = groups.map(g => g.items.map(a => a.id).join()).join('|');
+    : [{ id: null, name: '', items: found.filter(tabs => filter !== 'uncategorized' || (tabs[0].category ?? null) === null) }].filter(g => g.items.length);
+  const listed = groups.map(g => g.items.map(tabs => tabs.map(a => a.id).join('+')).join()).join('|');
   useLayoutEffect(() => { if (loaded && ui.tab === 'accounts') revealList([...list.current.querySelectorAll('.section-label, li, :scope > p')].slice(0, 14), { x: -10, y: 0, stagger: 0.03 }); }, [loaded, ui.tab, ui.category, listed]);
   useLayoutEffect(() => { const open = list.current.querySelector('li.open .detail__clip'); if (open) revealList([open.firstElementChild, ...open.querySelectorAll('.menu__item, .menu__sep')], { y: 12 }); }, [ui.openRow]);
-  const row = a => {
-    const now = status(a, shown), open = PHONE ? ui.openRow === a.id : ui.menu?.kind === 'row' && ui.menu.id === a.id, sync = syncInfo(state, a.id);
-    const [text, tone] = a.live ? pill(a) : ['Tersimpan', 'plain'];
+  const row = tabs => {
+    // The row stands for the tab on screen, else an open one, else the first.
+    const a = tabs.find(t => shown.has(t.id)) ?? tabs.find(t => t.live) ?? tabs[0];
+    const now = status(a, shown), detail = PHONE && ui.openRow === a.id, sync = syncInfo(state, a.id);
+    // Space goes to the name first, then the platforms; the status is a dot with its name as the tooltip.
+    const [key, text] = A.accountStatus(tabs);
+    const open = !PHONE && !ui.mini && ui.stackOpen === a.account;
     return (
-      <li className={open && PHONE ? 'open' : ''} data-account={a.id} data-st={STATUS_KEY[now]} key={a.id}>
-        <button type="button" className="sitem" title={`${a.label} · ${a.siteName} · ${now}`} data-do="row" data-id={a.id} aria-expanded={open} aria-haspopup={PHONE ? undefined : 'menu'} aria-label={`${a.label}, ${text}. Tindakan akun`}>
-          <Tile account={a} accounts={accounts} />
-          <span className="cell__text meta"><b>{a.label}</b><small className="sitem__sub">{a.siteName}</small>{sync && <span className={`sync-chip sync-chip--${sync.tone}`}>{sync.label}</span>}</span>
-          <span className={`pill pill--${tone} sitem__pill`}>{text}</span>
-        </button>
-        <div className="detail">
-          <div className="detail__clip">
-            <p className="muted">{`${a.siteName} · ${a.origin} · ${now}`}</p>
-            <div className="menu-list" role="group" aria-label={`Tindakan akun ${a.label}`}><AccountActions a={a} state={state} /></div>
-          </div>
+      <li className={`srow${detail ? ' open' : ''}${key === 'tidur' ? ' is-asleep' : ''}`} data-account={a.id} data-acct={a.account} data-st={STATUS_KEY[now]} key={a.account}>
+        <div className="srow__line">
+          <button type="button" className="sitem" title={a.label} data-do={PHONE ? 'row' : 'show'} data-id={a.id} aria-expanded={PHONE ? detail : undefined} aria-label={`${a.label}, ${text}`}>
+            <Tile account={a} accounts={accounts} />
+            <i className={`sdot sdot--${key}`} title={text} aria-hidden="true" />
+            <span className="cell__text meta"><b>{a.label}</b>{sync && <span className={`sync-chip sync-chip--${sync.tone}`}>{sync.label}</span>}</span>
+          </button>
+          <PlatformStack tabs={tabs} shown={shown} act="stack" id={a.account} open={open} label={a.label} />
         </div>
+        {open && <PlatformList a={a} tabs={tabs} shown={shown} />}
+        {PHONE && (
+          <div className="detail">
+            <div className="detail__clip">
+              <p className="muted">{`${a.siteName} · ${a.origin} · ${now}`}</p>
+              <div className="menu-list" role="group" aria-label={`Tindakan akun ${a.label}`}><AccountActions a={a} state={state} /></div>
+            </div>
+          </div>
+        )}
       </li>
     );
   };
+  const total = A.perAccount(accounts).length, listedCount = groups.reduce((n, g) => n + g.items.length, 0);
+  const summary = A.filterSummary(listedCount, total, filter !== 'all' || Boolean(platform));
   return (
     <section id="tab-accounts" className="sidetab" aria-label="Akun tersimpan" hidden={ui.tab !== 'accounts'}>
       <p id="counts" className="sr-only">{state && `${accounts.length} tersimpan · ${count(a => a.live)} hidup · ${count(a => a.live && !a.asleep && shown.has(a.id))} terlihat · ${count(a => a.asleep)} tidur`}</p>
-      <label className="inwrap search-wrap"><Icon name="search" /><input id="search" className="input" type="search" placeholder="Cari akun" aria-label="Cari akun" /></label>
-      {loaded && <CategoryBar categories={categories} accounts={accounts} selected={selected} />}
+      <label className="inwrap search-wrap"><Icon name="search" /><input id="search" className="input" type="search" placeholder="Cari akun atau platform" aria-label="Cari akun atau platform" /></label>
+      {loaded && <CategoryBar categories={categories} accounts={accounts} selected={selected} sites={state.sites} platform={platform} summary={summary} />}
       <div id="accounts" ref={list}>
         {groups.map(g => (
           <div className="group" data-category={g.id ?? ''} key={g.id ?? 'none'}>
@@ -199,7 +253,7 @@ function Accounts({ state }) {
             <ul aria-label={g.name || 'Akun'}>{g.items.map(row)}</ul>
           </div>
         ))}
-        {filter !== 'all' && !groups.length && <p className="muted">{query ? 'Tidak ada akun yang cocok di kategori ini.' : 'Belum ada akun di kategori ini.'}</p>}
+        {(filter !== 'all' || platform) && !groups.length && <p className="muted">{query ? 'Tidak ada akun yang cocok dengan filter ini.' : 'Belum ada akun di filter ini.'}</p>}
       </div>
       <button type="button" className="btn side__add" data-do="add" aria-label="Tambah akun" title="Tambah akun"><Icon name="plus" size="sm" /><span>Tambah akun</span></button>
     </section>
@@ -644,7 +698,7 @@ function ToolButton({ a, act, icon, label, title, className = '', ...props }) {
 function PopMenu({ menu, label, children }) {
   const node = useRef(null);
   const [place, setPlace] = useState(null);
-  const isContext = menu.kind === 'context';
+  const isContext = menu.x !== undefined; // at the pointer: a right click
   const anchor = () => document.querySelector(menu.anchor);
   const items = () => [...node.current.querySelectorAll('[role^="menuitem"]:not(:disabled)')];
   useLayoutEffect(() => {
@@ -656,7 +710,7 @@ function PopMenu({ menu, label, children }) {
     } else {
       const from = anchor()?.getBoundingClientRect();
       if (!from) return;
-      const left = Math.max(10, Math.min(menu.kind === 'category' ? from.left : from.right - width, innerWidth - width - 10));
+      const left = Math.max(10, Math.min(['category', 'platform'].includes(menu.kind) ? from.left : from.right - width, innerWidth - width - 10));
       const above = from.bottom + 8 + height > innerHeight - 10 && from.top - height - 8 > 10;
       const top = above ? from.top - height - 8 : Math.max(10, Math.min(from.bottom + 8, innerHeight - height - 10));
       setPlace({ left, top, origin: `${from.left + from.width / 2 - left}px ${above ? '100%' : '0%'}` });
@@ -787,6 +841,17 @@ function Menus({ state }) {
       <PopMenu menu={menu} label="Filter kategori" key={menu.key}>
         {categoryChoices(state.categories, state.accounts).map(c => (
           <button type="button" className="menu__item" role="menuitemradio" tabIndex={-1} aria-checked={menu.value === c.id} data-do="filter" data-id={c.id} key={c.id}><Icon name="check" /><span>{c.name}</span><small>{c.count}</small></button>
+        ))}
+        <div className="menu__sep" role="separator" />
+        <button type="button" className="menu__item" {...menuProps} data-do="categories"><Icon name="plus" /><span>Kategori baru</span></button>
+      </PopMenu>
+    );
+  }
+  if (menu.kind === 'platform') {
+    return (
+      <PopMenu menu={menu} label="Filter platform" key={menu.key}>
+        {platformChoices(state.sites, state.accounts).map(c => (
+          <button type="button" className="menu__item" role="menuitemradio" tabIndex={-1} aria-checked={menu.value === c.id} data-do="platform-filter" data-id={c.id} key={c.id || 'all'}><Icon name="check" /><span>{c.name}</span><small>{c.count}</small></button>
         ))}
       </PopMenu>
     );

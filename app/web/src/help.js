@@ -26,7 +26,9 @@ export const HELP = [
     id: 'accounts', title: 'Akun',
     intro: 'Tempat kerja utama: setiap akun tampil sebagai panel browser di grid, dengan sesi login sendiri.',
     steps: [
-      'Tekan Tambah akun, pilih platformnya, lalu login di panel yang muncul. Sesi login tersimpan untuk lain kali.',
+      'Tekan Tambah akun, isi nama atau email, pilih platformnya (centang Buka juga untuk platform lain di sesi yang sama), lalu login di panel yang muncul. Sesi login tersimpan untuk lain kali.',
+      'Daftar akun menampilkan satu baris per akun: titik status (arahkan kursor untuk namanya), nama, dan tumpukan ikon platform (paling banyak tiga; lebih dari tiga, yang ketiga jadi +N). Klik baris untuk menampilkan akun. Klik tumpukan ikon (atau tekan panah kanan) untuk membuka daftar platform akun tepat di bawah barisnya: klik satu platform untuk menampilkan tab itu, atau Buka platform lain. Hanya satu daftar terbuka; Esc atau panah kiri menutupnya. Klik kanan baris atau Shift+F10 membuka tindakan akun.',
+      'Filter Kategori dan Platform menyaring daftar; filter yang aktif berwarna hijau, klik ✕ untuk menghapusnya, atau Hapus filter di bawahnya. Kategori baru dibuat dari menu Kategori.',
       'Atur jumlah panel per layar dengan preset grid, lalu simpan susunan lewat Tata letak (Simpan, lalu Muat kapan saja).',
       'Klik nama akun di kepala panel untuk tindakannya. Seret kepala panel untuk mengurutkan.',
       'Pilih beberapa panel dengan Pilih panel atau Ctrl+A, lalu tekan Kendali bersama: ketikan dan klik di satu panel ikut di panel lain.',
@@ -36,7 +38,7 @@ export const HELP = [
       'Klik tab di kepala panel (atau panah kiri/kanan) untuk berpindah. Tab yang ditinggal tidak dimuat ulang: misalnya buka tab Gmail untuk membaca kode OTP, lalu kembali ke tab muse.ai dan halamannya masih utuh.',
       'Klik kanan tab untuk Keluarkan jadi panel (tab tampil berdampingan) dan Gabungkan kembali. Dua akun Facebook berarti dua akun: satu sesi hanya menyimpan satu login per situs.',
     ],
-    buttons: ['Tambah akun', 'Tata letak', 'Kelola akun', 'Pilih panel', 'Kendali bersama', 'Tidurkan', 'Bangunkan', 'Impor cookie', 'Minimalkan', 'Pulihkan', 'Tutup panel', 'Ganti nama', 'Pindah kategori', 'Buka platform lain', 'Keluarkan jadi panel', 'Gabungkan kembali', 'Tutup tab', 'Logout', 'Hapus', 'Stop agent', 'Lanjutkan agent', 'Buat banyak akun'],
+    buttons: ['Tambah akun', 'Tata letak', 'Kelola akun', 'Pilih panel', 'Kendali bersama', 'Tidurkan', 'Bangunkan', 'Impor cookie', 'Minimalkan', 'Pulihkan', 'Tutup panel', 'Ganti nama', 'Pindah kategori', 'Buka platform lain', 'Hapus filter', 'Kategori baru', 'Keluarkan jadi panel', 'Gabungkan kembali', 'Tutup tab', 'Logout', 'Hapus', 'Stop agent', 'Lanjutkan agent', 'Buat banyak akun'],
   },
   {
     id: 'sites', title: 'Platform',
