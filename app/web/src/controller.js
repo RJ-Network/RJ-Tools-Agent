@@ -1364,10 +1364,11 @@ const actions = {
   about: () => openHelp('about', helpSection(ui.tab)),
   settings: () => ask({
     title: 'Pengaturan', ok: 'Simpan',
-    text: `Folder unduhan berlaku langsung; unduhan yang sedang berjalan tidak pindah. Folder data berlaku setelah RJ Tools ditutup dan dibuka lagi: isinya (akun, sesi login, log) disalin ke folder baru yang harus kosong, dan folder lama tidak dihapus. Data sekarang di ${ui.state?.dataDir ?? ''}. Folder Startup Windows ditolak.`,
+    text: `Folder unduhan berlaku langsung; unduhan yang sedang berjalan tidak pindah. Folder data berlaku setelah RJ Tools ditutup dan dibuka lagi: isinya (akun, sesi login, log) disalin ke folder baru yang harus kosong, lalu data lama dihapus. Jangan hapus folder %LOCALAPPDATA%\\RJTools: penunjuk ke folder data ada di sana. Kalau penunjuk itu hilang, isi "Pakai folder data yang sudah ada" dengan folder data lama. Data sekarang di ${ui.state?.dataDir ?? ''}. Folder Startup Windows ditolak.`,
     fields: [
       { name: 'download', label: 'Folder unduhan', value: ui.state?.downloadDir ?? '', placeholder: 'D:\\Unduhan\\RJ Tools' },
       { name: 'data', label: 'Pindahkan folder data ke (kosong: tidak pindah)', value: ui.state?.pendingDataDir ?? '', placeholder: 'D:\\RJTools\\Data' },
+      { name: 'existing', label: 'Pakai folder data yang sudah ada (tanpa menyalin)', value: '', placeholder: 'E:\\RJTools' },
     ],
     submit: async v => {
       const done = [];
@@ -1378,6 +1379,10 @@ const actions = {
       if (v.data.trim() !== (ui.state?.pendingDataDir ?? '')) {
         const dir = await invoke('set_data_dir', { path: v.data });
         done.push(dir ? 'Data pindah saat RJ Tools dibuka lagi.' : 'Pemindahan data dibatalkan.');
+      }
+      if (v.existing.trim()) {
+        const dir = await invoke('use_data_dir', { path: v.existing });
+        done.push(`Folder data ${dir} dipakai saat RJ Tools dibuka lagi.`);
       }
       await refresh();
       say(done.join(' ') || 'Tidak ada yang berubah.');
