@@ -215,8 +215,8 @@ pub async fn set_download_dir(shared: State<'_, Shared>, path: String) -> R<Stri
     Ok(folder.to_string_lossy().into_owned())
 }
 
-/// The data folder moves at the next start: the files are copied then, before anything opens them. The old folder
-/// stays. An empty `path` cancels a move that waits.
+/// The data folder moves at the next start: the files are copied then, before anything opens them, and the old data
+/// is removed once the copy is whole. An empty `path` cancels a move that waits.
 #[tauri::command]
 pub async fn set_data_dir(shared: State<'_, Shared>, path: String) -> R<Option<String>> {
     if path.trim().is_empty() {
@@ -227,6 +227,18 @@ pub async fn set_data_dir(shared: State<'_, Shared>, path: String) -> R<Option<S
     settings::check_new_data_dir(&shared.data_dir, &folder)?;
     settings::update(&shared.boot_dir, |s| s.move_data_to = Some(folder.clone()))?;
     Ok(Some(folder.to_string_lossy().into_owned()))
+}
+
+/// Use a data folder that already exists (a move whose pointer file was lost), from the next start. Nothing is copied.
+#[tauri::command]
+pub async fn use_data_dir(shared: State<'_, Shared>, path: String) -> R<String> {
+    let folder = chosen_folder(&path)?;
+    settings::check_existing_data_dir(&shared.data_dir, &folder)?;
+    settings::update(&shared.boot_dir, |s| {
+        s.data_dir = Some(folder.clone());
+        s.move_data_to = None;
+    })?;
+    Ok(folder.to_string_lossy().into_owned())
 }
 
 /// The built-in agent's provider. An empty `api_key` keeps the stored key; `clear_key` removes it.

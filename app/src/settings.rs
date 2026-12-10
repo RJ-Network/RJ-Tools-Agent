@@ -138,6 +138,33 @@ pub fn migrate(from: &Path, to: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// After a move: empty the old folder but keep the pointer file, which is how the next start finds the new folder.
+pub fn remove_old_data(from: &Path) -> Result<(), String> {
+    let mut failed = Vec::new();
+    for entry in std::fs::read_dir(from).map_err(|e| e.to_string())?.flatten() {
+        if entry.file_name() == FILE {
+            continue;
+        }
+        let path = entry.path();
+        let gone = if path.is_dir() { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) };
+        if let Err(e) = gone {
+            failed.push(format!("{}: {e}", path.display()));
+        }
+    }
+    if failed.is_empty() { Ok(()) } else { Err(failed.join("; ")) }
+}
+
+/// A data folder to use as it is, without copying: it must hold a state file and be apart from the current one.
+pub fn check_existing_data_dir(current: &Path, dir: &Path) -> Result<(), String> {
+    if inside(dir, current) || inside(current, dir) {
+        return Err("Folder itu sama dengan, di dalam, atau membungkus folder data yang sekarang.".into());
+    }
+    if !dir.join("state.json").is_file() {
+        return Err("Folder itu bukan folder data RJ Tools: tidak ada state.json di dalamnya.".into());
+    }
+    Ok(())
+}
+
 fn copy_tree(from: &Path, to: &Path, top: bool) -> Result<(), String> {
     for entry in std::fs::read_dir(from).map_err(|e| e.to_string())? {
         let entry = entry.map_err(|e| e.to_string())?;
@@ -202,6 +229,34 @@ mod tests {
         migrate(&from, &to).unwrap();
         assert!(to.join("state.json").is_file() && to.join("webview").join("deep").join("c").is_file());
         assert!(!to.join(FILE).exists() && from.join("state.json").is_file());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn old_data_goes_but_pointer_stays() {
+        let root = temp("remove");
+        std::fs::create_dir_all(root.join("webview").join("deep")).unwrap();
+        std::fs::write(root.join("state.json"), "{}").unwrap();
+        std::fs::write(root.join(FILE), "{}").unwrap();
+        std::fs::write(root.join("webview").join("deep").join("c"), "1").unwrap();
+        remove_old_data(&root).unwrap();
+        let left: Vec<_> = std::fs::read_dir(&root).unwrap().flatten().map(|e| e.file_name()).collect();
+        assert_eq!(left, vec![std::ffi::OsString::from(FILE)]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn existing_data_dir_needs_a_state_file_and_must_be_apart() {
+        let root = temp("existing");
+        let (cur, other) = (root.join("cur"), root.join("other"));
+        std::fs::create_dir_all(&cur).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        assert!(check_existing_data_dir(&cur, &other).unwrap_err().contains("state.json"));
+        std::fs::write(other.join("state.json"), "{}").unwrap();
+        assert!(check_existing_data_dir(&cur, &other).is_ok());
+        std::fs::write(cur.join("state.json"), "{}").unwrap();
+        assert!(check_existing_data_dir(&cur, &cur).is_err());
+        assert!(check_existing_data_dir(&other, &root).is_err());
         let _ = std::fs::remove_dir_all(&root);
     }
 
