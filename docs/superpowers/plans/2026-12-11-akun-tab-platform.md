@@ -89,6 +89,12 @@ Uji:
    disembunyikan, agar agent tetap bisa bekerja.
 4. Tambah akun disederhanakan; daftar akun dan `Manager.jsx` menampilkan chip platform; filter platform.
 5. `help.js`: bagian "Akun dan tab".
+6. Lanjutan (`feat/mcp-open-tab-beside`, disetujui user): alat MCP `open_tab {account, site}` menata grid seperti
+   tombol `+` (`G.openBeside`). Bila akun tampil di grid, tab baru mendapat sel tepat di samping tab akun itu; bila
+   grid penuh (`MAX_IN_GRID`), tab baru mengisi sel asal (tab asal tetap hidup, diparkir). Bila akun tidak tampil,
+   grid tidak berubah. Hasil: `{ panel, placed: "beside" | "replaced" | "none", next_to? }`. Padanan Rust:
+   `State::open_beside` di `core/src/store.rs` dengan uji unit; handler `Manage::OpenTab` di `app/src/agent.rs`;
+   deskripsi alat dan `tools.snapshot.json` diperbarui.
 
 Uji:
 - `tests/ui/grid.test.mjs`: ganti tab, keluarkan, gabungkan, id unik per sel.
