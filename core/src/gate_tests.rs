@@ -79,7 +79,7 @@ impl Host for Fake {
     }
     fn changed(&self) {
         if let Some((gate, account)) = self.watch.borrow().as_ref() {
-            self.repaints.borrow_mut().push(gate.status(account).agent);
+            self.repaints.borrow_mut().push(gate.status(account, account).agent);
         }
     }
 }
@@ -126,8 +126,8 @@ fn code(result: Result<Value, Denial>) -> &'static str {
 }
 
 const PAGE_TOOLS: [&str; 10] = ["snapshot", "screenshot", "wait_for", "media_info", "click", "type", "press", "navigate", "upload_file", "download"];
-const APP_TOOLS: [&str; 16] = [
-    "add_account", "delete_account", "logout_account", "set_view", "sleep_panel", "wake_panel", "close_panel", "panel_action",
+const APP_TOOLS: [&str; 18] = [
+    "add_account", "open_tab", "close_tab", "delete_account", "logout_account", "set_view", "sleep_panel", "wake_panel", "close_panel", "panel_action",
     "add_category", "rename_category", "delete_category", "set_category", "take_task", "finish_task", "list_materials", "get_material",
 ];
 
@@ -191,7 +191,11 @@ fn args_for(fake: &Fake, tool: &str) -> Value {
         "press" => json!({ "key": "Enter" }),
         "navigate" => json!({ "url": "https://situs-lain.example/lain.html?kode=RAHASIA" }),
         "upload_file" => json!({ "element": "e1", "path": fake.dir("mana/saja/a.txt") }),
-        "add_account" => json!({ "site": "generic", "label": "Baru", "address": "https://baru.example/" }),
+        "add_account" => json!({ "label": "Baru", "site": fake.data.borrow().modules[0].id }),
+        "open_tab" => {
+            let data = fake.data.borrow();
+            json!({ "account": data.accounts[0].id, "site": data.modules[0].id })
+        }
         "set_view" => json!({ "preset": "1", "panels": [] }),
         "add_category" => json!({ "name": "Baru" }),
         "rename_category" => json!({ "category": "c1", "name": "Lain" }),
@@ -224,14 +228,13 @@ fn any_caller_controls_every_account_and_the_app_without_registration_or_grant()
     let listed = gate.call(&fake, "siapa-saja", "list_panels", None, &json!({})).unwrap();
     let ids: Vec<&str> = listed["panels"].as_array().unwrap().iter().map(|p| p["panel"].as_str().unwrap()).collect();
     assert_eq!(ids, [a.as_str(), b.as_str()]);
-    // The user's platforms (here the ones the accounts' addresses became), then the one entry that takes an address.
+    // Only the user's platforms are listed (here the ones the accounts' addresses became): there is no free address.
     let modules = fake.data.borrow().modules.len();
-    assert_eq!((&listed["download_folder"], &listed["sites"][modules]["needs_address"]), (&json!(fake.dir("unduhan")), &json!(true)));
-    // Built-in sites with a fixed address are not listed: only the user's platforms are.
-    assert_eq!(listed["sites"].as_array().unwrap().len(), modules + 1);
+    assert_eq!((&listed["download_folder"], listed["sites"].as_array().unwrap().len()), (&json!(fake.dir("unduhan")), modules));
+    assert_eq!((&listed["panels"][0]["account"], &listed["accounts"][0]["panels"]), (&json!(a), &json!([a])));
     fake.data.borrow_mut().modules.push(crate::store::Module { id: "u-1".into(), name: "Toko".into(), start_url: "https://toko.example.org/".into(), domains: vec!["toko.example.org".into()], ..Default::default() });
     let again = gate.call(&fake, "siapa-saja", "list_panels", None, &json!({})).unwrap();
-    assert_eq!((again["sites"][modules]["site"].clone(), again["sites"][modules]["needs_address"].clone(), again["sites"].as_array().unwrap().len()), (json!("u-1"), json!(false), modules + 2));
+    assert_eq!((again["sites"][modules]["site"].clone(), again["sites"].as_array().unwrap().len()), (json!("u-1"), modules + 1));
     // The page may be anywhere: there is no domain or port list any more.
     *fake.url.borrow_mut() = "http://127.0.0.1:9999/lain".into();
     assert_eq!(code(gate.call(&fake, "lain", "snapshot", Some(&a), &json!({}))), "ok");
@@ -264,7 +267,8 @@ fn what_is_still_refused_has_fixed_reason_codes_and_nothing_runs() {
         ("type", json!({ "element": "e1", "text": "x".repeat(10_001) })), ("wait_for", json!({ "text": "x", "timeout_ms": 30_001 })),
         ("navigate", json!({ "url": "bukan alamat" })), ("download", json!({ "element": "e1", "folder": "relatif" })),
         ("download", json!({ "element": "e1", "folder": 7 })), ("set_view", json!({ "panels": [] })),
-        ("add_account", json!({ "label": "x" })), ("panel_action", json!({ "action": "devtools" })),
+        ("add_account", json!({ "site": "x" })), ("open_tab", json!({ "account": a })), ("open_tab", json!({ "account": "tidak-ada", "site": "x" })),
+        ("panel_action", json!({ "action": "devtools" })),
     ] {
         assert_eq!(call(tool, Some(&a), args.clone()), "argumen_salah", "{tool} {args}");
     }
@@ -289,10 +293,10 @@ fn a_captcha_stays_with_the_user_but_a_login_page_does_not() {
         assert_eq!(call(tool), "perlu_user", "{tool}");
     }
     assert!(fake.ran.borrow().is_empty());
-    assert!(gate.status(&a).needs_user);
+    assert!(gate.status(&a, &a).needs_user);
     fake.needs_user.set(false);
     assert_eq!(call("snapshot"), "ok");
-    assert!(!gate.status(&a).needs_user);
+    assert!(!gate.status(&a, &a).needs_user);
     // One that appears while the page is read discards the result.
     *fake.during.borrow_mut() = Some(Box::new(|f| f.needs_user.set(true)));
     assert_eq!(call("snapshot"), "perlu_user");
@@ -374,17 +378,17 @@ fn a_restored_stop_all_is_in_force_from_the_start() {
 fn a_panel_runs_one_command_at_a_time_and_an_agent_may_use_several_panels() {
     let (fake, _, [a, b]) = fake("busy");
     let gate = Gate::default().limits(MAX_PARALLEL, Duration::ZERO);
-    let hold = gate.claim(&a, "satu", None, true, true).unwrap();
+    let hold = gate.claim(&a, &a, "satu", None, true, true).unwrap();
     let call = |agent: &str, tool: &str, panel: &str| code(gate.call(&fake, agent, tool, Some(panel), &args_for(&fake, tool)));
     assert_eq!(call("dua", "snapshot", &a), "sibuk", "panel taken");
     assert_eq!(call("satu", "snapshot", &b), "ok", "the same agent works on another panel");
     assert_eq!(call("satu", "add_account", &b), "ok", "also app commands");
-    assert_eq!(gate.status(&a).agent.as_deref(), Some("satu"));
+    assert_eq!(gate.status(&a, &a).agent.as_deref(), Some("satu"));
     assert!(gate.reserve(&a).is_none(), "cannot be put to sleep while used");
     drop(hold);
     let sleeping = gate.reserve(&a).unwrap();
     assert_eq!(call("satu", "snapshot", &a), "sibuk");
-    assert_eq!(gate.status(&a).agent, None);
+    assert_eq!(gate.status(&a, &a).agent, None);
     drop(sleeping);
     assert_eq!(call("satu", "snapshot", &a), "ok");
 }
@@ -401,17 +405,17 @@ fn commands_wait_their_turn_in_order_and_a_stop_ends_the_wait() {
     let gate = Gate::default();
     let order = std::sync::Mutex::new(vec![]);
     std::thread::scope(|scope| {
-        let hold = gate.claim("p", "x", None, true, false).unwrap();
+        let hold = gate.claim("p", "p", "x", None, true, false).unwrap();
         for i in 1..=4 {
             let (gate, order) = (&gate, &order);
             scope.spawn(move || {
-                let _turn = gate.claim("p", "x", None, true, false).unwrap();
+                let _turn = gate.claim("p", "p", "x", None, true, false).unwrap();
                 order.lock().unwrap().push(i);
             });
             queued(gate, "p", i);
         }
         assert!(gate.reserve("p").is_none());
-        assert_eq!(gate.claim("p", "x", None, false, false).err(), Some(Reason::Busy), "does not jump the line");
+        assert_eq!(gate.claim("p", "p", "x", None, false, false).err(), Some(Reason::Busy), "does not jump the line");
         drop(hold);
     });
     assert_eq!(*order.lock().unwrap(), [1, 2, 3, 4]);
@@ -419,8 +423,8 @@ fn commands_wait_their_turn_in_order_and_a_stop_ends_the_wait() {
     // Stop, per panel or all, also when it is lifted again before the turn would come.
     for all in [false, true] {
         std::thread::scope(|scope| {
-            let hold = gate.claim("p", "x", None, true, false).unwrap();
-            let waiting = scope.spawn(|| gate.claim("p", "x", None, true, false).err());
+            let hold = gate.claim("p", "p", "x", None, true, false).unwrap();
+            let waiting = scope.spawn(|| gate.claim("p", "p", "x", None, true, false).err());
             queued(&gate, "p", 1);
             if all {
                 gate.stop_all();
@@ -432,19 +436,19 @@ fn commands_wait_their_turn_in_order_and_a_stop_ends_the_wait() {
             assert_eq!(waiting.join().unwrap(), Some(Reason::Stopped));
             drop(hold);
         });
-        assert!(gate.lock().queue.is_empty() && gate.claim("p", "x", None, true, false).is_ok());
+        assert!(gate.lock().queue.is_empty() && gate.claim("p", "p", "x", None, true, false).is_ok());
     }
 }
 
 #[test]
 fn only_so_many_counted_commands_run_at_once() {
     let gate = Gate::default().limits(2, Duration::ZERO);
-    let one = gate.claim("a", "x", None, true, true).unwrap();
-    let _two = gate.claim("b", "x", None, true, true).unwrap();
-    assert_eq!(gate.claim("c", "x", None, true, true).err(), Some(Reason::Busy));
-    assert!(gate.claim("c", "x", None, true, false).is_ok(), "what is not a page read takes no place");
+    let one = gate.claim("a", "a", "x", None, true, true).unwrap();
+    let _two = gate.claim("b", "b", "x", None, true, true).unwrap();
+    assert_eq!(gate.claim("c", "c", "x", None, true, true).err(), Some(Reason::Busy));
+    assert!(gate.claim("c", "c", "x", None, true, false).is_ok(), "what is not a page read takes no place");
     drop(one);
-    assert!(gate.claim("c", "x", None, true, true).is_ok());
+    assert!(gate.claim("c", "c", "x", None, true, true).is_ok());
     assert_eq!(gate.lock().running, 1);
 }
 
@@ -461,9 +465,9 @@ fn every_call_is_logged_without_arguments_and_no_log_means_no_action() {
     assert_eq!(
         lines,
         [
-            ("satu", "A", "type", "mulai"), ("satu", "A", "type", "ok"),
-            ("satu", "A", "navigate", "mulai"), ("satu", "A", "navigate", "ok"),
-            ("satu", "A", "upload_file", "mulai"), ("satu", "A", "upload_file", "ok"),
+            ("satu", "A · 127.0.0.1", "type", "mulai"), ("satu", "A · 127.0.0.1", "type", "ok"),
+            ("satu", "A · 127.0.0.1", "navigate", "mulai"), ("satu", "A · 127.0.0.1", "navigate", "ok"),
+            ("satu", "A · 127.0.0.1", "upload_file", "mulai"), ("satu", "A · 127.0.0.1", "upload_file", "ok"),
             ("(nama tidak sah)", "", "(tak dikenal)", "tool_tak_dikenal"),
             ("satu", "", "add_account", "mulai"), ("satu", "", "add_account", "ok"),
         ]
@@ -672,14 +676,14 @@ fn lease_lets_only_its_holder_through() {
     let lease = gate.lease(&a, "workflow").expect("free panel");
     assert!(gate.lease(&a, "lain").is_none(), "one holder at a time");
     assert!(gate.reserve(&a).is_none(), "the app does not take a held panel either");
-    assert_eq!(gate.status(&a).agent.as_deref(), Some("workflow"));
+    assert_eq!(gate.status(&a, &a).agent.as_deref(), Some("workflow"));
     assert_eq!(code(gate.call_held(&fake, "workflow", lease.id(), "snapshot", Some(&a), &json!({}))), "ok");
     assert_eq!(code(gate.call(&fake, "lain", "snapshot", Some(&a), &json!({}))), "sibuk");
     // An outside agent that names itself after the holder still has no lease id.
     assert_eq!(code(gate.call(&fake, "workflow", "snapshot", Some(&a), &json!({}))), "sibuk");
     assert_eq!(code(gate.call_held(&fake, "workflow", lease.id() + 1, "snapshot", Some(&a), &json!({}))), "sibuk");
     drop(lease);
-    assert_eq!(gate.status(&a).agent, None);
+    assert_eq!(gate.status(&a, &a).agent, None);
     assert_eq!(code(gate.call(&fake, "lain", "snapshot", Some(&a), &json!({}))), "ok");
 }
 
@@ -692,4 +696,30 @@ fn leased_panel_refuses_others_at_once() {
     let at = std::time::Instant::now();
     assert_eq!(code(gate.call(&fake, "lain", "snapshot", Some(&a), &json!({}))), "sibuk");
     assert!(at.elapsed() < Duration::from_millis(500), "a held panel says busy at once, not after the patience");
+}
+
+#[test]
+fn stop_is_per_account_and_its_tabs_are_reserved_one_by_one() {
+    let (fake, gate, [a, b]) = fake("tabs");
+    let site = fake.data.borrow().tab(&b).unwrap().1.site.clone();
+    let second = fake.data.borrow_mut().add_tab(&a, &site).unwrap();
+    // Two agents work in two tabs of one account at once: the reservation is the tab's.
+    let hold = gate.claim(&a, &a, "satu", None, true, true).unwrap();
+    assert_eq!(code(gate.call(&fake, "dua", "snapshot", Some(&second), &json!({}))), "ok");
+    drop(hold);
+    let listed = gate.call(&fake, "x", "list_panels", None, &json!({})).unwrap();
+    assert_eq!((&listed["panels"][1]["account"], &listed["accounts"][0]["panels"]), (&json!(a), &json!([a, second])));
+    // Stop names the account and holds every tab of it, also one opened later; the other account goes on.
+    gate.stop(&a);
+    for panel in [&a, &second] {
+        assert_eq!(code(gate.call(&fake, "dua", "snapshot", Some(panel), &json!({}))), "dihentikan");
+        assert!(gate.status(panel, &a).stopped);
+    }
+    assert_eq!(code(gate.call(&fake, "dua", "snapshot", Some(&b), &json!({}))), "ok");
+    assert_eq!(code(gate.call(&fake, "dua", "open_tab", None, &json!({ "account": second, "site": site }))), "dihentikan", "no new tab around a Stop");
+    assert_eq!(code(gate.call(&fake, "dua", "close_tab", Some(&second), &json!({}))), "dihentikan");
+    gate.resume(&a);
+    assert_eq!(code(gate.call(&fake, "dua", "open_tab", None, &json!({ "account": second, "site": site }))), "ok", "any tab id names its account");
+    // The log names the account and the platform of the tab.
+    assert!(fake.log.borrow().iter().any(|e| e.account.starts_with("A · ") && e.account != "A · "));
 }
