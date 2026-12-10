@@ -1295,6 +1295,19 @@ const actions = {
     title: `Ganti nama: ${a.label}`, ok: 'Simpan', fields: [{ name: 'label', label: 'Nama baru', value: a.label, max: 60 }],
     submit: async v => { await invoke('rename_account', { id: a.id, label: v.label }); say('Nama diganti.'); },
   }),
+  // A tab of the account in this cell: shown here, the one it replaces stays alive and hidden (never loaded again).
+  tab: async (t, id, { from }) => {
+    if (!t || id === from) return;
+    if (ui.state.view.panels.includes(id)) return document.querySelector(`#grid .card[data-account="${id}"] [role="tab"][aria-selected="true"]`)?.focus();
+    entering.set(id, { start: -Infinity, offset: 0 }); // the cell stays where it is: no deal-in
+    ui.tabSlide = { account: t.account, from };
+    await setView(G.switchTab(ui.state.view, from, id));
+  },
+  'tab-out': async t => {
+    const next = ui.state.view.panels.find(p => t.tabs.includes(p));
+    await setView(G.popOut(ui.state.view, next, t.id, ui.state.maxInGrid), { glide: true });
+  },
+  'tab-in': t => setView(G.hide(ui.state.view, t.id), { glide: true }),
   'open-tab': a => {
     const sites = ui.state.sites.filter(s => !ui.state.accounts.some(o => o.account === a.account && o.site === s.id));
     if (!sites.length) return problem('Semua platform sudah terbuka di akun ini. Tambah platform dulu.');
@@ -1302,7 +1315,13 @@ const actions = {
       title: `Buka platform lain: ${a.label}`, ok: 'Buka',
       text: 'Tab baru memakai sesi login akun ini, jadi cukup login sekali bila platformnya memakai akun yang sama.',
       fields: [{ name: 'site', label: 'Platform', options: sites.map(s => ({ value: s.id, label: s.name })) }],
-      submit: async v => { await invoke('open_tab', { id: a.id, site: v.site }); say('Tab dibuka di akun ini.'); },
+      submit: async v => {
+        const id = await invoke('open_tab', { id: a.id, site: v.site });
+        await refresh();
+        // Opened from a panel: the new tab shows in that cell at once.
+        if (ui.state.view.panels.includes(a.id)) await actions.tab(account(id), id, { from: a.id });
+        say('Tab dibuka di akun ini.');
+      },
     });
   },
   'close-tab': a => ask({
@@ -1439,7 +1458,8 @@ function onContextMenu(event) {
   event.preventDefault();
   const row = event.target.closest?.('#accounts li[data-account]');
   const card = event.target.closest?.('#grid .card[data-account]');
-  const id = row?.dataset.account ?? card?.dataset.account;
+  const tab = event.target.closest?.('.tabs [role="tab"]');
+  const id = tab?.dataset.id ?? row?.dataset.account ?? card?.dataset.account;
   if (!id || !account(id)) {
     if (ui.menu) closeMenu();
     return;

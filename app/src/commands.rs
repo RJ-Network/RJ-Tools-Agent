@@ -1168,12 +1168,14 @@ pub struct Rect {
 pub async fn place_panels(app: AppHandle, shared: State<'_, Shared>, places: HashMap<String, Rect>) -> R<()> {
     let _ops = panels::exclusive(&shared.ops);
     let mut errors = vec![];
-    let grid = lock(&shared.store).state.view.panels.clone();
+    // The grid's tabs, and the other tabs of the accounts in it: switching tabs must leave those usable too.
+    let grid = panels::grid_tabs(&lock(&shared.store).state);
     let off: Vec<(String, bool)> = lock(&shared.live)
         .panels
         .iter()
-        // A grid panel that is hidden without being parked (just restored or opened below the fold) is parked too:
-        // the engine holds back the input of a hidden panel, so an agent or a mirrored action would do nothing in it.
+        // A grid panel that is hidden without being parked (just restored, opened below the fold, or a tab switched
+        // away from) is parked too: the engine holds back the input of a hidden panel, so an agent or a mirrored
+        // action would do nothing in it. Parking moves it, it never loads the page again.
         .filter(|(id, p)| p.ready && (p.visible || p.parked || grid.contains(*id)) && !places.contains_key(*id))
         .map(|(id, p)| (id.clone(), p.parked))
         .collect();
