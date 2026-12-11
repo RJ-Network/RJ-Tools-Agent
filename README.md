@@ -1,41 +1,50 @@
 # RJ Tools Agent
 
+[![Lisensi: MIT](https://img.shields.io/badge/lisensi-MIT-blue.svg)](LICENSE)
+![Platform: Windows 11](https://img.shields.io/badge/platform-Windows%2011-0078D4.svg)
+![Status: eksperimental](https://img.shields.io/badge/status-eksperimental-orange.svg)
+
 Banyak akun situs web berdampingan dalam satu jendela Windows, tiap akun dengan profil browser sendiri, dan bisa dikendalikan oleh agent AI lewat [MCP](https://modelcontextprotocol.io).
 
-Dibangun dengan Rust, [Tauri 2](https://tauri.app), dan WebView2. Antarmuka memakai React dan Vite. Bahasa antarmuka: Indonesia.
-
-> **Status: eksperimental.** Belum ada rilis. Format data dan perintah agent masih bisa berubah tanpa pemberitahuan.
+> **Status: eksperimental.** Belum ada rilis. Format data dan perintah agent masih bisa berubah tanpa pemberitahuan. Baca [Peringatan keamanan](#peringatan-keamanan) sebelum memakai akun sungguhan.
 
 ## Daftar isi
 
-- [Peringatan keamanan](#peringatan-keamanan)
+- [Tentang proyek](#tentang-proyek)
 - [Fitur](#fitur)
+- [Peringatan keamanan](#peringatan-keamanan)
 - [Persyaratan](#persyaratan)
-- [Mulai cepat](#mulai-cepat)
+- [Instalasi dan mulai cepat](#instalasi-dan-mulai-cepat)
+- [Penggunaan](#penggunaan)
+  - [Menyambungkan agent AI](#menyambungkan-agent-ai)
+  - [Agent bawaan](#agent-bawaan)
 - [Versi Android](#versi-android)
-- [Menyambungkan agent AI](#menyambungkan-agent-ai)
-- [Agent bawaan](#agent-bawaan)
 - [Arsitektur](#arsitektur)
+- [Struktur proyek](#struktur-proyek)
 - [Modul situs](#modul-situs)
 - [Pengujian](#pengujian)
 - [Berkontribusi](#berkontribusi)
+- [Keamanan](#keamanan)
 - [Peta jalan](#peta-jalan)
 - [Lisensi](#lisensi)
 
-## Peringatan keamanan
+## Tentang proyek
 
-Baca ini sebelum memakai RJ Tools dengan akun sungguhan.
+RJ Tools Agent adalah aplikasi desktop untuk orang yang mengelola banyak akun di banyak situs. Setiap akun dibuka di panelnya sendiri dengan profil browser terpisah, jadi login tidak saling tercampur, dan beberapa panel bisa tampil berdampingan dalam satu jendela.
 
-- **Agent punya akses penuh.** Tidak ada pendaftaran agent dan tidak ada izin per akun. Agent yang tersambung bisa membaca dan mengendalikan semua akun di semua situs: mengirim, memposting, membayar, menghapus, mengisi password, kode, dan kartu, serta menambah akun dan tab. Hanya logout dan hapus akun yang tertutup bagi agent: keduanya dilakukan Anda sendiri dari antarmuka.
-- **Program lokal apa pun di akun Windows Anda bisa tersambung.** Sambungan agent adalah named pipe lokal yang hanya menerima user Windows Anda dan menolak klien jarak jauh, tetapi tidak membedakan program. Nama agent di log hanya label dan tidak membuktikan apa pun.
-- **PC Anda ikut terbuka.** Agent bisa mengunggah file apa pun yang bisa Anda baca dan menyimpan unduhan ke folder di drive lokal (folder Startup Windows ditolak). Halaman web yang menipu agent bisa memanfaatkan ini.
-- Isi dan gambar halaman dikirim ke aplikasi agent dan bisa diteruskan ke penyedia model AI-nya.
-- Pengaman yang ada: tombol **Stop semua agent**, log perintah agent (disimpan 30 hari, tanpa isi ketikan), dan penolakan perintah halaman selama CAPTCHA yang dikenali tampil. Pengenalan CAPTCHA hanya mencakup beberapa penyedia.
-- **Jangan pakai akun penting.**
-- **Memakai alat ini di suatu situs bisa melanggar ketentuan situs itu**, misalnya larangan otomasi atau larangan banyak akun, dan akun Anda bisa dibatasi atau dinonaktifkan. Adanya modul untuk suatu situs bukan izin dari pemiliknya. Proyek ini tidak berafiliasi dengan situs mana pun.
-- Tidak ada jaminan apa pun, dan kode ini belum diaudit pihak independen.
+Di atas itu, akun bisa dikerjakan oleh agent AI dengan dua cara:
 
-Menemukan celah keamanan? Lihat [Melaporkan celah keamanan](#melaporkan-celah-keamanan).
+- **Agent dari luar** (misalnya Claude Desktop atau klien MCP lain) tersambung lewat `rj-mcp.exe`.
+- **Agent bawaan** di dalam aplikasi, memakai API key penyedia model milik Anda.
+
+Semua perintah agent melewati satu gerbang di dalam aplikasi, yang mencatatnya di Log agent dan bisa dihentikan kapan saja dengan **Stop semua agent**.
+
+| | |
+| --- | --- |
+| Teknologi | Rust, [Tauri 2](https://tauri.app), WebView2, React, Vite |
+| Platform | Windows 11 (utama) dan Android (tahap awal) |
+| Bahasa antarmuka | Indonesia |
+| Lisensi | [MIT](LICENSE) |
 
 ## Fitur
 
@@ -54,6 +63,21 @@ Alat dipilih dari dock di kiri (Ctrl+1 sampai Ctrl+8). Bilah status di bawah men
 
 Juga ada: **Kendali bersama** (satu panel Pemimpin, aksinya diikuti panel lain yang Sinkron), Mode gelap dan Mode terang, serta Pengaturan untuk folder unduhan dan folder data.
 
+## Peringatan keamanan
+
+Baca ini sebelum memakai RJ Tools dengan akun sungguhan.
+
+- **Agent punya akses penuh.** Tidak ada pendaftaran agent dan tidak ada izin per akun. Agent yang tersambung bisa membaca dan mengendalikan semua akun di semua situs: mengirim, memposting, membayar, menghapus, mengisi password, kode, dan kartu, serta menambah akun dan tab. Hanya logout dan hapus akun yang tertutup bagi agent: keduanya dilakukan Anda sendiri dari antarmuka.
+- **Program lokal apa pun di akun Windows Anda bisa tersambung.** Sambungan agent adalah named pipe lokal yang hanya menerima user Windows Anda dan menolak klien jarak jauh, tetapi tidak membedakan program. Nama agent di log hanya label dan tidak membuktikan apa pun.
+- **PC Anda ikut terbuka.** Agent bisa mengunggah file apa pun yang bisa Anda baca dan menyimpan unduhan ke folder di drive lokal (folder Startup Windows ditolak). Halaman web yang menipu agent bisa memanfaatkan ini.
+- Isi dan gambar halaman dikirim ke aplikasi agent dan bisa diteruskan ke penyedia model AI-nya.
+- Pengaman yang ada: tombol **Stop semua agent**, log perintah agent (disimpan 30 hari, tanpa isi ketikan), dan penolakan perintah halaman selama CAPTCHA yang dikenali tampil. Pengenalan CAPTCHA hanya mencakup beberapa penyedia.
+- **Jangan pakai akun penting.**
+- **Memakai alat ini di suatu situs bisa melanggar ketentuan situs itu**, misalnya larangan otomasi atau larangan banyak akun, dan akun Anda bisa dibatasi atau dinonaktifkan. Adanya modul untuk suatu situs bukan izin dari pemiliknya. Proyek ini tidak berafiliasi dengan situs mana pun.
+- Tidak ada jaminan apa pun, dan kode ini belum diaudit pihak independen.
+
+Menemukan celah keamanan? Lihat [Keamanan](#keamanan).
+
 ## Persyaratan
 
 | | |
@@ -63,7 +87,7 @@ Juga ada: **Kendali bersama** (satu panel Pemimpin, aksinya diikuti panel lain y
 | Rust | Toolchain MSVC (`x86_64-pc-windows-msvc`) lewat [rustup](https://rustup.rs). |
 | Node.js | `^20.19` atau `>=22.12`, untuk build antarmuka (syarat Vite 7) dan untuk menjalankan uji. |
 
-## Mulai cepat
+## Instalasi dan mulai cepat
 
 ```powershell
 git clone https://github.com/RJ-Network/RJ-Tools-Agent.git
@@ -97,6 +121,66 @@ node tests\server.js 8791
 ```
 
 Halaman ini cocok untuk mencoba agent tanpa menyentuh situs sungguhan.
+
+## Penggunaan
+
+Jalankan RJ Tools, tambah akun dari alat **Akun**, lalu pilih salah satu cara di bawah untuk memakai agent. Tanpa agent pun aplikasi bisa dipakai sebagai pengelola banyak akun.
+
+### Menyambungkan agent AI
+
+`rj-mcp.exe` adalah server MCP lewat stdio. Ia hanya menerjemahkan MCP ke pipe milik aplikasi dan tidak membuka port. Semua keputusan (Stop, CAPTCHA, antrean, log) dibuat di dalam aplikasi.
+
+1. Jalankan RJ Tools.
+2. Buka **Agent** di dock kiri. Di sana tertulis perintah lengkap dengan path `rj-mcp.exe` di komputer Anda.
+3. Daftarkan perintah itu di klien MCP Anda. Contoh untuk klien yang memakai format `mcpServers`:
+
+```json
+{
+  "mcpServers": {
+    "rj-tools": {
+      "command": "C:\\path\\ke\\RJ-Tools-Agent\\target\\release\\rj-mcp.exe",
+      "args": ["--agent", "claude"]
+    }
+  }
+}
+```
+
+`--agent` hanya label yang muncul di Log agent. Nama `bawaan` milik agent bawaan aplikasi dan ditolak bila dipakai agent dari luar.
+
+#### Perintah yang tersedia
+
+| Kelompok | Perintah |
+| --- | --- |
+| Membaca | `list_panels`, `snapshot`, `screenshot`, `wait_for`, `media_info` |
+| Berinteraksi | `click`, `type`, `press`, `navigate`, `upload_file`, `download` |
+| Panel | `set_view`, `sleep_panel`, `wake_panel`, `close_panel`, `panel_action` |
+| Akun | `add_account`, `open_tab` (platform lain di sesi akun yang sama), `close_tab`. Logout dan hapus akun tidak tersedia bagi agent: permintaan itu dijawab `hanya_user`. |
+| Kategori | `add_category`, `rename_category`, `delete_category`, `set_category` |
+| Bahan | `list_materials` (nama dan jenis), `get_material` (isi teks, atau path file untuk `upload_file`) |
+| Tugas | `take_task` (ambil tugas tertua di antrean), `finish_task` (lapor selesai atau gagal). Hanya agent yang mengambil tugas yang bisa melaporkannya. |
+| Banyak panel | `batch`: satu aksi di banyak panel. Tiap panel tetap lewat aturan yang sama dengan perintah tunggal. |
+
+Daftar ini dipegang `TOOLS` di [`core/src/gate.rs`](core/src/gate.rs). Tidak ada perintah untuk cookie, storage, atau menjalankan skrip bebas. `press` hanya menerima tombol tanpa modifier (lihat `KEYS` di file yang sama).
+
+Kode hasil di Log agent (`ok`, `mulai`, `perlu_user`, `dihentikan`, `tidur`, dan lainnya) didefinisikan di `Reason` di file yang sama.
+
+### Agent bawaan
+
+Tanpa klien MCP pun, RJ Tools punya agent sendiri. Tekan **Obrolan agent** di kanan atas alat mana pun, lalu tulis perintah, misalnya "Daftar panel yang hidup". Agent bawaan juga mengambil tugas dari **Tugas → Antrean** sendiri, satu per satu, selama API key-nya diatur.
+
+1. Buka **Pengaturan agent** (dari menu ⋯ panel obrolan, atau palet perintah `Ctrl K`).
+2. Pilih penyedia:
+   - **Anthropic**: alamat dasar boleh kosong. Model bawaan `claude-sonnet-5-5`.
+   - **Kompatibel OpenAI**: isi alamat dasar sampai `/v1`, misalnya `https://api.penyedia.com/v1`. Alamat harus `https://`; `http://` hanya untuk `127.0.0.1` atau `localhost` (model lokal).
+3. Isi **API key** dan **Batas langkah** (1–200, bawaan 40), lalu Simpan.
+
+Hal yang perlu diketahui:
+
+- **Biaya.** Setiap perintah dan setiap tugas memakai kuota API berbayar dari akun penyedia Anda. Satu perintah bisa berisi banyak langkah; batas langkah menjaga biayanya.
+- **API key terenkripsi.** Key disimpan di `settings.json` hanya dalam bentuk terenkripsi Windows DPAPI (terikat ke akun Windows Anda), tidak pernah ditampilkan lagi, tidak masuk Log agent, dan dihapus dari pesan galat penyedia.
+- **Aturan yang sama.** Agent bawaan memakai gerbang yang sama dengan agent MCP: tercatat sebagai `bawaan` di Log agent, tidak bisa logout atau menghapus akun, dan berhenti pada CAPTCHA (`perlu_user`). Batas tiap platform belum ditegakkan untuk agent mana pun (lihat [Modul situs](#modul-situs)).
+- **Stop.** **Stop semua agent** juga menghentikan agent bawaan sebelum langkah berikutnya. Tombol **Stop** di panel obrolan menghentikan jalan obrolan saja.
+- Isi halaman yang dibaca agent dikirim ke penyedia dan ditandai sebagai data tak tepercaya, bukan perintah.
 
 ## Versi Android
 
@@ -139,62 +223,6 @@ Uji panel di HP: buka RJ Tools di HP yang tersambung (tepat satu HP di `adb devi
 bash tests/hp/panel.sh
 ```
 
-## Menyambungkan agent AI
-
-`rj-mcp.exe` adalah server MCP lewat stdio. Ia hanya menerjemahkan MCP ke pipe milik aplikasi dan tidak membuka port. Semua keputusan (Stop, CAPTCHA, antrean, log) dibuat di dalam aplikasi.
-
-1. Jalankan RJ Tools.
-2. Buka **Agent** di dock kiri. Di sana tertulis perintah lengkap dengan path `rj-mcp.exe` di komputer Anda.
-3. Daftarkan perintah itu di klien MCP Anda. Contoh untuk klien yang memakai format `mcpServers`:
-
-```json
-{
-  "mcpServers": {
-    "rj-tools": {
-      "command": "C:\\path\\ke\\RJ-Tools-Agent\\target\\release\\rj-mcp.exe",
-      "args": ["--agent", "claude"]
-    }
-  }
-}
-```
-
-`--agent` hanya label yang muncul di Log agent. Nama `bawaan` milik agent bawaan aplikasi dan ditolak bila dipakai agent dari luar.
-
-### Perintah yang tersedia
-
-| Kelompok | Perintah |
-| --- | --- |
-| Membaca | `list_panels`, `snapshot`, `screenshot`, `wait_for`, `media_info` |
-| Berinteraksi | `click`, `type`, `press`, `navigate`, `upload_file`, `download` |
-| Panel | `set_view`, `sleep_panel`, `wake_panel`, `close_panel`, `panel_action` |
-| Akun | `add_account`, `open_tab` (platform lain di sesi akun yang sama), `close_tab`. Logout dan hapus akun tidak tersedia bagi agent: permintaan itu dijawab `hanya_user`. |
-| Kategori | `add_category`, `rename_category`, `delete_category`, `set_category` |
-| Bahan | `list_materials` (nama dan jenis), `get_material` (isi teks, atau path file untuk `upload_file`) |
-| Tugas | `take_task` (ambil tugas tertua di antrean), `finish_task` (lapor selesai atau gagal). Hanya agent yang mengambil tugas yang bisa melaporkannya. |
-| Banyak panel | `batch`: satu aksi di banyak panel. Tiap panel tetap lewat aturan yang sama dengan perintah tunggal. |
-
-Daftar ini dipegang `TOOLS` di [`core/src/gate.rs`](core/src/gate.rs). Tidak ada perintah untuk cookie, storage, atau menjalankan skrip bebas. `press` hanya menerima tombol tanpa modifier (lihat `KEYS` di file yang sama).
-
-Kode hasil di Log agent (`ok`, `mulai`, `perlu_user`, `dihentikan`, `tidur`, dan lainnya) didefinisikan di `Reason` di file yang sama.
-
-## Agent bawaan
-
-Tanpa klien MCP pun, RJ Tools punya agent sendiri. Tekan **Obrolan agent** di kanan atas alat mana pun, lalu tulis perintah, misalnya "Daftar panel yang hidup". Agent bawaan juga mengambil tugas dari **Tugas → Antrean** sendiri, satu per satu, selama API key-nya diatur.
-
-1. Buka **Pengaturan agent** (dari menu ⋯ panel obrolan, atau palet perintah `Ctrl K`).
-2. Pilih penyedia:
-   - **Anthropic**: alamat dasar boleh kosong. Model bawaan `claude-sonnet-5-5`.
-   - **Kompatibel OpenAI**: isi alamat dasar sampai `/v1`, misalnya `https://api.penyedia.com/v1`. Alamat harus `https://`; `http://` hanya untuk `127.0.0.1` atau `localhost` (model lokal).
-3. Isi **API key** dan **Batas langkah** (1–200, bawaan 40), lalu Simpan.
-
-Hal yang perlu diketahui:
-
-- **Biaya.** Setiap perintah dan setiap tugas memakai kuota API berbayar dari akun penyedia Anda. Satu perintah bisa berisi banyak langkah; batas langkah menjaga biayanya.
-- **API key terenkripsi.** Key disimpan di `settings.json` hanya dalam bentuk terenkripsi Windows DPAPI (terikat ke akun Windows Anda), tidak pernah ditampilkan lagi, tidak masuk Log agent, dan dihapus dari pesan galat penyedia.
-- **Aturan yang sama.** Agent bawaan memakai gerbang yang sama dengan agent MCP: tercatat sebagai `bawaan` di Log agent, tidak bisa logout atau menghapus akun, dan berhenti pada CAPTCHA (`perlu_user`). Batas tiap platform belum ditegakkan untuk agent mana pun (lihat [Modul situs](#modul-situs)).
-- **Stop.** **Stop semua agent** juga menghentikan agent bawaan sebelum langkah berikutnya. Tombol **Stop** di panel obrolan menghentikan jalan obrolan saja.
-- Isi halaman yang dibaca agent dikirim ke penyedia dan ditandai sebagai data tak tepercaya, bukan perintah.
-
 ## Arsitektur
 
 ```text
@@ -204,17 +232,49 @@ klien MCP ──stdio──▶ rj-mcp.exe ──named pipe──▶ rj-tools.exe
                                                  └─ antarmuka React (app/web) di jendela utama
 ```
 
+Panel web adalah jendela WebView2 asli yang tampil di atas HTML. Karena itu antarmuka tidak bisa menaruh menu atau dialog di atas panel; selama dialog terbuka, panel diganti gambar diam.
+
+Letak tiap bagian ada di [Struktur proyek](#struktur-proyek).
+
+## Struktur proyek
+
+```text
+RJ-Tools-Agent/
+├─ core/                 Library rj-core: logika tanpa Tauri, dan hampir semua uji unit
+│  └─ src/
+│     ├─ gate.rs         Gerbang agent: satu-satunya tempat keputusan
+│     ├─ policy.rs       Aturan alamat, path, dan nama file
+│     ├─ store.rs        Penyimpanan state (akun, tab, tugas, bahan, jadwal)
+│     ├─ agent_llm/      Loop agent bawaan (Anthropic dan kompatibel OpenAI)
+│     ├─ mcp/            Definisi alat MCP dan perintah batch
+│     └─ workflow/       Workflow: validasi, rencana, dan jalannya
+├─ app/                  Aplikasi rj-tools (Tauri 2)
+│  ├─ src/               Kode Rust: panel, pipe agent, perintah antarmuka, pengaturan
+│  ├─ web/               Sumber antarmuka React (Vite)
+│  ├─ ui/                Hasil build antarmuka yang dibenamkan ke exe
+│  └─ capabilities/      Izin perintah Tauri untuk jendela utama
+├─ adapters/mcp/         rj-mcp: server MCP stdio yang meneruskan ke aplikasi
+├─ plugins/rj-panels/    Plugin Android (Kotlin) untuk panel WebView
+├─ modules/              Modul situs (sites/*/manifest.json) dan daftarnya (registry.rs)
+├─ tests/                Uji antarmuka (ui/), ujung-ke-ujung (e2e/), HP (hp/), halaman uji (pages/)
+├─ docs/                 Dokumen rancangan
+├─ .github/              CI, audit dependensi, dan Dependabot
+├─ RJ Tools.cmd          Build lalu jalankan aplikasi dengan satu klik
+└─ Halaman uji.cmd       Jalankan server halaman uji lokal
+```
+
 | Folder | Isi |
 | --- | --- |
-| [`core/`](core) | Library `rj-core` tanpa Tauri. Gerbang agent, penyimpanan akun, aturan alamat dan file, log agent, unduhan, pemuat modul situs. Semua uji unit ada di sini. |
+| [`core/`](core) | Library `rj-core` tanpa Tauri. Gerbang agent, penyimpanan akun, aturan alamat dan file, log agent, unduhan, pemuat modul situs, loop agent bawaan. Semua uji unit inti ada di sini. |
 | [`adapters/mcp/`](adapters/mcp) | `rj-mcp`: server MCP stdio yang ditulis tangan, tanpa SDK. |
-| [`app/src/`](app/src) | `rj-tools`: aplikasi Tauri. Panel, pipe agent, perintah antarmuka, Kendali bersama (`sync*.js`), impor cookie, penyimpanan password terenkripsi (`secret.rs`). |
+| [`app/src/`](app/src) | `rj-tools`: aplikasi Tauri. Panel, pipe agent, perintah antarmuka, Kendali bersama (`sync*.js`), impor cookie, penyimpanan password terenkripsi (`secret.rs`), pengaturan (`settings.rs`). |
 | [`app/web/`](app/web) | Antarmuka React. `vite build` menulis ke `app/ui/`. |
-| [`app/ui/`](app/ui) | Folder yang dibenamkan ke exe. Hanya `grid.js` yang ada di git; sisanya hasil build. |
+| [`app/ui/`](app/ui) | Folder yang dibenamkan ke exe. Hanya `grid.js` dan `accounts.js` yang ada di git; sisanya hasil build. |
+| [`plugins/rj-panels/`](plugins/rj-panels) | Plugin Tauri untuk panel akun di Android. |
 | [`modules/`](modules) | Modul situs (`sites/*/manifest.json`) dan daftarnya (`registry.rs`). |
-| [`tests/`](tests) | Uji antarmuka (Node), uji ujung-ke-ujung, server dan halaman uji. |
+| [`tests/`](tests) | Uji antarmuka (Node), uji ujung-ke-ujung, uji HP, server dan halaman uji. |
 
-Panel web adalah jendela WebView2 asli yang tampil di atas HTML. Karena itu antarmuka tidak bisa menaruh menu atau dialog di atas panel; selama dialog terbuka, panel diganti gambar diam.
+Data aplikasi tidak disimpan di repositori. Akun, profil browser, dan log agent ada di `%LOCALAPPDATA%\RJTools` (atau folder data yang Anda pilih), dan `settings.json` selalu di `%LOCALAPPDATA%\RJTools`.
 
 ## Modul situs
 
@@ -295,9 +355,11 @@ Kebiasaan di repositori ini:
 - **Dependensi** baru perlu alasan di pull request. Beberapa versi sengaja dikunci (`=x.y.z` di `app/Cargo.toml`).
 - Sebelum mengirim pull request, jalankan semua perintah di [Pengujian](#pengujian) yang menyentuh bagian yang Anda ubah.
 
-### Melaporkan celah keamanan
+## Keamanan
 
 Jangan laporkan celah keamanan lewat issue publik. Pakai **Report a vulnerability** di tab Security repositori GitHub ini.
+
+Risiko yang sudah diketahui dijelaskan di [Peringatan keamanan](#peringatan-keamanan).
 
 ## Peta jalan
 
