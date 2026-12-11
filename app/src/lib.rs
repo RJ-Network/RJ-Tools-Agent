@@ -172,6 +172,10 @@ pub fn run() {
         std::env::remove_var(name);
     }
     let boot = boot_dir();
+    // Before anything reads it: a broken settings file is not "no settings" (see `settings::read`).
+    if let Err(broken) = settings::read(&boot) {
+        fail(&broken);
+    }
     let (data, moved) = data_dir(&boot);
     let settings = settings::load(&boot);
     let sites = rj_core::sites::load(registry::SITES).unwrap_or_else(|e| fail(&e));

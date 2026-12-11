@@ -1845,6 +1845,7 @@ b", "a.example.org", ""),
         s.delete_material(&list).unwrap();
     }
 
+    #[cfg(windows)] // Windows paths and drives: nothing to check on another system
     #[test]
     fn module_records_need_a_dated_terms_check_for_agent_access() {
         let mut s = State::default();

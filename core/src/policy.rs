@@ -471,6 +471,7 @@ mod tests {
 
     /// Mapped drives and symlinks to a share cannot be made here without changing Windows (a network
     /// mapping) or admin rights, so the two decisions that stop them are checked on their inputs.
+    #[cfg(windows)] // Windows paths and drives: nothing to check on another system
     #[test]
     fn a_mapped_drive_or_a_link_to_a_server_is_not_local() {
         let mapped = |letter: u8| letter == b'Z';
@@ -505,6 +506,7 @@ mod tests {
     }
 
     /// A link whose target is missing does not "exist", yet writing to its name writes where it leads.
+    #[cfg(windows)] // Windows paths and drives: nothing to check on another system
     #[test]
     fn a_dangling_link_is_not_a_free_name() {
         let dir = std::env::temp_dir().join(format!("rj-core-dangling-{}", std::process::id()));

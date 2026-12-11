@@ -75,8 +75,29 @@ pub fn agent_config(boot: &Path) -> Result<rj_core::agent_llm::Config, String> {
     Ok(Config { kind, base_url: agent.base_url, model: agent.model, key, max_steps: agent.max_steps })
 }
 
+/// The file as it is. `Ok(None)`: there is none yet. `Err`: one is there but cannot be read as settings.
+/// A broken file must not pass for "no settings": the app would start in the fixed folder, away from the user's
+/// data, and the next save would write over the pointer to the data folder and the API key.
+pub fn read(boot: &Path) -> Result<Option<Settings>, String> {
+    let file = boot.join(FILE);
+    let broken = |why: String| {
+        format!(
+            "Berkas pengaturan rusak atau tidak bisa dibaca: {} ({why}). Berkas itu tidak diubah. Perbaiki isinya, atau ganti namanya untuk memakai pengaturan bawaan (folder data kembali ke {}, API key agent harus diisi lagi).",
+            file.display(),
+            boot.display()
+        )
+    };
+    match std::fs::read_to_string(&file) {
+        Ok(text) => serde_json::from_str(&text).map(Some).map_err(|e| broken(e.to_string())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(broken(e.to_string())),
+    }
+}
+
+/// The settings, or the defaults when there are none. The start refuses a broken file (see `read`), so the
+/// defaults are not taken for one there; a file that breaks later is never written over by `update`.
 pub fn load(boot: &Path) -> Settings {
-    std::fs::read_to_string(boot.join(FILE)).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
+    read(boot).ok().flatten().unwrap_or_default()
 }
 
 static WRITING: Mutex<()> = Mutex::new(());
@@ -84,13 +105,19 @@ static WRITING: Mutex<()> = Mutex::new(());
 /// Read, change and write back, one at a time: two commands must not lose each other's change.
 pub fn update(boot: &Path, change: impl FnOnce(&mut Settings)) -> Result<Settings, String> {
     let _one = WRITING.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let mut settings = load(boot);
+    // A broken file is left as it is: defaults written over it would drop the data folder pointer and the key.
+    let mut settings = read(boot)?.unwrap_or_default();
     change(&mut settings);
     std::fs::create_dir_all(boot).map_err(|e| e.to_string())?;
     let (file, temp) = (boot.join(FILE), boot.join(format!("{FILE}.tmp")));
     let text = serde_json::to_string_pretty(&settings).map_err(|e| e.to_string())?;
-    // Written whole and renamed: a crash leaves the old file, never half of a new one.
-    std::fs::write(&temp, text).and_then(|()| std::fs::rename(&temp, &file)).map_err(|e| format!("Pengaturan tidak bisa disimpan: {e}"))?;
+    // Written whole, flushed to the disk and renamed: a crash or power cut leaves the old file, never half of a new one.
+    let written = std::fs::File::create(&temp).and_then(|mut out| {
+        use std::io::Write;
+        out.write_all(text.as_bytes())?;
+        out.sync_all()
+    });
+    written.and_then(|()| std::fs::rename(&temp, &file)).map_err(|e| format!("Pengaturan tidak bisa disimpan: {e}"))?;
     Ok(settings)
 }
 
@@ -267,6 +294,21 @@ mod tests {
         let after = update(&boot, |s| s.move_data_to = Some("D:\\b".into())).unwrap();
         assert_eq!(after.download_dir, Some(PathBuf::from("D:\\a")));
         assert_eq!(load(&boot).move_data_to, Some(PathBuf::from("D:\\b")));
+        let _ = std::fs::remove_dir_all(&boot);
+    }
+
+    #[test]
+    fn a_broken_file_is_an_error_and_is_never_written_over() {
+        let boot = temp("broken");
+        assert!(read(&boot).ok().unwrap().is_none(), "no file yet is not an error");
+        update(&boot, |s| s.data_dir = Some("D:\\data".into())).unwrap();
+        assert_eq!(read(&boot).ok().flatten().unwrap().data_dir, Some(PathBuf::from("D:\\data")));
+        // Half a file, as a crash of another program or a bad edit leaves it.
+        let half = "{\"data_dir\": \"D:\\\\da";
+        std::fs::write(boot.join(FILE), half).unwrap();
+        assert!(read(&boot).err().unwrap().contains(FILE)); // Settings has no Debug: it holds the key
+        assert!(update(&boot, |s| s.download_dir = Some("D:\\a".into())).is_err());
+        assert_eq!(std::fs::read_to_string(boot.join(FILE)).unwrap(), half, "the broken file stays for the user to mend");
         let _ = std::fs::remove_dir_all(&boot);
     }
 

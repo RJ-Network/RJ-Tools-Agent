@@ -1,0 +1,19 @@
+# Weekly pull requests for outdated dependencies. Versions pinned with "=" in app/Cargo.toml are pinned on
+# purpose: read the reason in the file before merging an update of one.
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+  - package-ecosystem: npm
+    directory: /app/web
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
