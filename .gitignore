@@ -4,6 +4,9 @@
 !*/
 
 !/.gitignore
+!/.github/workflows/ci.yml
+!/.github/workflows/audit.yml
+!/.github/dependabot.yml
 !/README.md
 !/LICENSE
 !/Cargo.toml

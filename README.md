@@ -26,7 +26,7 @@ Dibangun dengan Rust, [Tauri 2](https://tauri.app), dan WebView2. Antarmuka mema
 
 Baca ini sebelum memakai RJ Tools dengan akun sungguhan.
 
-- **Agent punya akses penuh.** Tidak ada pendaftaran agent dan tidak ada izin per akun. Agent yang tersambung bisa membaca dan mengendalikan semua akun di semua situs: mengirim, memposting, membayar, menghapus, mengisi password, kode, dan kartu, serta menambah, logout, dan menghapus akun.
+- **Agent punya akses penuh.** Tidak ada pendaftaran agent dan tidak ada izin per akun. Agent yang tersambung bisa membaca dan mengendalikan semua akun di semua situs: mengirim, memposting, membayar, menghapus, mengisi password, kode, dan kartu, serta menambah akun dan tab. Hanya logout dan hapus akun yang tertutup bagi agent: keduanya dilakukan Anda sendiri dari antarmuka.
 - **Program lokal apa pun di akun Windows Anda bisa tersambung.** Sambungan agent adalah named pipe lokal yang hanya menerima user Windows Anda dan menolak klien jarak jauh, tetapi tidak membedakan program. Nama agent di log hanya label dan tidak membuktikan apa pun.
 - **PC Anda ikut terbuka.** Agent bisa mengunggah file apa pun yang bisa Anda baca dan menyimpan unduhan ke folder di drive lokal (folder Startup Windows ditolak). Halaman web yang menipu agent bisa memanfaatkan ini.
 - Isi dan gambar halaman dikirim ke aplikasi agent dan bisa diteruskan ke penyedia model AI-nya.
@@ -158,7 +158,7 @@ bash tests/hp/panel.sh
 }
 ```
 
-`--agent` hanya label yang muncul di Log agent.
+`--agent` hanya label yang muncul di Log agent. Nama `bawaan` milik agent bawaan aplikasi dan ditolak bila dipakai agent dari luar.
 
 ### Perintah yang tersedia
 
@@ -167,7 +167,7 @@ bash tests/hp/panel.sh
 | Membaca | `list_panels`, `snapshot`, `screenshot`, `wait_for`, `media_info` |
 | Berinteraksi | `click`, `type`, `press`, `navigate`, `upload_file`, `download` |
 | Panel | `set_view`, `sleep_panel`, `wake_panel`, `close_panel`, `panel_action` |
-| Akun | `add_account`, `delete_account`, `logout_account` |
+| Akun | `add_account`, `open_tab` (platform lain di sesi akun yang sama), `close_tab`. Logout dan hapus akun tidak tersedia bagi agent: permintaan itu dijawab `hanya_user`. |
 | Kategori | `add_category`, `rename_category`, `delete_category`, `set_category` |
 | Bahan | `list_materials` (nama dan jenis), `get_material` (isi teks, atau path file untuk `upload_file`) |
 | Tugas | `take_task` (ambil tugas tertua di antrean), `finish_task` (lapor selesai atau gagal). Hanya agent yang mengambil tugas yang bisa melaporkannya. |
@@ -191,7 +191,7 @@ Hal yang perlu diketahui:
 
 - **Biaya.** Setiap perintah dan setiap tugas memakai kuota API berbayar dari akun penyedia Anda. Satu perintah bisa berisi banyak langkah; batas langkah menjaga biayanya.
 - **API key terenkripsi.** Key disimpan di `settings.json` hanya dalam bentuk terenkripsi Windows DPAPI (terikat ke akun Windows Anda), tidak pernah ditampilkan lagi, tidak masuk Log agent, dan dihapus dari pesan galat penyedia.
-- **Aturan yang sama.** Agent bawaan memakai gerbang yang sama dengan agent MCP: tercatat sebagai `bawaan` di Log agent, tunduk pada batas tiap platform, dan berhenti pada CAPTCHA (`perlu_user`).
+- **Aturan yang sama.** Agent bawaan memakai gerbang yang sama dengan agent MCP: tercatat sebagai `bawaan` di Log agent, tidak bisa logout atau menghapus akun, dan berhenti pada CAPTCHA (`perlu_user`). Batas tiap platform belum ditegakkan untuk agent mana pun (lihat [Modul situs](#modul-situs)).
 - **Stop.** **Stop semua agent** juga menghentikan agent bawaan sebelum langkah berikutnya. Tombol **Stop** di panel obrolan menghentikan jalan obrolan saja.
 - Isi halaman yang dibaca agent dikirim ke penyedia dan ditandai sebagai data tak tepercaya, bukan perintah.
 
@@ -260,8 +260,10 @@ Platform juga bisa ditambah dari Platform di aplikasi tanpa menyentuh kode.
 cargo test -p rj-core --locked
 
 # Uji logika antarmuka (grid dan perekam Kendali bersama)
-node --test tests/ui/
+node --test (Get-ChildItem tests/ui/*.test.mjs)
 ```
+
+Uji inti yang memeriksa path dan drive Windows hanya jalan di Windows; di sistem lain `cargo test -p rj-core` melewatinya. Setiap pull request diuji otomatis di Windows oleh [`.github/workflows/ci.yml`](.github/workflows/ci.yml), dan dependensi diperiksa tiap minggu oleh `audit.yml` dan Dependabot.
 
 Uji ujung-ke-ujung menjalankan aplikasi sungguhan dengan folder data sementara, jadi aplikasi yang sedang Anda pakai tidak tersentuh. Aplikasinya harus di-build dengan fitur `e2e`:
 
@@ -304,7 +306,6 @@ RJ Tools menjadi aplikasi dengan banyak alat, dan panel akun menjadi salah satun
 Belum:
 
 1. Isian `loginDomains`, `terms`, `agentMax`, dan `uploadFolders` di Platform dipakai gate. Sekarang semuanya hanya catatan.
-2. Obrolan agent di dalam aplikasi. Perlu memilih penyedia model dan kunci API-nya.
 
 Versi Android (APK): panel akun sudah ada (lihat [Versi Android](#versi-android)). Berikutnya agent bawaan di HP.
 

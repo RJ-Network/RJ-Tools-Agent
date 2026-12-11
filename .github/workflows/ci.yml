@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    # Windows only: the app, the agent pipe and many of the core's path rules exist nowhere else.
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/web/package-lock.json
+      - uses: Swatinem/rust-cache@v2
+
+      # First: Tauri embeds app/ui into the exe, so the Rust build needs it.
+      - name: Build antarmuka
+        working-directory: app/web
+        run: |
+          npm ci
+          npm run build
+
+      - name: Uji logika antarmuka
+        shell: bash
+        run: node --test tests/ui/*.test.mjs
+
+      - name: Uji inti
+        run: cargo test -p rj-core --locked
+
+      - name: Uji aplikasi dan adapter MCP
+        run: cargo test -p rj-tools -p rj-mcp --locked
+
+      - name: Build dengan fitur e2e
+        run: cargo build -p rj-tools -p rj-mcp --features rj-tools/e2e --locked

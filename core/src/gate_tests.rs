@@ -215,6 +215,7 @@ fn every_tool_is_covered_by_these_lists() {
     assert_eq!(all, TOOLS);
 }
 
+#[cfg(windows)] // Windows paths and drives: nothing to check on another system
 #[test]
 fn any_caller_controls_every_account_and_the_app_without_registration_or_grant() {
     let (fake, gate, [a, b]) = fake("open");
@@ -243,6 +244,7 @@ fn any_caller_controls_every_account_and_the_app_without_registration_or_grant()
     assert!(managed.iter().all(|(id, command)| id.is_some() == command.needs_panel()));
 }
 
+#[cfg(windows)] // Windows paths and drives: nothing to check on another system
 #[test]
 fn what_is_still_refused_has_fixed_reason_codes_and_nothing_runs() {
     let (fake, gate, [a, ..]) = fake("forbidden");
@@ -285,6 +287,7 @@ fn what_is_still_refused_has_fixed_reason_codes_and_nothing_runs() {
     assert!(fake.ran.borrow().is_empty() && fake.managed.borrow().is_empty(), "a refused command reached the app");
 }
 
+#[cfg(windows)] // Windows paths and drives: nothing to check on another system
 #[test]
 fn a_captcha_stays_with_the_user_but_a_login_page_does_not() {
     let (fake, gate, [a, ..]) = fake("captcha");
@@ -457,6 +460,7 @@ fn only_so_many_counted_commands_run_at_once() {
     assert_eq!(gate.lock().running, 1);
 }
 
+#[cfg(windows)] // Windows paths and drives: nothing to check on another system
 #[test]
 fn every_call_is_logged_without_arguments_and_no_log_means_no_action() {
     let (fake, gate, [a, ..]) = fake("log");
@@ -491,6 +495,7 @@ fn every_call_is_logged_without_arguments_and_no_log_means_no_action() {
     assert!(fake.ran.borrow().is_empty() && fake.managed.borrow().is_empty(), "acted without a log");
 }
 
+#[cfg(windows)] // Windows paths and drives: nothing to check on another system
 #[test]
 fn paths_handed_to_the_engine_have_no_verbatim_prefix_and_may_be_any_folder() {
     // WebView2 fails a download whose target starts with the \\?\ prefix of a resolved path.
@@ -533,6 +538,20 @@ fn only_the_local_pipe_reaches_the_gate_and_a_bad_line_is_never_repeated() {
     assert!(!broken.to_string().contains("RAHASIA"));
 }
 
+/// The built-in agent's name is the app's own: a pipe caller with it would pass for it in the log and could
+/// report the tasks it took.
+#[test]
+fn the_built_in_agents_name_is_refused_from_the_pipe() {
+    let (fake, gate, _) = fake("nama-bawaan");
+    let line = json!({ "agent": crate::agent_llm::AGENT, "tool": "list_panels", "args": {} }).to_string();
+    let refused = protocol::serve(&gate, &fake, &Source::LocalPipe, &line);
+    assert_eq!(refused["denied"], "argumen_salah");
+    assert!(fake.log.borrow().is_empty(), "refused before the gate: nothing is logged under that name");
+    assert!(protocol::serve(&gate, &fake, &Source::InApp, &line)["ok"].is_object());
+    let other = json!({ "agent": "satu", "tool": "list_panels", "args": {} }).to_string();
+    assert!(protocol::serve(&gate, &fake, &Source::LocalPipe, &other)["ok"].is_object());
+}
+
 /// "Local first": a path on a server would send the Windows login hash there, or a file off this PC.
 /// Every address below is this PC itself, so even a failing build contacts no other host.
 #[test]
@@ -563,6 +582,7 @@ fn network_and_device_paths_are_refused_for_upload_and_download() {
 }
 
 /// A junction is a link the walk must follow: what reaches the engine names the real folder.
+#[cfg(windows)] // Windows paths and drives: nothing to check on another system
 #[test]
 fn links_in_a_path_are_resolved_before_it_reaches_the_engine() {
     let (fake, gate, [a, ..]) = fake("junction");
@@ -581,6 +601,7 @@ fn links_in_a_path_are_resolved_before_it_reaches_the_engine() {
 }
 
 /// The user chose to refuse exactly one place: the two Startup folders, whose files Windows runs at login.
+#[cfg(windows)] // Windows paths and drives: nothing to check on another system
 #[test]
 fn the_startup_folders_are_never_a_download_target_however_they_are_spelled() {
     let (fake, gate, [a, ..]) = fake("startup");

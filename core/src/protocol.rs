@@ -43,6 +43,10 @@ pub fn serve(gate: &Gate, host: &dyn Host, source: &Source, line: &str) -> Value
         return json!({ "denied": Reason::BadArgs.code(), "message": "Permintaan bukan JSON." });
     };
     let text = |key: &str| request[key].as_str().unwrap_or("");
+    // The built-in agent's name belongs to the app: from outside it would pass for it in the log and report its tasks.
+    if !matches!(source, Source::InApp) && text("agent") == crate::agent_llm::AGENT {
+        return reply(Err(Denial { reason: Reason::BadArgs, message: format!("Nama agent \"{}\" dipakai agent bawaan aplikasi. Pakai nama lain di --agent.", crate::agent_llm::AGENT) }));
+    }
     reply(gate.call(host, text("agent"), text("tool"), request["panel"].as_str(), &request["args"]))
 }
 
