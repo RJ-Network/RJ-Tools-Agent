@@ -106,6 +106,12 @@ impl Drop for Finished {
     }
 }
 
+/// Every client starts its own rj-mcp, often with the same `--agent` (all Claude Code sessions share one
+/// config). The process id tells them apart, so the gate keeps a panel for one session, not for all.
+fn session_name(agent: &str, pid: u32) -> String {
+    format!("{}-{pid}", agent.to_lowercase())
+}
+
 fn option(name: &str) -> Option<String> {
     std::env::args().skip_while(|a| a != name).nth(1)
 }
@@ -115,6 +121,7 @@ fn main() {
         eprintln!("usage: rj-mcp --agent <name> [--data-dir <folder>]");
         std::process::exit(2);
     };
+    let agent = session_name(&agent, std::process::id());
     // Without --data-dir: the folder the app uses, also after it was moved in Pengaturan.
     let data = option("--data-dir").map(PathBuf::from).or_else(|| std::env::var_os("LOCALAPPDATA").map(|l| rj_core::data_dir_of(&PathBuf::from(l).join("RJTools"))));
     let Some(data) = data else {
@@ -179,6 +186,13 @@ mod tests {
         assert!(before.len() == 1 && Arc::ptr_eq(&before[0], &all));
         assert_eq!(call("batch", json!({ "all": true })), None);
         assert_eq!(call("batch", json!({ "panels": ["a", "b"] })), Some(vec!["a".into(), "b".into()]));
+    }
+
+    #[test]
+    fn each_session_gets_its_own_plain_name() {
+        assert_eq!(super::session_name("Claude", 4312), "claude-4312");
+        assert_eq!(rj_core::gate::caller_name(&super::session_name("Claude", 4312)), "claude-4312");
+        assert_ne!(super::session_name("claude", 1), super::session_name("claude", 2));
     }
 
     #[test]

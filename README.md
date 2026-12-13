@@ -145,7 +145,9 @@ Jalankan RJ Tools, tambah akun dari alat **Akun**, lalu pilih salah satu cara di
 }
 ```
 
-`--agent` hanya label yang muncul di Log agent. Nama `bawaan` milik agent bawaan aplikasi dan ditolak bila dipakai agent dari luar.
+`--agent` adalah label di Log agent. `rj-mcp` mengecilkan hurufnya dan menambah nomor proses, misalnya `claude-4312`, supaya setiap sesi klien punya nama sendiri walau konfigurasinya sama. Nama `bawaan` milik agent bawaan aplikasi dan ditolak bila dipakai agent dari luar.
+
+**Beberapa agent sekaligus.** Satu panel menjalankan satu perintah dalam satu waktu. Sesudah perintahnya selesai, panel itu tetap dipegang agent yang sama selama 30 detik, supaya agent lain tidak menyela di antara `snapshot`, `click`, dan `type`. Agent lain yang mencoba panel itu langsung mendapat `sibuk`. Kolom `agent` di `list_panels` menunjukkan siapa yang memegang setiap panel, jadi agent lain bisa memilih panel yang bebas. Stop dari user langsung melepas pegangan itu. Tugas di antrean tetap dibagi satu per satu lewat `take_task`.
 
 #### Perintah yang tersedia
 

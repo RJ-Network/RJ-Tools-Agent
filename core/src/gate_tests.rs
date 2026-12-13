@@ -219,6 +219,7 @@ fn every_tool_is_covered_by_these_lists() {
 #[test]
 fn any_caller_controls_every_account_and_the_app_without_registration_or_grant() {
     let (fake, gate, [a, b]) = fake("open");
+    let gate = gate.keep(Duration::ZERO); // the agents here take turns on purpose
     for agent in ["siapa-saja", "lain"] {
         for account in [&a, &b] {
             for tool in PAGE_TOOLS.iter().chain(&APP_TOOLS) {
@@ -748,4 +749,35 @@ fn stop_is_per_account_and_its_tabs_are_reserved_one_by_one() {
     assert_eq!(code(gate.call(&fake, "dua", "open_tab", None, &json!({ "account": second, "site": site }))), "ok", "any tab id names its account");
     // The log names the account and the platform of the tab.
     assert!(fake.log.borrow().iter().any(|e| e.account.starts_with("A · ") && e.account != "A · "));
+}
+
+#[test]
+fn a_panel_stays_with_its_last_agent_for_a_while_and_stop_ends_that() {
+    let (fake, gate, [a, b]) = fake("keep");
+    let call = |agent: &str, panel: &str| code(gate.call(&fake, agent, "snapshot", Some(panel), &json!({})));
+    assert_eq!(call("satu", &a), "ok");
+    let at = std::time::Instant::now();
+    assert_eq!(call("dua", &a), "sibuk", "kept for the agent between its steps");
+    assert!(at.elapsed() < Duration::from_millis(500), "refused at once, so the caller picks another panel");
+    assert_eq!(call("satu", &a), "ok", "the same agent goes on");
+    assert_eq!(call("dua", &b), "ok", "another panel is free");
+    // App commands and the app itself are not kept from anyone.
+    assert_eq!(code(gate.call(&fake, "satu", "add_category", None, &json!({ "name": "Baru" }))), "ok");
+    assert_eq!(code(gate.call(&fake, "dua", "add_category", None, &json!({ "name": "Lain" }))), "ok");
+    assert!(gate.reserve(&a).is_some(), "the app may still put it to sleep");
+    let listed = gate.call(&fake, "dua", "list_panels", None, &json!({})).unwrap();
+    assert_eq!((&listed["panels"][0]["agent"], &listed["panels"][1]["agent"]), (&json!("satu"), &json!("dua")));
+    // The user's Stop ends what was kept.
+    gate.stop(&a);
+    gate.resume(&a);
+    assert_eq!(gate.kept_for(&a), None);
+    assert_eq!(call("dua", &a), "ok");
+    gate.stop_all();
+    gate.resume_all();
+    assert_eq!(call("satu", &a), "ok");
+    // After the time is up, anyone may take it.
+    let short = Gate::default().keep(Duration::from_millis(50));
+    assert_eq!(code(short.call(&fake, "satu", "snapshot", Some(&a), &json!({}))), "ok");
+    std::thread::sleep(Duration::from_millis(80));
+    assert_eq!(code(short.call(&fake, "dua", "snapshot", Some(&a), &json!({}))), "ok");
 }
