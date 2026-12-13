@@ -1193,6 +1193,11 @@ pub async fn place_panels(app: AppHandle, shared: State<'_, Shared>, places: Has
             (p.visible, p.parked) = (false, false);
         }
     }
+    // Read once per call, not per panel: it is an engine call too. A changed scale moves every panel again.
+    #[cfg(windows)]
+    let scale = tauri::Manager::get_window(&app, "main").map(|w| w.scale_factor()).transpose().map_err(engine)?.unwrap_or(1.0);
+    #[cfg(not(windows))]
+    let scale = 1.0; // unused: a phone panel is never cut
     for (id, r) in places {
         if lock(&shared.live).panels.get(&id).is_some_and(|p| p.asleep) || ![r.x, r.y, r.w, r.h].iter().all(|v| v.is_finite()) {
             continue;
@@ -1204,13 +1209,17 @@ pub async fn place_panels(app: AppHandle, shared: State<'_, Shared>, places: Has
                 continue;
             }
         };
+        // Scrolling sends every shown panel each frame, and every engine call waits for the UI thread: only what
+        // changed is sent. While scrolling that is the position alone, and the cut of the panels at the edge.
+        let bounds = [r.x, r.y, r.w.max(1.0), r.h.max(1.0), scale];
+        let before = lock(&shared.live).panels.get(&id).filter(|p| p.visible).and_then(|p| p.bounds);
         // A panel scrolled partly above or left of the window has a negative origin; its window is cut below.
-        view.set_position(LogicalPosition::new(r.x, r.y)).map_err(engine)?;
-        view.set_size(LogicalSize::new(r.w.max(1.0), r.h.max(1.0))).map_err(engine)?;
-        #[cfg(windows)]
-        let scale = view.window().scale_factor().map_err(engine)?;
-        #[cfg(not(windows))]
-        let scale = 1.0; // unused: a phone panel is never cut
+        if before.is_none_or(|b| (b[0], b[1], b[4]) != (bounds[0], bounds[1], scale)) {
+            view.set_position(LogicalPosition::new(bounds[0], bounds[1])).map_err(engine)?;
+        }
+        if before.is_none_or(|b| (b[2], b[3], b[4]) != (bounds[2], bounds[3], scale)) {
+            view.set_size(LogicalSize::new(bounds[2], bounds[3])).map_err(engine)?;
+        }
         let part = r.clip.filter(|c| c.iter().all(|v| v.is_finite()) && !(c[0] <= 0.5 && c[1] <= 0.5 && c[2] >= r.w - 0.5 && c[3] >= r.h - 0.5)).map(|c| {
             let px = |v: f64, max: f64| (v.clamp(0.0, max) * scale).round() as i32;
             [px(c[0], r.w), px(c[1], r.h), px(c[2], r.w), px(c[3], r.h)]
@@ -1221,9 +1230,11 @@ pub async fn place_panels(app: AppHandle, shared: State<'_, Shared>, places: Has
                 p.clip = part;
             }
         }
-        view.show().map_err(engine)?;
+        if before.is_none() {
+            view.show().map_err(engine)?;
+        }
         if let Some(p) = lock(&shared.live).panels.get_mut(&id) {
-            (p.visible, p.parked, p.last_shown) = (true, false, panels::now_ms());
+            (p.visible, p.parked, p.bounds, p.last_shown) = (true, false, Some(bounds), panels::now_ms());
         }
     }
     if errors.is_empty() {
