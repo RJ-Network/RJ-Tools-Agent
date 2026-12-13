@@ -23,6 +23,9 @@ use url::Url;
 pub const MAX_PARALLEL: usize = 8;
 /// How long a command waits for its turn on a panel before it is refused as busy.
 pub const QUEUE_LIMIT: Duration = Duration::from_secs(45);
+/// How long a panel stays with the agent that used it last, so another agent cannot step in between
+/// its snapshot, click and type. Any command of that agent renews it; Stop ends it.
+pub const KEEP: Duration = Duration::from_secs(30);
 
 /// Every tool that exists. There is none for cookies, storage, raw engine commands or free script.
 pub const TOOLS: [&str; 27] = [
@@ -86,7 +89,7 @@ impl Reason {
             Reason::NeedsUser => "Halaman menampilkan verifikasi (CAPTCHA). Hanya user yang boleh menyelesaikannya.",
             Reason::Asleep => "Panel sedang tidur. Pakai wake_panel.",
             Reason::NotOpen => "Panel belum dibuka. Masukkan ke grid dengan set_view, lalu tunggu statusnya siap.",
-            Reason::Busy => "Panel masih dipakai perintah lain dan giliran tidak datang. Perintah ini TIDAK dijalankan; coba lagi.",
+            Reason::Busy => "Panel masih dipakai perintah lain, atau dipegang agent lain (30 detik sejak perintah terakhirnya). Perintah ini TIDAK dijalankan; coba lagi nanti atau pakai panel lain (lihat `agent` di list_panels).",
             Reason::NoLog => "Log agent tidak bisa ditulis, jadi hasil tidak diberikan.",
             Reason::Failed => "Perintah gagal.",
             Reason::UserOnly => "Logout dan hapus akun hanya oleh user: minta user melakukannya dari UI. Tidak ada yang diubah.",
@@ -415,6 +418,8 @@ struct Inner {
     /// commands that carry that id get a turn there. A name is not enough, any caller may claim one.
     leased: HashMap<String, (String, u64)>,
     leases: u64,
+    /// Panel to the agent that used it last, when, and the Stop that ends it (see `KEEP`).
+    kept: HashMap<String, (String, Instant, String)>,
     stopped: HashSet<String>,
     /// "Stop all": also covers accounts added later and the app commands without a panel.
     all_stopped: bool,
@@ -434,11 +439,12 @@ pub struct Gate {
     freed: Condvar,
     limit: usize,
     patience: Duration,
+    keep: Duration,
 }
 
 impl Default for Gate {
     fn default() -> Self {
-        Gate { inner: Mutex::default(), freed: Condvar::new(), limit: MAX_PARALLEL, patience: QUEUE_LIMIT }
+        Gate { inner: Mutex::default(), freed: Condvar::new(), limit: MAX_PARALLEL, patience: QUEUE_LIMIT, keep: KEEP }
     }
 }
 
@@ -446,6 +452,8 @@ impl Default for Gate {
 pub struct Hold<'a> {
     gate: &'a Gate,
     account: String,
+    /// The agent the panel is kept for afterwards ("" for none).
+    agent: String,
     /// The Stop that ends it: the account of the panel's tab, or the app's.
     stop: String,
     counted: bool,
@@ -479,6 +487,9 @@ impl Drop for Hold<'_> {
         let mut inner = self.gate.lock();
         inner.busy.remove(&self.account);
         inner.running -= usize::from(self.counted);
+        if !self.agent.is_empty() {
+            inner.kept.insert(self.account.clone(), (self.agent.clone(), Instant::now(), self.stop.clone()));
+        }
         drop(inner);
         self.gate.freed.notify_all();
     }
@@ -505,6 +516,18 @@ impl Gate {
         Gate { inner: Mutex::new(Inner { stopped: stopped.into_iter().collect(), all_stopped, ..Inner::default() }), ..Gate::default() }
     }
 
+    /// Another time a panel stays with its last agent, for tests.
+    pub fn keep(mut self, keep: Duration) -> Gate {
+        self.keep = keep;
+        self
+    }
+
+    /// The agent a panel is still kept for (see `KEEP`), other than the app.
+    pub fn kept_for(&self, panel: &str) -> Option<String> {
+        let inner = self.lock();
+        inner.kept.get(panel).filter(|(_, at, _)| at.elapsed() < self.keep).map(|(agent, ..)| agent.clone())
+    }
+
     /// Other limits than the normal ones, for tests and measurements.
     pub fn limits(mut self, parallel: usize, patience: Duration) -> Gate {
         (self.limit, self.patience) = (parallel.max(1), patience);
@@ -520,6 +543,7 @@ impl Gate {
         let mut inner = self.lock();
         inner.stopped.insert(account.to_string());
         *inner.stops.entry(account.to_string()).or_default() += 1;
+        inner.kept.retain(|_, (.., stop)| stop != account);
         drop(inner);
         self.freed.notify_all();
     }
@@ -534,6 +558,7 @@ impl Gate {
         let mut inner = self.lock();
         inner.all_stopped = true;
         inner.stop_alls += 1;
+        inner.kept.clear();
         drop(inner);
         self.freed.notify_all();
     }
@@ -576,7 +601,7 @@ impl Gate {
         }
         inner.busy.insert(account.to_string(), String::new());
         let mark = stop_mark(&inner, account);
-        Some(Hold { gate: self, account: account.to_string(), stop: account.to_string(), counted: false, mark })
+        Some(Hold { gate: self, account: account.to_string(), agent: String::new(), stop: account.to_string(), counted: false, mark })
     }
 
     /// Hold a panel for `agent` across many commands (a workflow's chain of nodes): other agents and the app
@@ -604,6 +629,11 @@ impl Gate {
         // Queued on a held panel, a caller would block the holder's own commands until its patience ran out.
         let held_by_other = |inner: &Inner| inner.leased.get(key).is_some_and(|(_, id)| Some(*id) != holder);
         if held_by_other(&inner) {
+            return Err(Reason::Busy);
+        }
+        // Kept for another agent: refused at once, so the caller picks another panel instead of waiting.
+        let kept_by_other = inner.kept.get(key).is_some_and(|(owner, at, _)| owner != agent && at.elapsed() < self.keep);
+        if key != APP && holder.is_none() && kept_by_other {
             return Err(Reason::Busy);
         }
         let before = stop_mark(&inner, stop);
@@ -636,7 +666,9 @@ impl Gate {
         }
         drop(inner);
         self.freed.notify_all();
-        outcome.map(|_| Hold { gate: self, account: key.to_string(), stop: stop.to_string(), counted, mark: before })
+        // A lease holder's chain is whole by itself: when it ends, the panel is free at once.
+        let keeps = if key == APP || holder.is_some() { String::new() } else { agent.to_string() };
+        outcome.map(|_| Hold { gate: self, account: key.to_string(), agent: keeps, stop: stop.to_string(), counted, mark: before })
     }
 
     /// Stopped now, or since this command got its turn: a Stop ends it even if it is lifted again at once.
@@ -835,7 +867,9 @@ impl Gate {
                     "siap"
                 };
                 let platform = data.modules.iter().find(|m| m.id == tab.site).map(|m| m.name.as_str());
-                json!({ "panel": account.id, "account": owner, "label": account.label, "site": tab.site, "platform": platform, "status": state, "category": account.category })
+                // `agent`: who works there now or keeps it (see `KEEP`); another agent picks a different panel.
+                let agent = status.agent.clone().or_else(|| self.kept_for(&account.id));
+                json!({ "panel": account.id, "account": owner, "label": account.label, "site": tab.site, "platform": platform, "status": state, "agent": agent, "category": account.category })
             })
             .collect();
         // Which panels share one login session.
