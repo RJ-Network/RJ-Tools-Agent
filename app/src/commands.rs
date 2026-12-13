@@ -1198,6 +1198,9 @@ pub async fn place_panels(app: AppHandle, shared: State<'_, Shared>, places: Has
     let scale = tauri::Manager::get_window(&app, "main").map(|w| w.scale_factor()).transpose().map_err(engine)?.unwrap_or(1.0);
     #[cfg(not(windows))]
     let scale = 1.0; // unused: a phone panel is never cut
+    // Shown panels that only move or change their cut: sent together after the loop, in one trip.
+    #[cfg(windows)]
+    let mut moves: Vec<(String, [f64; 5], engine::Move)> = vec![];
     for (id, r) in places {
         if lock(&shared.live).panels.get(&id).is_some_and(|p| p.asleep) || ![r.x, r.y, r.w, r.h].iter().all(|v| v.is_finite()) {
             continue;
@@ -1213,6 +1216,21 @@ pub async fn place_panels(app: AppHandle, shared: State<'_, Shared>, places: Has
         // changed is sent. While scrolling that is the position alone, and the cut of the panels at the edge.
         let bounds = [r.x, r.y, r.w.max(1.0), r.h.max(1.0), scale];
         let before = lock(&shared.live).panels.get(&id).filter(|p| p.visible).and_then(|p| p.bounds);
+        let part = r.clip.filter(|c| c.iter().all(|v| v.is_finite()) && !(c[0] <= 0.5 && c[1] <= 0.5 && c[2] >= r.w - 0.5 && c[3] >= r.h - 0.5)).map(|c| {
+            let px = |v: f64, max: f64| (v.clamp(0.0, max) * scale).round() as i32;
+            [px(c[0], r.w), px(c[1], r.h), px(c[2], r.w), px(c[3], r.h)]
+        });
+        #[cfg(windows)]
+        if let Some(b) = before.filter(|b| (b[2], b[3], b[4]) == (bounds[2], bounds[3], scale)) {
+            let (host, clip) = lock(&shared.live).panels.get(&id).map_or((None, None), |p| (p.host, p.clip));
+            if let Some(host) = host {
+                if (b[0], b[1]) != (bounds[0], bounds[1]) || clip != part {
+                    let at = |v: f64| (v * scale).round() as i32;
+                    moves.push((id, bounds, engine::Move { host, x: at(bounds[0]), y: at(bounds[1]), part: (clip != part).then_some(part) }));
+                }
+                continue;
+            }
+        }
         // A panel scrolled partly above or left of the window has a negative origin; its window is cut below.
         if before.is_none_or(|b| (b[0], b[1], b[4]) != (bounds[0], bounds[1], scale)) {
             view.set_position(LogicalPosition::new(bounds[0], bounds[1])).map_err(engine)?;
@@ -1220,10 +1238,6 @@ pub async fn place_panels(app: AppHandle, shared: State<'_, Shared>, places: Has
         if before.is_none_or(|b| (b[2], b[3], b[4]) != (bounds[2], bounds[3], scale)) {
             view.set_size(LogicalSize::new(bounds[2], bounds[3])).map_err(engine)?;
         }
-        let part = r.clip.filter(|c| c.iter().all(|v| v.is_finite()) && !(c[0] <= 0.5 && c[1] <= 0.5 && c[2] >= r.w - 0.5 && c[3] >= r.h - 0.5)).map(|c| {
-            let px = |v: f64, max: f64| (v.clamp(0.0, max) * scale).round() as i32;
-            [px(c[0], r.w), px(c[1], r.h), px(c[2], r.w), px(c[3], r.h)]
-        });
         if lock(&shared.live).panels.get(&id).is_some_and(|p| p.clip != part) {
             engine::clip(&view, part)?;
             if let Some(p) = lock(&shared.live).panels.get_mut(&id) {
@@ -1233,8 +1247,31 @@ pub async fn place_panels(app: AppHandle, shared: State<'_, Shared>, places: Has
         if before.is_none() {
             view.show().map_err(engine)?;
         }
+        #[cfg(windows)]
+        let host = match lock(&shared.live).panels.get(&id).and_then(|p| p.host) {
+            Some(host) => Some(host),
+            None => engine::host(&view).ok(), // without it this panel keeps moving the slow way
+        };
         if let Some(p) = lock(&shared.live).panels.get_mut(&id) {
             (p.visible, p.parked, p.bounds, p.last_shown) = (true, false, Some(bounds), panels::now_ms());
+            #[cfg(windows)]
+            {
+                p.host = host;
+            }
+        }
+    }
+    #[cfg(windows)]
+    {
+        let done: Vec<_> = moves.iter().map(|(id, bounds, m)| (id.clone(), *bounds, m.part)).collect();
+        engine::move_all(&app, moves.into_iter().map(|(_, _, m)| m).collect())?;
+        let mut live = lock(&shared.live);
+        for (id, bounds, part) in done {
+            if let Some(p) = live.panels.get_mut(&id) {
+                p.bounds = Some(bounds);
+                if let Some(part) = part {
+                    p.clip = part;
+                }
+            }
         }
     }
     if errors.is_empty() {

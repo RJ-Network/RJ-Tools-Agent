@@ -39,6 +39,8 @@ pub struct Panel {
     /// Where the grid last put it (logical x, y, w, h, and the window's scale then). Trusted only while `visible`:
     /// everything else that moves or hides a panel also clears `visible`.
     pub bounds: Option<[f64; 5]>,
+    /// The panel's own window (Windows), read once when it is first shown: scrolling moves it directly.
+    pub host: Option<isize>,
     /// Address of a blocked popup the user may open in this panel. Kept in memory only.
     pub popup: Option<Url>,
     /// Start times of this panel's recent downloads, for the rate limit.
