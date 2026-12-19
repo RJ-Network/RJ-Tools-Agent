@@ -4,7 +4,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { gsap } from 'gsap';
 import { Icon } from './demo/Icons';
-import { clipIndicator, flash, growHeight, growIn, initMagnetic, motionDur, popIn, pressPop, revealCards, revealList, shake } from './demo/motion';
+import { clipIndicator, flash, fullDur, growHeight, growIn, initMagnetic, motionDur, motionMode, popIn, pressPop, revealCards, revealList, shake } from './demo/motion';
 import { chatKeyAction, chatStatusText } from './chat';
 import { ABOUT, HELP } from './help.js';
 import { Manager, PlatformIcon, PlatformStack } from './Manager';
@@ -1129,6 +1129,12 @@ function CodeBox({ name, label, value, placeholder }) {
   );
 }
 
+/** A dialog field as segmented buttons; the form reads the choice from the hidden input. */
+function SegField({ f }) {
+  const [value, setValue] = useState(f.value);
+  return <div className="field"><span>{f.label}</span><Segmented items={f.options.map(o => [o.value, o.label])} value={value} onPick={setValue} label={f.label} /><input type="hidden" name={f.name} value={value} /></div>;
+}
+
 function DialogFields({ fields, categories }) {
   const [site, setSite] = useState(fields.find(f => f.name === 'site')?.options[0]?.value);
   const chosen = ui.state?.sites.find(s => s.id === site);
@@ -1142,6 +1148,8 @@ function DialogFields({ fields, categories }) {
         ? <label className="field" key={f.name}><span>{f.label}</span><input className="input" type="password" name={f.name} maxLength={f.max ?? 256} autoComplete="new-password" placeholder={f.placeholder ?? ''} /></label>
         : f.type === 'check'
         ? <label className="field field--check" key={f.name}><input type="checkbox" name={f.name} /><span>{f.label}</span></label>
+        : f.type === 'seg'
+        ? <SegField f={f} key={f.name} />
         : f.type === 'code'
         ? <CodeBox name={f.name} label={f.label} value={f.value} placeholder={f.placeholder} key={f.name} />
         : <label className="field" key={f.name}>
@@ -1208,13 +1216,13 @@ function Dialog() {
     connectDialog(() => gsap.to(node.current, { scale: 0.94, opacity: 0, duration: motionDur(0.2), ease: 'power2.in' }).then(() => gsap.set(node.current, { clearProps: 'transform,opacity' })));
   }, []);
   useLayoutEffect(() => {
-    if (!d || motionDur(1) === 0) return;
+    if (!d || !motionDur(1)) return;
     // showModal() runs right after this render: measure on the next frame, then grow out of the button that opened it.
     const frame = requestAnimationFrame(() => {
       const from = d.opener?.getBoundingClientRect(), box = node.current.getBoundingClientRect();
       const x = from?.width ? from.left + from.width / 2 - box.left : box.width / 2;
       const y = from?.width ? from.top + from.height / 2 - box.top : box.height / 2;
-      gsap.fromTo(node.current, { scale: 0.86, opacity: 0, transformOrigin: `${x}px ${y}px` }, { scale: 1, opacity: 1, duration: 0.5, ease: 'back.out(1.5)', clearProps: 'transform,opacity' });
+      gsap.fromTo(node.current, { scale: 0.86, opacity: 0, transformOrigin: `${x}px ${y}px` }, { scale: 1, opacity: 1, duration: motionDur(0.5), ease: 'back.out(1.5)', clearProps: 'transform,opacity' });
     });
     return () => cancelAnimationFrame(frame);
   }, [d?.key]);
@@ -1523,6 +1531,7 @@ function ChatPanel({ state }) {
 /** The demo's entrance: the dock slides in, its tools pop, then the head and the status bar. */
 function useEntrance(root) {
   useLayoutEffect(() => {
+    if (motionMode !== 'penuh') return;
     const q = selector => root.current.querySelectorAll(selector);
     const timeline = gsap.timeline();
     timeline.fromTo(q('.tooldock'), { x: -90 }, { x: 0, duration: motionDur(0.8), ease: 'expo.out', clearProps: 'transform' });
@@ -1542,7 +1551,7 @@ function PanelScreen({ state }) {
     if (!open) return;
     // The native panel waits for the end: it cannot move with the HTML.
     const timeline = gsap.timeline({ onComplete: () => requestAnimationFrame(() => releasePanel()) });
-    timeline.fromTo(node.current, { y: 24, opacity: 0 }, { y: 0, opacity: 1, duration: motionDur(0.45), ease: 'expo.out', clearProps: 'transform,opacity' });
+    timeline.fromTo(node.current, { y: 24, opacity: 0 }, { y: 0, opacity: 1, duration: fullDur(0.45), ease: 'expo.out', clearProps: 'transform,opacity' });
     timeline.add(revealList([...node.current.querySelectorAll('.hp__head > *')], { y: 8, stagger: 0.04 }), motionDur(0.08));
     return () => timeline.kill();
   }, [open]);
@@ -1590,7 +1599,7 @@ function PanelSheet({ state }) {
       sheet.current.querySelector('.hpsheet__item')?.focus();
     } else {
       gsap.to(dim.current, { opacity: 0, duration: motionDur(0.2) });
-      gsap.to(sheet.current, { yPercent: 100, duration: motionDur(0.3), ease: 'power2.in', onComplete: () => { setShown(false); releasePanel(); } });
+      gsap.to(sheet.current, { yPercent: 100, duration: fullDur(0.3), ease: 'power2.in', onComplete: () => { setShown(false); releasePanel(); } });
     }
   }, [open, shown]);
   useEffect(() => {

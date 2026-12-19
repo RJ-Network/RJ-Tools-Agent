@@ -148,8 +148,9 @@ export const HELP = [
   },
   {
     id: 'settings', title: 'Pengaturan',
-    intro: 'Folder unduhan dan folder data RJ Tools.',
+    intro: 'Animasi, folder unduhan, dan folder data RJ Tools.',
     steps: [
+      'Animasi: Penuh memutar semua gerak; Hemat (bawaan) hanya gerak kecil dan singkat, tanpa gerak saat pindah tab, menggulir, atau menata panel; Mati tanpa gerak sama sekali. Tanpa pilihan, setelan "kurangi gerak" Windows berarti Mati.',
       'Folder unduhan berlaku langsung untuk unduhan berikutnya.',
       'Folder data pindah setelah RJ Tools ditutup dan dibuka lagi. Folder tujuan harus kosong; setelah semua tersalin, data lama dihapus.',
       'Jangan hapus folder %LOCALAPPDATA%\\RJTools: penunjuk ke folder data ada di sana.',
