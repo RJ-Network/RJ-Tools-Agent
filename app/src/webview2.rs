@@ -21,6 +21,7 @@ use webview2_com::{
 };
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Gdi::{CreateRectRgn, SetWindowRgn};
+use windows::Win32::UI::WindowsAndMessaging::{BeginDeferWindowPos, DeferWindowPos, EndDeferWindowPos, SWP_NOACTIVATE, SWP_NOCOPYBITS, SWP_NOSIZE, SWP_NOZORDER};
 use windows::Win32::System::Com::{CoTaskMemFree, IStream, STREAM_SEEK_SET};
 use windows::Win32::UI::Shell::{FOLDERID_CommonStartup, FOLDERID_Startup, SHCreateMemStream, SHGetKnownFolderPath, KF_FLAG_DONT_VERIFY};
 use windows_core::{Interface, HSTRING, IUnknown, PWSTR};
@@ -486,6 +487,59 @@ pub fn clip(w: &Webview, part: Option<[i32; 4]>) -> R<()> {
         }
         Ok(())
     })
+}
+
+/// The panel's own window, the one `clip` cuts and the engine moves. It lives as long as the panel.
+pub fn host(w: &Webview) -> R<isize> {
+    on_ui(w, |p| unsafe {
+        let mut host = HWND::default();
+        p.controller().ParentWindow(&mut host)?;
+        Ok(host.0 as isize)
+    })
+}
+
+/// A shown panel to move: its `host` window, where it goes in physical pixels of the main window, and its new cut
+/// (`None`: the cut stays as it is, `Some(None)`: no cut).
+pub struct Move {
+    pub host: isize,
+    pub x: i32,
+    pub y: i32,
+    pub part: Option<Option<[i32; 4]>>,
+}
+
+/// Moves and cuts shown panels in one trip to the UI thread, all in the same step. Scrolling sends this every
+/// frame: one trip per panel per call made the panels lag behind the page.
+pub fn move_all(app: &tauri::AppHandle, moves: Vec<Move>) -> R<()> {
+    if moves.is_empty() {
+        return Ok(());
+    }
+    let (tx, rx) = channel();
+    app.run_on_main_thread(move || {
+        let done = unsafe {
+            (|| -> windows_core::Result<()> {
+                // Cut first without drawing (drawing each cut cost about a millisecond per panel, six panels at the grid's edges are cut every frame), then move: the
+                // move draws every panel once, already cut (all of it: a grown cut has no old picture to copy), so nothing
+                // shows outside the grid in between.
+                for m in &moves {
+                    if let Some(part) = m.part {
+                        // On success the system owns the region and frees it.
+                        if SetWindowRgn(HWND(m.host as _), part.map(|[l, t, r, b]| CreateRectRgn(l, t, r, b)), false) == 0 {
+                            return Err(windows_core::Error::from_thread());
+                        }
+                    }
+                }
+                let mut batch = BeginDeferWindowPos(moves.len() as i32)?;
+                for m in &moves {
+                    batch = DeferWindowPos(batch, HWND(m.host as _), None, m.x, m.y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS)?;
+                }
+                EndDeferWindowPos(batch)?;
+                Ok(())
+            })()
+        };
+        let _ = tx.send(done.map_err(text));
+    })
+    .map_err(text)?;
+    wait(rx, "mesin web")
 }
 
 pub fn resume(w: &Webview) -> R<()> {
