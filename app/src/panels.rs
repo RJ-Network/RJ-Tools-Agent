@@ -34,6 +34,8 @@ pub struct Panel {
     /// Not on screen but shown far outside the window, because it is part of the grid: the engine holds back
     /// input and timers of a hidden panel, and then controlling it silently does nothing.
     pub parked: bool,
+    /// Its own place off the screen while `parked` (see `policy::free_spot`).
+    pub spot: usize,
     /// Visible part of the panel in physical pixels (left, top, right, bottom of its own window); `None`: all of it.
     pub clip: Option<[i32; 4]>,
     /// Where the grid last put it (logical x, y, w, h, and the window's scale then). Trusted only while `visible`:
@@ -422,8 +424,6 @@ fn create(app: &AppHandle, label: &str, account: &str, data: &rj_core::store::Ac
         })
 }
 
-/// Keep a grid panel that is not on screen running, outside the window. Each one gets its own spot, so that
-/// none covers another. Hold `ops`.
 /// The grid's tabs, each followed by the other tabs of its account: all of them stay usable (shown or parked).
 pub fn grid_tabs(state: &rj_core::store::State) -> Vec<String> {
     let mut all: Vec<String> = vec![];
@@ -437,14 +437,20 @@ pub fn grid_tabs(state: &rj_core::store::State) -> Vec<String> {
     all
 }
 
+/// Keep a panel that is not on screen running, outside the window: a grid tab, or any panel an agent works in.
+/// Each one gets its own spot, so that none covers another, and its own size (`policy::PARKED_SIZE`), so the page
+/// an agent reads does not follow the grid. Hold `ops`.
 pub fn park(app: &AppHandle, account: &str) -> Result<(), String> {
     let shared = app.state::<Shared>();
-    // Each parked tab has its own place off the screen.
-    let Some(spot) = grid_tabs(&lock(&shared.store).state).iter().position(|id| id == account) else { return Ok(()) };
     let view = webview(app, account).ok_or("Panel belum dibuka.")?;
-    if lock(&shared.live).panels.get(account).is_none_or(|p| p.asleep) {
-        return Ok(());
-    }
+    let spot = {
+        let live = lock(&shared.live);
+        if live.panels.get(account).is_none_or(|p| p.asleep) {
+            return Ok(());
+        }
+        let taken: Vec<usize> = live.panels.iter().filter(|(id, p)| p.parked && id.as_str() != account).map(|(_, p)| p.spot).collect();
+        live.panels.get(account).filter(|p| p.parked && !taken.contains(&p.spot)).map_or_else(|| policy::free_spot(&taken), |p| p.spot)
+    };
     // Coming off the screen it must give up the keyboard: the user's typing may not go into a panel they cannot see.
     // A phone has no agents to work in a parked panel yet, so there it stays hidden: shown off the screen, its page
     // would keep drawing at full speed.
@@ -452,16 +458,36 @@ pub fn park(app: &AppHandle, account: &str) -> Result<(), String> {
         view.hide().map_err(|e| e.to_string())?;
     }
     if !cfg!(target_os = "android") {
-        view.set_position(LogicalPosition::new(-20000.0 - 4000.0 * spot as f64, 0.0)).map_err(|e| e.to_string())?;
+        // 4000 apart: wider than PARKED_SIZE, so spots never overlap.
+        view.set_position(LogicalPosition::new(-20000.0 - 4000.0 * (spot + 1) as f64, 0.0)).map_err(|e| e.to_string())?;
+        view.set_size(LogicalSize::new(policy::PARKED_SIZE.0, policy::PARKED_SIZE.1)).map_err(|e| e.to_string())?;
         if lock(&shared.live).panels.get(account).is_some_and(|p| p.clip.is_some()) {
             engine::clip(&view, None)?;
         }
         view.show().map_err(|e| e.to_string())?;
     }
     if let Some(p) = lock(&shared.live).panels.get_mut(account) {
-        (p.visible, p.parked, p.clip) = (false, true, None);
+        (p.visible, p.parked, p.clip, p.spot) = (false, true, None, spot);
     }
     Ok(())
+}
+
+/// An agent or workflow holds the panel, or used it within the gate's keep time: it must keep running off screen.
+pub fn agent_recent(shared: &Shared, account: &str) -> bool {
+    shared.gate.status(account, account).agent.is_some() || shared.gate.kept_for(account).is_some()
+}
+
+/// Before a page tool: a live panel that is hidden without being parked is parked, so its page takes input.
+pub fn park_for_agent(app: &AppHandle, account: &str) -> Result<(), String> {
+    let shared = app.state::<Shared>();
+    let hidden = || lock(&shared.live).panels.get(account).is_some_and(|p| p.ready && !p.asleep && !p.visible && !p.parked);
+    // Checked first without `ops`: most commands find the panel shown or parked, and must not wait for another
+    // agent's screenshot (which holds `ops` shared) just to learn that. Checked again under `ops` before moving it.
+    if !hidden() {
+        return Ok(());
+    }
+    let _ops = exclusive(&shared.ops);
+    if hidden() { park(app, account) } else { Ok(()) }
 }
 
 /// Destroy the account's webview. Its profile stays on disk.
@@ -525,6 +551,70 @@ pub fn wake(app: &AppHandle, account: &str) -> Result<(), String> {
     }
     // One that is on screen is placed by the shell right after this.
     park(app, account)
+}
+
+/// How often the timer looks for hidden tabs to put to sleep.
+const SLEEP_ROUND: Duration = Duration::from_secs(30);
+
+/// The background timer of "Tidurkan tab tersembunyi". Runs for the life of the app.
+pub fn sleep_idle_loop(app: AppHandle) {
+    loop {
+        std::thread::sleep(SLEEP_ROUND);
+        let minutes = crate::settings::load(&app.state::<Shared>().boot_dir).sleep_after();
+        sleep_idle(&app, minutes);
+    }
+}
+
+/// Put to sleep the hidden tabs that nobody saw or used for `minutes` (see `policy::may_sleep`).
+fn sleep_idle(app: &AppHandle, minutes: u32) {
+    let shared = app.state::<Shared>();
+    let now = now_ms();
+    // A download is listed by its account's name; every tab of that account counts as transferring.
+    let (names, running): (HashMap<String, String>, Vec<String>) = {
+        let store = lock(&shared.store);
+        let names = store.state.panels().map(|(a, t)| (t.id.clone(), a.label.clone())).collect();
+        (names, store.state.downloads.iter().filter(|d| d.status == "running").map(|d| d.account.clone()).collect())
+    };
+    // Asked before `live` is taken: the two locks are never held together.
+    let used: HashMap<&String, u64> = names.keys().filter_map(|id| Some((id, shared.gate.used_ago(id)?.as_millis() as u64))).collect();
+    let candidates: Vec<String> = {
+        let mut live = lock(&shared.live);
+        live.panels
+            .iter_mut()
+            .filter_map(|(id, p)| {
+                if p.visible {
+                    p.last_shown = now; // the grid does not report each frame: on screen at this round is "seen now"
+                }
+                let idle = policy::Idle {
+                    ready: p.ready,
+                    asleep: p.asleep,
+                    visible: p.visible,
+                    shown_ago: now.saturating_sub(p.last_shown),
+                    used_ago: used.get(id).copied(),
+                    transferring: names.get(id).is_some_and(|name| running.contains(name)),
+                };
+                policy::may_sleep(&idle, minutes).then(|| id.clone())
+            })
+            .collect()
+    };
+    let mut slept = false;
+    for id in candidates {
+        let Some(view) = webview(app, &id) else { continue };
+        if engine::playing_audio(&view).unwrap_or(true) {
+            continue; // unknown counts as playing
+        }
+        let _ops = exclusive(&shared.ops);
+        // Held until the panel is marked asleep, so no agent command can start in between.
+        let Some(_hold) = shared.gate.reserve(&id) else { continue };
+        // Looked at again under `ops`: the shell may have shown it meanwhile.
+        if lock(&shared.live).panels.get(&id).is_none_or(|p| p.visible || p.asleep || !p.ready) {
+            continue;
+        }
+        slept |= sleep(app, &id).is_ok();
+    }
+    if slept {
+        changed(app);
+    }
 }
 
 /// A panel's own buttons.

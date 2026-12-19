@@ -539,6 +539,8 @@ function openHelp(tab, section) {
 }
 
 // ---------- account manager ----------
+/** "Tidurkan tab tersembunyi": hidden platform tabs stop using CPU and memory, and wake when picked or used by an agent. */
+const SLEEP_AFTER = [['0', 'Mati'], ['1', 'Setelah 1 menit'], ['5', 'Setelah 5 menit'], ['15', 'Setelah 15 menit'], ['30', 'Setelah 30 menit']].map(([value, label]) => ({ value, label }));
 const PILL = { aktif: ['Siap', 'good'], tidur: ['Tidur', 'plain'], memuat: ['Memuat', 'warn'], agent: ['Dipakai agent', 'info'], perlu: ['Perlu Anda', 'warn'], dihentikan: ['Dihentikan', 'bad'] };
 /** An account's state as [text, tone, key], the same words on its card and in Kelola akun. */
 export function pill(a) {
@@ -1322,6 +1324,7 @@ const actions = {
   // A tab of the account in this cell: shown here, the one it replaces stays alive and hidden (never loaded again).
   tab: async (t, id, { from }) => {
     if (!t || id === from) return;
+    if (t.asleep) await invoke('wake_panel', { id }).catch(problem); // a tab put to sleep while hidden wakes when picked
     if (ui.state.view.panels.includes(id)) return document.querySelector(`#grid .card[data-account="${id}"] [role="tab"][aria-selected="true"]`)?.focus();
     entering.set(id, { start: -Infinity, offset: 0 }); // the cell stays where it is: no deal-in
     ui.tabSlide = { account: t.account, from };
@@ -1433,6 +1436,7 @@ const actions = {
     title: 'Pengaturan', ok: 'Simpan',
     text: `Folder unduhan berlaku langsung; unduhan yang sedang berjalan tidak pindah. Folder data berlaku setelah RJ Tools ditutup dan dibuka lagi: isinya (akun, sesi login, log) disalin ke folder baru yang harus kosong, lalu data lama dihapus. Jangan hapus folder %LOCALAPPDATA%\\RJTools: penunjuk ke folder data ada di sana. Kalau penunjuk itu hilang, isi "Pakai folder data yang sudah ada" dengan folder data lama. Data sekarang di ${ui.state?.dataDir ?? ''}. Folder Startup Windows ditolak.`,
     fields: [
+      { name: 'sleep', label: 'Tidurkan tab tersembunyi', value: String(ui.state?.sleepAfter ?? 5), options: SLEEP_AFTER },
       { name: 'download', label: 'Folder unduhan', value: ui.state?.downloadDir ?? '', placeholder: 'D:\\Unduhan\\RJ Tools' },
       { name: 'data', label: 'Pindahkan folder data ke (kosong: tidak pindah)', value: ui.state?.pendingDataDir ?? '', placeholder: 'D:\\RJTools\\Data' },
       { name: 'existing', label: 'Pakai folder data yang sudah ada (tanpa menyalin)', value: '', placeholder: 'E:\\RJTools' },
@@ -1440,6 +1444,10 @@ const actions = {
     ],
     submit: async v => {
       const done = [];
+      if (Number(v.sleep) !== ui.state?.sleepAfter) {
+        await invoke('set_sleep_after', { minutes: Number(v.sleep) });
+        done.push('Waktu tidur tab diubah.');
+      }
       if (v.openPlatform !== openPlatformIn()) {
         localStorage.setItem('rj-open-platform', v.openPlatform);
         done.push(v.openPlatform === 'sel' ? 'Platform baru dibuka di sel baru.' : 'Platform baru dibuka sebagai tab.');

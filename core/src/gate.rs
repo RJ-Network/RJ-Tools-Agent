@@ -221,6 +221,8 @@ pub trait Host {
     fn log(&self, entry: Entry) -> Result<(), String>;
     fn now(&self) -> u64;
     fn presence(&self, account: &str) -> Presence;
+    /// Wake a sleeping panel for the command that holds it.
+    fn wake(&self, account: &str) -> Result<(), Denial>;
     fn page(&self, account: &str) -> Result<Page, Denial>;
     /// Must give up soon after `cancelled` returns true.
     fn run(&self, account: &str, action: &Action, cancelled: &dyn Fn() -> bool) -> Result<Value, Denial>;
@@ -420,6 +422,8 @@ struct Inner {
     leases: u64,
     /// Panel to the agent that used it last, when, and the Stop that ends it (see `KEEP`).
     kept: HashMap<String, (String, Instant, String)>,
+    /// When an agent command last got its turn on each panel: a hidden tab used lately stays awake.
+    used: HashMap<String, Instant>,
     stopped: HashSet<String>,
     /// "Stop all": also covers accounts added later and the app commands without a panel.
     all_stopped: bool,
@@ -526,6 +530,11 @@ impl Gate {
     pub fn kept_for(&self, panel: &str) -> Option<String> {
         let inner = self.lock();
         inner.kept.get(panel).filter(|(_, at, _)| at.elapsed() < self.keep).map(|(agent, ..)| agent.clone())
+    }
+
+    /// How long ago an agent command last got its turn on the panel.
+    pub fn used_ago(&self, panel: &str) -> Option<Duration> {
+        self.lock().used.get(panel).map(Instant::elapsed)
     }
 
     /// Other limits than the normal ones, for tests and measurements.
@@ -661,6 +670,9 @@ impl Gate {
             }
         }
         if outcome.is_ok() {
+            if key != APP {
+                inner.used.insert(key.to_string(), Instant::now());
+            }
             inner.busy.insert(key.to_string(), agent.to_string());
             inner.running += usize::from(counted);
         }
@@ -790,7 +802,8 @@ impl Gate {
         }
         match host.presence(&account.id) {
             Presence::Closed => return Err(Reason::NotOpen.into()),
-            Presence::Asleep => return Err(Reason::Asleep.into()),
+            // Woken while this command holds the panel: the timer cannot put it back to sleep meanwhile.
+            Presence::Asleep => host.wake(&account.id)?,
             Presence::Open => {}
         }
         if matches!(action, Action::Upload { .. } | Action::Download { .. }) {

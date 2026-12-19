@@ -40,6 +40,7 @@
     "allow-set-data-dir",
     "allow-use-data-dir",
     "allow-set-agent-settings",
+    "allow-set-sleep-after",
     "allow-chat-send",
     "allow-chat-stop",
     "allow-chat-clear",
