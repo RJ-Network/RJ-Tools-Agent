@@ -379,9 +379,52 @@ pub fn shared_store_refusal(multi_profile: bool, owner: &str, profile: &str) -> 
     )
 }
 
+/// Logical size of a panel parked off the screen (desktop): its own, so the page an agent reads does not follow
+/// the user's grid cell. A panel on screen keeps its cell's size.
+pub const PARKED_SIZE: (f64, f64) = (1366.0, 900.0);
+
+/// What happens to a live, awake panel that is not placed on screen.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum OffScreen {
+    /// Hidden: the engine holds back its input and timers.
+    Hide,
+    /// Shown far outside the window at this logical size, so agents keep working in it.
+    Park { w: f64, h: f64 },
+}
+
+/// `in_grid`: one of the grid's tabs. `agent_recent`: an agent or workflow holds it, or used it within the keep time.
+pub fn off_screen(in_grid: bool, agent_recent: bool) -> OffScreen {
+    if in_grid || agent_recent {
+        OffScreen::Park { w: PARKED_SIZE.0, h: PARKED_SIZE.1 }
+    } else {
+        OffScreen::Hide
+    }
+}
+
+/// The lowest off-screen spot that no other parked panel has, so no parked panel covers another.
+pub fn free_spot(taken: &[usize]) -> usize {
+    (0..).find(|n| !taken.contains(n)).unwrap_or(0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn off_screen_parks_grid_and_agent_panels_at_their_own_size() {
+        let park = OffScreen::Park { w: 1366.0, h: 900.0 };
+        assert_eq!(off_screen(true, false), park);
+        assert_eq!(off_screen(false, true), park);
+        assert_eq!(off_screen(true, true), park);
+        assert_eq!(off_screen(false, false), OffScreen::Hide);
+    }
+
+    #[test]
+    fn free_spot_never_reuses_a_taken_spot() {
+        assert_eq!(free_spot(&[]), 0);
+        assert_eq!(free_spot(&[0, 1, 3]), 2);
+        assert_eq!(free_spot(&[2, 0, 1]), 3);
+    }
 
     #[test]
     fn private_path_inside_root_is_accepted() {

@@ -92,6 +92,8 @@ impl Host for AppHost<'_> {
         Ok(Page { url: found["url"].as_str().unwrap_or("").to_string(), needs_user: found["needsUser"] != json!(false) })
     }
     fn run(&self, account: &str, action: &Action, cancelled: &dyn Fn() -> bool) -> Result<Value, Denial> {
+        // Whatever is on screen: a hidden panel would take no input, so it is parked off screen first.
+        panels::park_for_agent(self.app, account).map_err(Denial::failed)?;
         let view = view(self.app, account)?;
         if action.reads() {
             return perform(self.app, account, &view, action, cancelled);
@@ -134,7 +136,8 @@ fn manage(app: &AppHandle, shared: &Shared, id: &str, command: &Manage) -> Resul
                 Ok((tab, placed, next_to))
             })?;
             // Opened at once and parked until the shell places it, so the agent can work in it straight away.
-            if placed != "none" && panels::ensure_live(app, &panel).and_then(|_| panels::park(app, &panel)).is_err() {
+            // Also when it is not placed at all: the agent asked for it to work in it.
+            if panels::ensure_live(app, &panel).and_then(|_| panels::park(app, &panel)).is_err() {
                 return Ok(json!({ "panel": panel, "placed": placed, "next_to": next_to, "not_opened": true }));
             }
             match next_to {
