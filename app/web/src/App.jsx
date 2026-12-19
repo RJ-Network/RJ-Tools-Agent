@@ -1161,6 +1161,7 @@ function Card({ a, state }) {
             {(a.agent.busy || a.agent.stopped) && <ToolButton a={a} act={stopAct} icon={stopIcon} label={stopLabel} className=" is-alert" disabled={state.agentsStopped} title={state.agentsStopped ? 'Semua agent dihentikan. Lanjutkan semua di tab Agent.' : stopLabel} />}
             <ToolButton a={a} act="max" icon="expand" label="Perbesar" title={view.maximized === a.id ? 'Kecilkan (F11)' : 'Perbesar (F11)'} aria-pressed={view.maximized === a.id} />
             <ToolButton a={a} act="more" icon="more" label="Aksi lainnya" aria-haspopup="menu" aria-expanded={ui.menu?.kind === 'card' && ui.menu.id === a.id} />
+            {a.live && <ToolButton a={a} act="close" icon="close" label="Tutup panel" />}
           </div>
         </div>
         <TabStrip a={a} state={state} />
@@ -1468,14 +1469,14 @@ function Dock({ state }) {
   }, []);
   const tool = (id, text, i, props = {}) => (
     <button type="button" className="tooldock__btn" data-tab={id} aria-pressed={ui.tab === id} title={`${text} (Ctrl+${i + 1})`} key={id} {...props}>
-      <span className="tooldock__ico"><Icon name={TOOL_ICON[id]} /></span>
+      <span className="tooldock__ico"><Icon name={TOOL_ICON[id]} weight={ui.tab === id ? 'fill' : 'regular'} /></span>
       <span className="tooldock__label">{text}</span>
       {Boolean(counts[id]) && <span className="tooldock__count" id={id === 'accounts' ? 'account-count' : id === 'downloads' ? 'download-count' : undefined}>{counts[id]}</span>}
     </button>
   );
   return (
     <nav className="tooldock" aria-label="Alat">
-      <span className="tooldock__logo" title="RJ Tools"><Icon name="logo" /></span>
+      <span className="tooldock__logo" title="RJ Tools">RJ</span>
       <span className="tooldock__line" aria-hidden="true" />
       <div className="tooldock__tools" ref={tools}>
         <span className="tooldock__thumb" ref={thumb} aria-hidden="true" />

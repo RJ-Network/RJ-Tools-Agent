@@ -3,6 +3,7 @@
 // Passwords are never in `ui.state`: a revealed one lives in `ui.mgr.shown` for 30 seconds, then is dropped.
 import { useState } from 'react';
 import { Icon } from './demo/Icons';
+import { DiscordLogo, FacebookLogo, GithubLogo, GoogleLogo, InstagramLogo, LinkedinLogo, OpenAiLogo, PinterestLogo, RedditLogo, SpotifyLogo, TelegramLogo, ThreadsLogo, TiktokLogo, TwitchLogo, WhatsappLogo, XLogo, YoutubeLogo } from '@phosphor-icons/react';
 import * as A from '../../ui/accounts.js';
 import { MGR_ROW, cancelManager, pill, categoryName, closeManager, invoke, managerClosed, mgrRows, refresh, ui, update } from './controller';
 
@@ -11,8 +12,23 @@ const MAX_BULK = 200;
 const set = patch => update({ mgr: { ...ui.mgr, ...patch } });
 const message = error => String(error?.message ?? error);
 
-/** A platform's picture: one white letter on its own colour (no picture is fetched from the web). */
-export const PlatformIcon = ({ t }) => <span className="picon" style={{ '--c': A.colorOf(t.site) }} aria-hidden="true">{A.initial(t.siteName)}</span>;
+/** A platform's picture: its bundled brand logo, else one white letter on its own colour (no picture is fetched from the web). */
+/** Known platforms by id or name: Phosphor brand logo (bundled, MIT) on the brand colour, white kept at 4.5:1. */
+const BRANDS = [
+  [/tiktok/, TiktokLogo, '#111111'], [/instagram/, InstagramLogo, '#c13584', 'bold'], [/youtube/, YoutubeLogo, '#dc2626'],
+  [/facebook/, FacebookLogo, '#1565d8'], [/twitter|^x$|x\.com/, XLogo, '#111111'], [/threads/, ThreadsLogo, '#111111', 'bold'],
+  [/telegram/, TelegramLogo, '#1d7fb8'], [/whatsapp/, WhatsappLogo, '#15803d'], [/discord/, DiscordLogo, '#5865f2'],
+  [/linkedin/, LinkedinLogo, '#0a66c2'], [/pinterest/, PinterestLogo, '#bd081c'], [/reddit/, RedditLogo, '#d93a00'],
+  [/gmail|google/, GoogleLogo, '#d93025', 'bold'], [/spotify/, SpotifyLogo, '#15803d'], [/twitch/, TwitchLogo, '#7c3aed'],
+  [/github/, GithubLogo, '#111111'], [/openai|chatgpt/, OpenAiLogo, '#111111'],
+];
+const brandOf = t => { const id = String(t.site ?? '').toLowerCase(), name = String(t.siteName ?? '').toLowerCase(); return BRANDS.find(([re]) => re.test(id) || re.test(name)); };
+export const PlatformIcon = ({ t }) => {
+  const brand = brandOf(t);
+  if (!brand) return <span className="picon" style={{ '--c': A.colorOf(t.site) }} aria-hidden="true">{A.initial(t.siteName)}</span>;
+  const [, Logo, color, weight = 'fill'] = brand;
+  return <span className="picon picon--logo" style={{ '--c': color }} aria-hidden="true"><Logo weight={weight} /></span>;
+};
 
 /** Overlapping platform icons, three slots at most (past three the third is "+N"). With `act` it is one button. */
 export function PlatformStack({ tabs, shown = new Set(), act, id, open, label }) {

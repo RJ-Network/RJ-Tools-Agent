@@ -136,6 +136,7 @@ li.srow.is-asleep > .srow__line { opacity: .62; }
 button.pstack:hover, .pstack[aria-expanded="true"] { background: var(--card-2); }
 .pstack:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .picon { display: grid; flex: none; place-items: center; width: 18px; height: 18px; border-radius: 50%; background: var(--c, #475569); box-shadow: 0 0 0 2px var(--card), inset 0 0 0 1px var(--garis); color: #fff; font: 700 10px/1 var(--font); }
+.picon--logo svg { width: 72%; height: 72%; fill: currentColor; }
 .pstack .picon + .picon { margin-left: -5px; }
 .picon--more { width: auto; min-width: 18px; padding: 0 4px; border-radius: 99px; background: var(--solid-2); color: var(--ink-2); font-size: 9.5px; letter-spacing: -.02em; }
 /* The platform list opens inline under its row: indented, with a guide line; the tab on screen is lit with a green ring. */
@@ -312,6 +313,7 @@ main { grid-area: main; display: flex; flex-direction: column; gap: 8px; min-wid
 /* Stop is marked only while there is something to stop or to resume. */
 .card .tools .ibtn.is-alert { color: var(--bad); box-shadow: inset 0 0 0 1.5px var(--bad); }
 .card .tools .ibtn[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); }
+.card .tools [data-do="close"]:hover { background: var(--bad-soft, transparent); color: var(--bad); }
 /* closing a panel loses its session data: it sits apart from the harmless buttons */
 .card .tools [data-do="close"] { margin-left: auto; }
 .pop { max-height: calc(100vh - 20px); overflow-y: auto; }
@@ -914,7 +916,7 @@ body[data-room] :is(#grid, #pending, #rail) { display: none !important; }
 .tooldock__btn[aria-pressed="true"] .tooldock__count { background: var(--accent); color: var(--accent-ink); }
 .tooldock__count { top: 0; right: 4px; }
 .tooldock__group { padding-top: 8px; font-size: 9.5px; letter-spacing: .02em; }
-.tooldock__logo { color: var(--accent); }
+.tooldock__logo { width: 40px; height: 40px; border-radius: 12px; background: var(--accent); color: var(--accent-ink, #fff); font: 700 14px/1 var(--font); letter-spacing: -.02em; }
 
 /* head: title over its line, the page's buttons right */
 .pagehead { align-items: center; min-height: 48px; }
