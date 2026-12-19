@@ -342,6 +342,35 @@ pub fn oldest_to_sleep(live: &[(String, u64)], max: usize) -> Vec<String> {
     by_age.iter().take(live.len().saturating_sub(max)).map(|(id, _)| id.clone()).collect()
 }
 
+/// Choices for "Tidurkan tab tersembunyi", in minutes; 0 is off.
+pub const SLEEP_AFTER_CHOICES: [u32; 5] = [0, 1, 5, 15, 30];
+pub const SLEEP_AFTER_DEFAULT: u32 = 5;
+
+/// What the background timer knows of one live panel. Agent holds and leases are checked by the gate's reservation.
+pub struct Idle {
+    pub ready: bool,
+    pub asleep: bool,
+    pub visible: bool,
+    /// Milliseconds since the panel was last on screen.
+    pub shown_ago: u64,
+    /// Milliseconds since an agent command last started there; `None`: never.
+    pub used_ago: Option<u64>,
+    /// A download of its account runs.
+    pub transferring: bool,
+}
+
+/// May a hidden tab fall asleep after `after_min` minutes (0: never)?
+pub fn may_sleep(p: &Idle, after_min: u32) -> bool {
+    let window = u64::from(after_min) * 60_000;
+    after_min > 0
+        && p.ready
+        && !p.asleep
+        && !p.visible
+        && !p.transferring
+        && p.shown_ago >= window
+        && p.used_ago.is_none_or(|ago| ago >= window)
+}
+
 /// Without WebView profiles every panel shares one cookie store. It belongs to the profile that used it first
 /// (`owner`, empty if none) until that profile is deleted; closing the panel or restarting does not free it.
 pub fn shared_store_refusal(multi_profile: bool, owner: &str, profile: &str) -> Option<&'static str> {
@@ -350,9 +379,52 @@ pub fn shared_store_refusal(multi_profile: bool, owner: &str, profile: &str) -> 
     )
 }
 
+/// Logical size of a panel parked off the screen (desktop): its own, so the page an agent reads does not follow
+/// the user's grid cell. A panel on screen keeps its cell's size.
+pub const PARKED_SIZE: (f64, f64) = (1366.0, 900.0);
+
+/// What happens to a live, awake panel that is not placed on screen.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum OffScreen {
+    /// Hidden: the engine holds back its input and timers.
+    Hide,
+    /// Shown far outside the window at this logical size, so agents keep working in it.
+    Park { w: f64, h: f64 },
+}
+
+/// `in_grid`: one of the grid's tabs. `agent_recent`: an agent or workflow holds it, or used it within the keep time.
+pub fn off_screen(in_grid: bool, agent_recent: bool) -> OffScreen {
+    if in_grid || agent_recent {
+        OffScreen::Park { w: PARKED_SIZE.0, h: PARKED_SIZE.1 }
+    } else {
+        OffScreen::Hide
+    }
+}
+
+/// The lowest off-screen spot that no other parked panel has, so no parked panel covers another.
+pub fn free_spot(taken: &[usize]) -> usize {
+    (0..).find(|n| !taken.contains(n)).unwrap_or(0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn off_screen_parks_grid_and_agent_panels_at_their_own_size() {
+        let park = OffScreen::Park { w: 1366.0, h: 900.0 };
+        assert_eq!(off_screen(true, false), park);
+        assert_eq!(off_screen(false, true), park);
+        assert_eq!(off_screen(true, true), park);
+        assert_eq!(off_screen(false, false), OffScreen::Hide);
+    }
+
+    #[test]
+    fn free_spot_never_reuses_a_taken_spot() {
+        assert_eq!(free_spot(&[]), 0);
+        assert_eq!(free_spot(&[0, 1, 3]), 2);
+        assert_eq!(free_spot(&[2, 0, 1]), 3);
+    }
 
     #[test]
     fn private_path_inside_root_is_accepted() {
@@ -381,6 +453,20 @@ mod tests {
         assert_eq!(oldest_to_sleep(&live, PHONE_LIVE_MAX), vec!["b"]);
         assert_eq!(oldest_to_sleep(&live, 2), vec!["b", "d", "a"]);
         assert!(oldest_to_sleep(&live, 5).is_empty());
+    }
+
+    #[test]
+    fn only_a_hidden_idle_tab_may_sleep() {
+        let idle = || Idle { ready: true, asleep: false, visible: false, shown_ago: 6 * 60_000, used_ago: None, transferring: false };
+        assert!(may_sleep(&idle(), 5));
+        assert!(!may_sleep(&idle(), 0), "Mati");
+        assert!(!may_sleep(&idle(), 15), "not unseen long enough");
+        assert!(!may_sleep(&Idle { ready: false, ..idle() }, 5));
+        assert!(!may_sleep(&Idle { asleep: true, ..idle() }, 5));
+        assert!(!may_sleep(&Idle { visible: true, ..idle() }, 5));
+        assert!(!may_sleep(&Idle { transferring: true, ..idle() }, 5));
+        assert!(!may_sleep(&Idle { used_ago: Some(60_000), ..idle() }, 5), "an agent used it a minute ago");
+        assert!(may_sleep(&Idle { used_ago: Some(5 * 60_000), ..idle() }, 5));
     }
 
     #[test]

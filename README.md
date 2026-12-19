@@ -195,7 +195,7 @@ Versi Android masih tahap awal. Yang sudah jalan: antarmuka, Platform, Bahan, Tu
 - Unduhan masuk ke folder `Download/RJ Tools` di HP dan tidak pernah dibuka otomatis. Unduhan `blob:` dan `data:` belum bisa disimpan.
 - **Impor** di Bahan membuka pemilih berkas sistem dan menyalin berkas ke penyimpanan aplikasi. **Data** membaca tabel dari halaman panel.
 
-Sandi, Kendali bersama, impor cookie, DevTools, dan agent AI belum ada; aplikasi menolaknya dengan pesan "Belum tersedia di Android." Data disimpan di penyimpanan aplikasi di HP dan tetap ada saat APK diperbarui.
+Panel yang tidak tampil di layar disembunyikan, tidak diparkir di luar layar seperti di Windows, karena belum ada agent yang bekerja di sana. Sandi, Kendali bersama, impor cookie, DevTools, dan agent AI belum ada; aplikasi menolaknya dengan pesan "Belum tersedia di Android." Data disimpan di penyimpanan aplikasi di HP dan tetap ada saat APK diperbarui.
 
 Yang dibutuhkan: Android SDK (platform 36 dan 37, build-tools 36), NDK r28c, JDK, Tauri CLI 2.13 (`cargo install tauri-cli --version 2.13.0 --locked`), dan target Rust `aarch64-linux-android`. Sesuaikan path di bawah dengan letak SDK Anda.
 
@@ -335,6 +335,8 @@ node tests/e2e/concurrent.mjs target\debug\rj-tools.exe target\debug\rj-mcp.exe
 node tests/e2e/recording.mjs target\debug\rj-tools.exe target\debug\rj-mcp.exe
 node tests/e2e/tasks.mjs target\debug\rj-tools.exe target\debug\rj-mcp.exe
 node tests/e2e/data.mjs target\debug\rj-tools.exe target\debug\rj-mcp.exe
+# Agent B tetap bekerja di panel lain saat Agent A memaksimalkan panel atau mengubah grid
+node tests/e2e/independent.mjs target\debug\rj-tools.exe target\debug\rj-mcp.exe
 # Agent bawaan melawan penyedia tiruan di 127.0.0.1 (tests/e2e/fake-llm.mjs): tidak ada panggilan API sungguhan
 node tests/e2e/agent.mjs target\debug\rj-tools.exe
 ```

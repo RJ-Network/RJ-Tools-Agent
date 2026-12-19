@@ -18,6 +18,15 @@ pub struct Settings {
     /// The built-in agent. Missing in files written before it existed.
     #[serde(default)]
     pub agent: AgentSettings,
+    /// "Tidurkan tab tersembunyi" in minutes, 0: off. `None`: `policy::SLEEP_AFTER_DEFAULT`.
+    #[serde(default)]
+    pub sleep_after: Option<u32>,
+}
+
+impl Settings {
+    pub fn sleep_after(&self) -> u32 {
+        self.sleep_after.unwrap_or(rj_core::policy::SLEEP_AFTER_DEFAULT)
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone)]

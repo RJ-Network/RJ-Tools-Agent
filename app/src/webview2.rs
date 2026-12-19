@@ -542,6 +542,15 @@ pub fn move_all(app: &tauri::AppHandle, moves: Vec<Move>) -> R<()> {
     wait(rx, "mesin web")
 }
 
+/// The page plays sound now: a hidden tab doing so is not put to sleep.
+pub fn playing_audio(w: &Webview) -> R<bool> {
+    on_ui(w, |p| unsafe {
+        let mut value = windows_core::BOOL(0);
+        p.controller().CoreWebView2()?.cast::<ICoreWebView2_8>()?.IsDocumentPlayingAudio(&mut value)?;
+        Ok(value.as_bool())
+    })
+}
+
 pub fn resume(w: &Webview) -> R<()> {
     on_ui(w, |p| unsafe { p.controller().CoreWebView2()?.cast::<ICoreWebView2_3>()?.Resume() })
 }
