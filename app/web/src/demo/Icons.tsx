@@ -1,4 +1,28 @@
 // @ts-nocheck
+import {
+  AppWindow, Archive, ArrowClockwise, ArrowSquareOut, ArrowUUpLeft, Bell, Calendar, CaretDown, CaretLeft, CaretRight,
+  ChartBar, Chat, Check, Checks, ClipboardText, Clock, Code, Cookie, Copy, CornersOut, Crosshair, DotsThree,
+  DownloadSimple, Envelope, Eye, EyeSlash, FileText, Funnel, GearSix, GitBranch, Globe, Hourglass, House, Info, Key,
+  Lightning, Link, ListBullets, Lock, MagnifyingGlass, Minus, Monitor, Moon, Notepad, Package, PaperPlaneRight, Pause,
+  PencilSimple, Play, Plus, Pulse, Question, Record, Robot, ShieldCheck, SignOut, Sliders, Sparkle, SquaresFour, Stack,
+  Star, Sun, Tag, Trash, UploadSimple, User, UserPlus, UsersThree, Warning, X,
+} from '@phosphor-icons/react';
+
+/** Liquid Glass icons: Phosphor (MIT), duotone, for the names the shell uses. Other names keep the line icons below;
+ *  `logo` stays RJ Tools' own mark. */
+const PHOSPHOR = {
+  activity: Pulse, alert: Warning, all: Checks, archive: Archive, bell: Bell, bolt: Lightning, bot: Robot, box: Package,
+  branch: GitBranch, calendar: Calendar, chart: ChartBar, chat: Chat, check: Check, chevD: CaretDown, chevL: CaretLeft,
+  chevR: CaretRight, clipboard: ClipboardText, clock: Clock, close: X, code: Code, cookie: Cookie, copy: Copy,
+  crosshair: Crosshair, download: DownloadSimple, edit: PencilSimple, expand: CornersOut, external: ArrowSquareOut,
+  eye: Eye, eyeoff: EyeSlash, file: FileText, filter: Funnel, gear: GearSix, globe: Globe, grid: SquaresFour,
+  help: Question, home: House, hourglass: Hourglass, info: Info, key: Key, layers: Stack, link: Link, list: ListBullets,
+  lock: Lock, logout: SignOut, mail: Envelope, minus: Minus, monitor: Monitor, moon: Moon, more: DotsThree, note: Notepad,
+  panel: AppWindow, pause: Pause, play: Play, plus: Plus, pulse: Pulse, record: Record, refresh: ArrowClockwise,
+  search: MagnifyingGlass, send: PaperPlaneRight, shield: ShieldCheck, sliders: Sliders, sparkle: Sparkle, star: Star,
+  sun: Sun, tag: Tag, target: Crosshair, trash: Trash, undo: ArrowUUpLeft, upload: UploadSimple, user: User,
+  userPlus: UserPlus, users: UsersThree,
+};
 
 export const ICONS: Record<string, string> = {
   bulb: `<path d="M9 17.5h6M10 20.5h4"/><path d="M12 3.5a5.5 5.5 0 0 0-3.3 9.9c.7.5 1.1 1.3 1.1 2.1v.5h4.4v-.5c0-.8.4-1.6 1.1-2.1A5.5 5.5 0 0 0 12 3.5Z"/>`,
@@ -216,6 +240,8 @@ export const ICONS: Record<string, string> = {
   code: `<path d="m8.5 7-5 5 5 5M15.5 7l5 5-5 5M13.5 5l-3 14"/>`,
 };
 export function Icon({ name: e, size, className = `` }: { name: string; size?: 'sm' | 'lg'; className?: string }) {
+  const Ph = PHOSPHOR[e];
+  if (Ph) return <Ph weight="duotone" className={`ico ico--ph${size ? ` ico--${size}` : ``}${className ? ` ${className}` : ``}`} aria-hidden="true" />;
   return (
     <svg
       className={`ico${size ? ` ico--${size}` : ``}${className ? ` ${className}` : ``}`}
