@@ -539,7 +539,7 @@ function openHelp(tab, section) {
 }
 
 // ---------- account manager ----------
-const PILL = { aktif: ['Aktif', 'good'], tidur: ['Ditidurkan', 'plain'], memuat: ['Memuat', 'warn'], agent: ['Dipakai agent', 'info'], perlu: ['Perlu Anda', 'warn'], dihentikan: ['Dihentikan', 'bad'] };
+const PILL = { aktif: ['Siap', 'good'], tidur: ['Tidur', 'plain'], memuat: ['Memuat', 'warn'], agent: ['Dipakai agent', 'info'], perlu: ['Perlu Anda', 'warn'], dihentikan: ['Dihentikan', 'bad'] };
 /** An account's state as [text, tone, key], the same words on its card and in Kelola akun. */
 export function pill(a) {
   const key = a.agent.stopped ? 'dihentikan' : a.asleep ? 'tidur' : !a.live ? 'memuat' : a.agent.busy ? 'agent' : a.agent.needsUser ? 'perlu' : 'aktif';
@@ -930,7 +930,9 @@ async function toggleRail() {
 }
 
 /** The dock's tools, in order (Ctrl+1 to Ctrl+9). */
-export const TOOLS = ['accounts', 'sites', 'scripts', 'tasks', 'materials', 'data', 'downloads', 'agents', 'workflow'];
+export const TOOLS = ['accounts', 'tasks', 'workflow', 'agents', 'scripts', 'materials', 'data', 'downloads', 'sites'];
+/** Pengaturan > Umum, "Saat membuka platform": 'tab' shows it in the account's card, 'sel' in a new cell beside it. */
+export const openPlatformIn = () => (localStorage.getItem('rj-open-platform') === 'sel' ? 'sel' : 'tab');
 
 /** Switch tools. Into a room the panels are hidden before the room is drawn, or they would float over it
  *  for a frame; back to Akun the grid is drawn first and the panels placed on it. */
@@ -1330,34 +1332,45 @@ const actions = {
     await setView(G.popOut(ui.state.view, next, t.id, ui.state.maxInGrid), { glide: true });
   },
   'tab-in': t => setView(G.hide(ui.state.view, t.id), { glide: true }),
+  // The platform picker, a popover beside the "+" of the account's card (or its list row); centred when neither is on screen.
   'open-tab': a => {
-    const sites = ui.state.sites.filter(s => !ui.state.accounts.some(o => o.account === a.account && o.site === s.id));
-    if (!sites.length) return problem('Semua platform sudah terbuka di akun ini. Tambah platform dulu.');
-    return ask({
-      title: `Buka platform lain: ${a.label}`, ok: 'Buka',
-      text: 'Tab baru memakai sesi login akun ini, jadi cukup login sekali bila platformnya memakai akun yang sama.',
-      fields: [{ name: 'site', label: 'Platform', options: sites.map(s => ({ value: s.id, label: s.name })) }],
-      submit: async v => {
-        const id = await invoke('open_tab', { id: a.id, site: v.site });
-        await refresh();
-        // Opened from a panel: the new tab opens right beside it, both in view. A full grid has no room for
-        // another cell, so there the new tab takes this cell's place.
-        const view = ui.state.view;
-        if (!view.panels.includes(a.id)) return say('Tab dibuka di akun ini.');
-        const full = view.panels.length >= ui.state.maxInGrid;
-        if (full) {
-          entering.set(id, { start: -Infinity, offset: 0 }); // the cell stays where it is: no deal-in
-          ui.tabSlide = { account: a.account, from: a.id };
-        }
-        await setView(G.openBeside(view, a.id, id, ui.state.maxInGrid), { glide: !full });
-        say(full ? 'Tab dibuka di panel ini (grid penuh).' : 'Tab dibuka di samping panel ini.');
-      },
-    });
+    const anchor = [`#grid .card[data-account="${a.id}"] .tabs__add`, `#accounts li[data-acct="${a.account}"] .plist__add`].find(s => document.querySelector(s));
+    return toggleMenu({ kind: 'platforms', id: a.id, ...(anchor ? { anchor } : { x: innerWidth / 2 - 160, y: innerHeight / 5 }) });
+  },
+  // A platform picked there: an open one is only switched to; a new one opens as a tab of this card, or in a cell
+  // beside it ("Buka di sel baru", or the setting). A full grid has no room for another cell: then it is a tab.
+  'platform-open': async (a, _, data) => {
+    const have = ui.state.accounts.find(t => t.account === a.account && t.site === data.site);
+    if (have) return actions['platform-show'](have, have.id);
+    const id = await invoke('open_tab', { id: a.id, site: data.site });
+    await refresh();
+    const view = ui.state.view, from = view.panels.find(p => (a.tabs ?? [a.id]).includes(p));
+    if (!from) return say('Tab dibuka di akun ini.');
+    const beside = data.cell === '1' && view.panels.length < ui.state.maxInGrid;
+    if (!beside) {
+      entering.set(id, { start: -Infinity, offset: 0 }); // the cell stays where it is: no deal-in
+      ui.tabSlide = { account: a.account, from };
+    }
+    await setView(beside ? G.openBeside(view, from, id, ui.state.maxInGrid) : G.switchTab(view, from, id), { glide: beside });
+    say(beside ? 'Platform dibuka di sel baru.' : 'Platform dibuka sebagai tab.');
+  },
+  // "Pisahkan jadi sel sendiri": this tab moves to a cell of its own beside, its old cell shows another tab.
+  'tab-split': async a => {
+    const view = ui.state.view, other = (a.tabs ?? []).find(t => !view.panels.includes(t));
+    if (!other || !view.panels.includes(a.id)) return;
+    await setView(G.popOut(G.switchTab(view, a.id, other), other, a.id, ui.state.maxInGrid), { glide: true });
   },
   'close-tab': a => ask({
     title: `Tutup tab ${a.siteName}: ${a.label}?`, ok: 'Tutup tab',
     text: 'Tab ini dikeluarkan dari akun. Sesi login akun tetap ada.',
-    submit: async () => { await invoke('close_tab', { id: a.id }); forgetStill(a.id); say('Tab ditutup.'); },
+    submit: async () => {
+      // A closed tab leaves the grid; its cell shows another tab of the account instead of disappearing.
+      const view = ui.state.view, other = (a.tabs ?? []).find(t => t !== a.id && !view.panels.includes(t));
+      if (other && view.panels.includes(a.id)) await setView(G.switchTab(view, a.id, other));
+      await invoke('close_tab', { id: a.id });
+      forgetStill(a.id);
+      say('Tab ditutup.');
+    },
   }),
   logout: a => ask({
     title: `Logout: ${a.label}?`, ok: 'Hapus sesi', danger: true,
@@ -1423,9 +1436,14 @@ const actions = {
       { name: 'download', label: 'Folder unduhan', value: ui.state?.downloadDir ?? '', placeholder: 'D:\\Unduhan\\RJ Tools' },
       { name: 'data', label: 'Pindahkan folder data ke (kosong: tidak pindah)', value: ui.state?.pendingDataDir ?? '', placeholder: 'D:\\RJTools\\Data' },
       { name: 'existing', label: 'Pakai folder data yang sudah ada (tanpa menyalin)', value: '', placeholder: 'E:\\RJTools' },
+      { name: 'openPlatform', label: 'Umum · Saat membuka platform', value: openPlatformIn(), options: [{ value: 'tab', label: 'Sebagai tab di kartu (disarankan)' }, { value: 'sel', label: 'Di sel baru, di samping kartu' }] },
     ],
     submit: async v => {
       const done = [];
+      if (v.openPlatform !== openPlatformIn()) {
+        localStorage.setItem('rj-open-platform', v.openPlatform);
+        done.push(v.openPlatform === 'sel' ? 'Platform baru dibuka di sel baru.' : 'Platform baru dibuka sebagai tab.');
+      }
       if (v.download.trim() !== (ui.state?.downloadDir ?? '')) {
         await invoke('set_download_dir', { path: v.download });
         done.push('Folder unduhan diubah.');
@@ -1526,6 +1544,9 @@ function panelShortcut(event) {
   const targets = ui.selected.size ? [...ui.selected] : focused ? [focused] : [];
   const key = event.key.toLowerCase(), ctrl = (event.ctrlKey || event.metaKey) && !event.altKey;
   const onTitle = Boolean(focused) && event.target.classList?.contains('title');
+  // The shortcuts shown in the card's ⋯ menu.
+  if (focused && !ctrl && !event.altKey && !event.shiftKey && ['f2', 'f5', 'f11'].includes(key)) return () => actions[{ f2: 'rename', f5: 'reload', f11: 'max' }[key]](account(focused));
+  if (focused && ctrl && !event.shiftKey && key === 't') return () => actions['open-tab'](account(focused));
   if (ctrl && key === 'm') return event.shiftKey ? restoreAll : targets.length ? () => minimize(targets) : null;
   if (ctrl && !event.shiftKey && key === 'w') return () => closePanels(targets);
   if (onTitle && !ctrl && !event.altKey && key === 'enter') return () => actions.max(account(focused));

@@ -10,12 +10,14 @@ import { ABOUT, HELP } from './help.js';
 import { Manager, PlatformIcon, PlatformStack } from './Manager';
 import { Workflow } from './Workflow.jsx';
 import * as A from '../../ui/accounts.js';
-import { DAYS, G, TOAST_OUT, bindStep, ghostOut, cancelDialog, charCount, closeDialog, closeMenu, hpList, PHONE, releasePanel, stepPanel, columnsOf, rowsOf, connect, connectDialog, invoke, pill, connectMenu, dialogClosed, init, saveSite, status, stillFor, submitDialog, toggleTheme, ui, update } from './controller';
+import { DAYS, G, TOAST_OUT, openPlatformIn, bindStep, ghostOut, cancelDialog, charCount, closeDialog, closeMenu, hpList, PHONE, releasePanel, stepPanel, columnsOf, rowsOf, connect, connectDialog, invoke, pill, connectMenu, dialogClosed, init, saveSite, status, stillFor, submitDialog, toggleTheme, ui, update } from './controller';
 
 /** What full access means. The user chose it; the app must not make it sound smaller. */
 const WARNING = 'Peringatan, akses penuh tanpa izin per akun: program apa pun di akun Windows Anda bisa tersambung tanpa didaftarkan, lalu membaca dan mengendalikan semua akun di semua situs. Termasuk mengirim, memposting, membayar, dan menghapus; mengisi password, kode, dan kartu; menambah, logout, dan menghapus akun; mengunggah file apa pun yang bisa Anda baca di PC ini, termasuk kunci dan data sesi; dan menyimpan unduhan, termasuk file program, ke folder mana pun kecuali folder Startup Windows. File program di tempat lain masih bisa dijalankan oleh Anda, Windows, atau aplikasi lain (misalnya lewat profil PowerShell atau folder XLSTART), jadi agent yang tertipu masih bisa mengambil alih PC ini. Halaman penipu bisa memancing agent melakukan semua itu, dan situs bisa membatasi akun Anda. Isi panel (teks dan gambar) dikirim ke aplikasi agent dan bisa diteruskan ke penyedia model AI-nya. Yang masih ada: tombol Stop, log, dan CAPTCHA tetap harus Anda selesaikan. RJ Tools tidak pernah membuka atau menjalankan file unduhan.';
 
-const TABS = [['accounts', 'Akun'], ['sites', 'Platform'], ['scripts', 'Skrip'], ['tasks', 'Tugas'], ['materials', 'Bahan'], ['data', 'Data'], ['downloads', 'Unduhan'], ['agents', 'Agent'], ['workflow', 'Workflow']];
+const TABS = [['accounts', 'Akun'], ['tasks', 'Tugas'], ['workflow', 'Workflow'], ['agents', 'Agent'], ['scripts', 'Skrip'], ['materials', 'Bahan'], ['data', 'Data'], ['downloads', 'Unduhan'], ['sites', 'Platform']];
+/** The dock's groups, as in the prototype: [label, first tool, tool after the last] in TABS order. */
+const TOOL_GROUPS = [['Kerja', 0, 3], ['Otomasi', 3, 5], ['Aset', 5, 9]];
 const PRESETS = [['1', '1 kolom', '1'], ['2', '2 kolom', '2'], ['2x2', '2×2', '2×2'], ['3', '3 kolom', '3']];
 const TASK_STATUS = { antre: ['antre', 'plain'], dikerjakan: ['berjalan', 'info'], selesai: ['selesai', 'good'], gagal: ['Perlu Anda', 'warn'] };
 const DOWNLOAD_STATUS = { running: ['berjalan', 'info'], done: ['selesai', 'good'], failed: ['gagal', 'bad'] };
@@ -75,9 +77,40 @@ function Tile({ account: a, accounts }) {
 
 const RowButton = ({ a, act, icon, children, tone = '' }) => <button type="button" className={`btn btn--sm${tone}`} data-do={act} data-id={a.id} aria-label={`${children}: ${a.label}`}>{icon && <Icon name={icon} />}{children}</button>;
 
-const MenuItem = ({ a, act, icon, label, danger, ...props }) => (
-  <button type="button" className={`menu__item${danger ? ' menu__item--danger' : ''}`} data-do={act} data-id={a.id} aria-label={`${label}: ${a.label}`} {...props}><Icon name={icon} /><span>{label}</span></button>
+const MenuItem = ({ a, act, icon, label, danger, keys, ...props }) => (
+  <button type="button" className={`menu__item${danger ? ' menu__item--danger' : ''}`} data-do={act} data-id={a.id} aria-label={`${label}: ${a.label}`} aria-keyshortcuts={keys} {...props}><Icon name={icon} /><span>{label}</span>{keys && <small>{keys}</small>}</button>
 );
+
+/** The card's ⋯ menu, grouped as in the prototype: this panel, its platforms, the account. Only what works now. */
+function CardMenu({ a, state }) {
+  const view = state.view, tabs = a.tabs ?? [a.id];
+  const item = (act, icon, label, keys, danger) => <MenuItem a={a} act={act} icon={icon} label={label} keys={keys} danger={danger} {...menuProps} />;
+  const group = text => <p className="menu__group" role="presentation">{text}</p>;
+  const canSplit = tabs.some(t => !view.panels.includes(t)) && view.panels.length < state.maxInGrid;
+  return (
+    <>
+      {group('Panel ini')}
+      {item('reload', 'refresh', 'Muat ulang', 'F5')}
+      {item('home', 'home', 'Halaman awal')}
+      {item('max', 'expand', view.maximized === a.id ? 'Kecilkan' : 'Perbesar', 'F11')}
+      {item('hide', 'minus', 'Minimalkan', 'Ctrl+M')}
+      {a.live && item(a.asleep ? 'wake' : 'sleep', a.asleep ? 'sun' : 'moon', a.asleep ? 'Bangunkan' : 'Tidurkan')}
+      <div className="menu__sep" role="separator" />
+      {group('Platform')}
+      {item('open-tab', 'all', 'Buka platform lain…', 'Ctrl+T')}
+      {tabs.length > 1 && item('close-tab', 'close', `Tutup tab ${a.siteName}`)}
+      {canSplit && item('tab-split', 'external', 'Pisahkan jadi sel sendiri')}
+      <div className="menu__sep" role="separator" />
+      {group('Akun')}
+      {item('rename', 'edit', 'Ganti nama', 'F2')}
+      {item('move', 'tag', 'Pindah kategori')}
+      {item('cookie-import-account', 'cookie', 'Impor cookie')}
+      {item('logout', 'logout', 'Logout')}
+      <div className="menu__sep" role="separator" />
+      {item('delete', 'trash', 'Hapus akun…', undefined, true)}
+    </>
+  );
+}
 
 /** What can be done to an account. `inCard` adds the two header buttons a narrow card has no room for. */
 function AccountActions({ a, state, props, inCard }) {
@@ -695,7 +728,7 @@ function ToolButton({ a, act, icon, label, title, className = '', ...props }) {
 
 /** The theme's popover menu (Overlays.tsx: PopView and openMenu). It opens from `menu.anchor`, or at the
  *  pointer for a right click. */
-function PopMenu({ menu, label, children }) {
+function PopMenu({ menu, label, focus, children }) {
   const node = useRef(null);
   const [place, setPlace] = useState(null);
   const isContext = menu.x !== undefined; // at the pointer: a right click
@@ -710,7 +743,7 @@ function PopMenu({ menu, label, children }) {
     } else {
       const from = anchor()?.getBoundingClientRect();
       if (!from) return;
-      const left = Math.max(10, Math.min(['category', 'platform'].includes(menu.kind) ? from.left : from.right - width, innerWidth - width - 10));
+      const left = Math.max(10, Math.min(['category', 'platform', 'platforms'].includes(menu.kind) ? from.left : from.right - width, innerWidth - width - 10));
       const above = from.bottom + 8 + height > innerHeight - 10 && from.top - height - 8 > 10;
       const top = above ? from.top - height - 8 : Math.max(10, Math.min(from.bottom + 8, innerHeight - height - 10));
       setPlace({ left, top, origin: `${from.left + from.width / 2 - left}px ${above ? '100%' : '0%'}` });
@@ -720,7 +753,7 @@ function PopMenu({ menu, label, children }) {
   useLayoutEffect(() => {
     if (!place) return;
     gsap.fromTo(node.current, { scale: 0.92, opacity: 0, y: -6, transformOrigin: place.origin }, { scale: 1, opacity: 1, y: 0, duration: motionDur(0.4), ease: 'back.out(2)', clearProps: 'transform,opacity' });
-    (node.current.querySelector('[aria-checked="true"]') ?? items()[0])?.focus({ preventScroll: true });
+    (node.current.querySelector(focus ?? '[aria-checked="true"]') ?? items()[0])?.focus({ preventScroll: true });
   }, [place]);
   useEffect(() => {
     const outside = event => {
@@ -879,7 +912,41 @@ function Menus({ state }) {
     );
   }
   const a = state.accounts.find(x => x.id === menu.id);
-  return a ? <PopMenu menu={menu} label={`Aksi lain: ${a.label}`} key={menu.key}><AccountActions a={a} state={state} props={menuProps} inCard={menu.kind === 'card'} /></PopMenu> : null;
+  if (!a) return null;
+  if (menu.kind === 'platforms') return <PlatformPicker a={a} state={state} menu={menu} key={menu.key} />;
+  return <PopMenu menu={menu} label={`Aksi lain: ${a.label}`} key={menu.key}>{menu.kind === 'card' ? <CardMenu a={a} state={state} /> : <AccountActions a={a} state={state} props={menuProps} />}</PopMenu>;
+}
+
+/** "+" on a card: every platform, "Terbuka" when this account already has it (then it only switches to that tab). */
+function PlatformPicker({ a, state, menu }) {
+  const [query, setQuery] = useState('');
+  const [cell, setCell] = useState(openPlatformIn() === 'sel');
+  const q = query.trim().toLowerCase();
+  const open = new Set(state.accounts.filter(t => t.account === a.account).map(t => t.site));
+  const sites = state.sites.filter(s => !q || s.name.toLowerCase().includes(q));
+  const onKeyDown = event => {
+    if (event.key !== 'Enter') return;
+    event.preventDefault();
+    event.currentTarget.closest('.pop').querySelector('[data-do="platform-open"]')?.click();
+  };
+  return (
+    <PopMenu menu={menu} label={`Buka platform di ${a.label}`} focus=".pfpick__search input">
+      <p className="pfpick__title" role="presentation">{`Buka platform di ${a.label}`}</p>
+      <label className="inwrap pfpick__search"><Icon name="search" /><input className="input" type="search" placeholder="Cari platform…" aria-label="Cari platform" value={query} onChange={e => setQuery(e.target.value)} onKeyDown={onKeyDown} /></label>
+      {sites.map(s => {
+        const has = open.has(s.id);
+        return (
+          <button type="button" className={`menu__item pfpick__item${has ? ' is-open' : ''}`} {...menuProps} data-do="platform-open" data-id={a.id} data-site={s.id} data-cell={cell ? '1' : ''} key={s.id}>
+            <PlatformIcon t={{ site: s.id, siteName: s.name }} />
+            <span className="cell__text meta"><b>{s.name}</b><small>{has ? 'Sudah terbuka di akun ini' : 'Sesi login akun ini dipakai'}</small></span>
+            <em>{has ? 'Terbuka' : 'Buka'}</em>
+          </button>
+        );
+      })}
+      {!sites.length && <p className="muted pfpick__none" role="presentation">{state.sites.length ? 'Tidak ada platform yang cocok.' : 'Belum ada platform. Tambah dulu di Platform.'}</p>}
+      <label className="pfpick__cell"><input type="checkbox" checked={cell} onChange={e => setCell(e.target.checked)} />Buka di sel baru, bukan sebagai tab</label>
+    </PopMenu>
+  );
 }
 
 /** The account's tabs, one platform each, in one login session. A click shows that tab in this cell; the tab that
@@ -888,12 +955,12 @@ function TabStrip({ a, state }) {
   const tabs = (a.tabs ?? [a.id]).map(id => state.accounts.find(t => t.id === id)).filter(Boolean);
   const list = useRef(null), thumb = useRef(null);
   useLayoutEffect(() => {
-    const active = list.current.querySelector('[aria-selected="true"]');
+    const active = list.current.querySelector('.ptab.is-active');
     const slide = ui.tabSlide?.account === a.account && ui.tabSlide;
     if (slide) {
       // This cell just switched tabs: the marker moves from the tab it showed before.
       ui.tabSlide = null;
-      clipIndicator(thumb.current, list.current.querySelector(`[data-id="${slide.from}"]`), { animate: false, radius: 7 });
+      clipIndicator(thumb.current, list.current.querySelector(`.ptab[data-tab="${slide.from}"]`), { animate: false, radius: 7 });
     }
     clipIndicator(thumb.current, active, { animate: Boolean(slide), radius: 7 });
   });
@@ -911,14 +978,18 @@ function TabStrip({ a, state }) {
       <div className="tabs" role="tablist" aria-label={`Tab platform ${a.label}`} ref={list} onKeyDown={onKeyDown}>
         <span className="tabs__thumb" ref={thumb} aria-hidden="true" />
         {tabs.map(t => {
-          const own = t.id !== a.id && state.view.panels.includes(t.id);
+          const own = t.id !== a.id && state.view.panels.includes(t.id), active = t.id === a.id;
           return (
-            <button type="button" role="tab" className={`tab${own ? ' is-out' : ''}${t.asleep ? ' is-asleep' : ''}`} aria-selected={t.id === a.id} tabIndex={t.id === a.id ? 0 : -1}
-              data-do="tab" data-id={t.id} data-from={a.id} key={t.id} title={own ? `${t.siteName}: punya panel sendiri` : t.siteName}>{t.siteName}</button>
+            <span className={`ptab${active ? ' is-active' : ''}`} data-tab={t.id} role="presentation" key={t.id}>
+              <button type="button" role="tab" className={`tab${own ? ' is-out' : ''}${t.asleep ? ' is-asleep' : ''}`} aria-selected={active} tabIndex={active ? 0 : -1}
+                data-do="tab" data-id={t.id} data-from={a.id} title={own ? `${t.siteName}: punya panel sendiri` : t.siteName}><PlatformIcon t={t} /><span>{t.siteName}</span></button>
+              {/* The last tab cannot be closed: an account always keeps one. */}
+              {active && tabs.length > 1 && <button type="button" className="tab__x" data-do="close-tab" data-id={t.id} tabIndex={-1} aria-label={`Tutup tab ${t.siteName}: ${a.label}`} title={`Tutup tab ${t.siteName}`}><Icon name="close" size="sm" /></button>}
+            </span>
           );
         })}
       </div>
-      <button type="button" className="ibtn tabs__add" data-do="open-tab" data-id={a.id} aria-label={`Buka platform lain: ${a.label}`} title="Buka platform lain"><Icon name="plus" size="sm" /></button>
+      <button type="button" className="ibtn tabs__add" data-do="open-tab" data-id={a.id} aria-label={`Buka platform: ${a.label}`} aria-haspopup="dialog" aria-expanded={ui.menu?.kind === 'platforms' && ui.menu.id === a.id} title="Buka platform (Ctrl+T)"><Icon name="plus" size="sm" /></button>
     </div>
   );
 }
@@ -927,7 +998,7 @@ function Card({ a, state }) {
   const view = ui.grid.view;
   // Agent status changes with every command; React patches the existing nodes, so Stop never moves from under the pointer.
   const [text, tone, key] = pill(a);
-  const pillText = key === 'agent' ? `Dipakai: ${a.agent.busy}` : text;
+  const pillTitle = key === 'agent' ? `Dipakai: ${a.agent.busy}` : text;
   const [stopIcon, stopLabel, stopAct] = a.agent.stopped ? ['play', 'Lanjutkan agent', 'agent-resume'] : ['pause', 'Stop agent', 'agent-stop'];
   const delay = ui.grid.enter[a.id];
   // While panels move the body stays empty: a loading note must never flash through a transition.
@@ -949,21 +1020,17 @@ function Card({ a, state }) {
           <button type="button" ref={check} className="check sel-check card-sel" role="checkbox" aria-checked={picked} data-do="toggle-select" data-id={a.id} aria-label={`Pilih panel ${a.label}`} title={picked ? 'Batal pilih' : 'Pilih panel'}><Icon name="check" /></button>
           <Tile account={a} accounts={state.accounts} />
           <div className="title" tabIndex={0} title={`${a.label} · ${a.origin}\nSeret kepala panel untuk mengurutkan. Ctrl+klik: pilih. Ctrl+A: pilih semua. Alt+panah: pindah. Ctrl+panah: lebar kolom.`}>
-            <b>{a.label}</b><span className="origin"><bdi dir="ltr">{a.origin}</bdi></span>
+            <b>{a.label}</b>
           </div>
-          <span ref={pillNode} className={`pill pill--${tone}`} data-st={key} title={pillText} role="img" aria-label={`Status: ${pillText}`}><span className="pill-text">{pillText}</span></span>
+          <span ref={pillNode} className={`cstate cstate--${tone}`} data-st={key} title={pillTitle} role="img" aria-label={`Status: ${pillTitle}`}><span className="pill-text">{text}</span></span>
+          <div className="tools">
+            {/* Stop shows only while an agent works here or is stopped; "Stop all" is lifted only by "resume all". */}
+            {(a.agent.busy || a.agent.stopped) && <ToolButton a={a} act={stopAct} icon={stopIcon} label={stopLabel} className=" is-alert" disabled={state.agentsStopped} title={state.agentsStopped ? 'Semua agent dihentikan. Lanjutkan semua di tab Agent.' : stopLabel} />}
+            <ToolButton a={a} act="max" icon="expand" label="Perbesar" title={view.maximized === a.id ? 'Kecilkan (F11)' : 'Perbesar (F11)'} aria-pressed={view.maximized === a.id} />
+            <ToolButton a={a} act="more" icon="more" label="Aksi lainnya" aria-haspopup="menu" aria-expanded={ui.menu?.kind === 'card' && ui.menu.id === a.id} />
+          </div>
         </div>
         <TabStrip a={a} state={state} />
-        <div className="tools">
-          {/* "Stop all" is lifted only by "resume all", not card by card. */}
-          <ToolButton a={a} act={stopAct} icon={stopIcon} label={stopLabel} className={a.agent.busy || a.agent.stopped ? ' is-alert' : ''} disabled={state.agentsStopped} title={state.agentsStopped ? 'Semua agent dihentikan. Lanjutkan semua di tab Agent.' : stopLabel} />
-          <ToolButton a={a} act="reload" icon="refresh" label="Muat ulang" />
-          <ToolButton a={a} act="home" icon="home" label="Halaman awal" />
-          <ToolButton a={a} act="max" icon="expand" label="Perbesar" title={view.maximized === a.id ? 'Kecilkan' : 'Perbesar'} aria-pressed={view.maximized === a.id} />
-          <ToolButton a={a} act="more" icon="more" label="Aksi lainnya" aria-haspopup="menu" aria-expanded={ui.menu?.kind === 'card' && ui.menu.id === a.id} />
-          <ToolButton a={a} act="hide" icon="minus" label="Minimalkan" />
-          <ToolButton a={a} act="close" icon="close" label="Tutup panel" />
-        </div>
         {sync && (
           <div className="sync-row">
             <span className={`pill pill--${sync.tone} sync-pill`}>{sync.label}</span>
@@ -1265,13 +1332,14 @@ function Dock({ state }) {
       <span className="tooldock__line" aria-hidden="true" />
       <div className="tooldock__tools" ref={tools}>
         <span className="tooldock__thumb" ref={thumb} aria-hidden="true" />
-        {TABS.map(([id, text], i) => (
+        {TABS.map(([id, text], i) => [
+          TOOL_GROUPS.filter(g => g[1] === i).map(([name]) => <span className="tooldock__group" aria-hidden="true" key={name}>{name}</span>),
           <button type="button" className="tooldock__btn" data-tab={id} aria-pressed={ui.tab === id} title={`${text} (Ctrl+${i + 1})`} key={id}>
             <Icon name={TOOL_ICON[id]} />
             <span className="tooldock__label">{text}</span>
             {Boolean(counts[id]) && <span className="tooldock__count" id={id === 'accounts' ? 'account-count' : id === 'downloads' ? 'download-count' : undefined}>{counts[id]}</span>}
           </button>
-        ))}
+        ])}
       </div>
       <span className="tooldock__space" />
       {item('panel', ui.mini ? 'Lebarkan sidebar' : 'Lipat sidebar', { id: 'rail', 'data-do': 'rail', 'aria-expanded': !ui.mini, hidden: ui.tab !== 'accounts' })}
