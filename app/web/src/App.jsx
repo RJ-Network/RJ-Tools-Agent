@@ -973,7 +973,7 @@ function Card({ a, state }) {
       </header>
       <div className="body">
         {a.asleep
-          ? <div className="note"><p>Panel tidur. Ditidurkan manual untuk menghemat memori.</p><RowButton a={a} act="wake" tone=" btn--primary">Bangunkan</RowButton></div>
+          ? <div className="note"><p>Panel tidur untuk menghemat memori. Bangun lagi saat dipakai agent.</p><RowButton a={a} act="wake" tone=" btn--primary">Bangunkan</RowButton></div>
           : <span>{note === 'Memuat panel…' && <i className="live" aria-hidden="true" />}{note}</span>}
         {still && <img src={still} alt="" />}
       </div>

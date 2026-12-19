@@ -527,6 +527,70 @@ pub fn wake(app: &AppHandle, account: &str) -> Result<(), String> {
     park(app, account)
 }
 
+/// How often the timer looks for hidden tabs to put to sleep.
+const SLEEP_ROUND: Duration = Duration::from_secs(30);
+
+/// The background timer of "Tidurkan tab tersembunyi". Runs for the life of the app.
+pub fn sleep_idle_loop(app: AppHandle) {
+    loop {
+        std::thread::sleep(SLEEP_ROUND);
+        let minutes = crate::settings::load(&app.state::<Shared>().boot_dir).sleep_after();
+        sleep_idle(&app, minutes);
+    }
+}
+
+/// Put to sleep the hidden tabs that nobody saw or used for `minutes` (see `policy::may_sleep`).
+fn sleep_idle(app: &AppHandle, minutes: u32) {
+    let shared = app.state::<Shared>();
+    let now = now_ms();
+    // A download is listed by its account's name; every tab of that account counts as transferring.
+    let (names, running): (HashMap<String, String>, Vec<String>) = {
+        let store = lock(&shared.store);
+        let names = store.state.panels().map(|(a, t)| (t.id.clone(), a.label.clone())).collect();
+        (names, store.state.downloads.iter().filter(|d| d.status == "running").map(|d| d.account.clone()).collect())
+    };
+    // Asked before `live` is taken: the two locks are never held together.
+    let used: HashMap<&String, u64> = names.keys().filter_map(|id| Some((id, shared.gate.used_ago(id)?.as_millis() as u64))).collect();
+    let candidates: Vec<String> = {
+        let mut live = lock(&shared.live);
+        live.panels
+            .iter_mut()
+            .filter_map(|(id, p)| {
+                if p.visible {
+                    p.last_shown = now; // the grid does not report each frame: on screen at this round is "seen now"
+                }
+                let idle = policy::Idle {
+                    ready: p.ready,
+                    asleep: p.asleep,
+                    visible: p.visible,
+                    shown_ago: now.saturating_sub(p.last_shown),
+                    used_ago: used.get(id).copied(),
+                    transferring: names.get(id).is_some_and(|name| running.contains(name)),
+                };
+                policy::may_sleep(&idle, minutes).then(|| id.clone())
+            })
+            .collect()
+    };
+    let mut slept = false;
+    for id in candidates {
+        let Some(view) = webview(app, &id) else { continue };
+        if engine::playing_audio(&view).unwrap_or(true) {
+            continue; // unknown counts as playing
+        }
+        let _ops = exclusive(&shared.ops);
+        // Held until the panel is marked asleep, so no agent command can start in between.
+        let Some(_hold) = shared.gate.reserve(&id) else { continue };
+        // Looked at again under `ops`: the shell may have shown it meanwhile.
+        if lock(&shared.live).panels.get(&id).is_none_or(|p| p.visible || p.asleep || !p.ready) {
+            continue;
+        }
+        slept |= sleep(app, &id).is_ok();
+    }
+    if slept {
+        changed(app);
+    }
+}
+
 /// A panel's own buttons.
 pub fn action(app: &AppHandle, account: &str, action: &str) -> Result<(), String> {
     let shared = app.state::<Shared>();

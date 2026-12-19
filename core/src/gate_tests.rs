@@ -15,6 +15,7 @@ struct Fake {
     log: RefCell<Vec<Entry>>,
     log_broken: Cell<bool>,
     presence: Cell<Presence>,
+    woken: Cell<u32>,
     url: RefCell<String>,
     needs_user: Cell<bool>,
     ran: RefCell<Vec<Action>>,
@@ -60,6 +61,11 @@ impl Host for Fake {
     fn presence(&self, _: &str) -> Presence {
         self.presence.get()
     }
+    fn wake(&self, _: &str) -> Result<(), Denial> {
+        self.woken.set(self.woken.get() + 1);
+        self.presence.set(Presence::Open);
+        Ok(())
+    }
     fn page(&self, _: &str) -> Result<Page, Denial> {
         Ok(Page { url: self.url.borrow().clone(), needs_user: self.needs_user.get() })
     }
@@ -100,6 +106,7 @@ fn fake(name: &str) -> (Fake, Gate, [String; 2]) {
         log: RefCell::default(),
         log_broken: Cell::new(false),
         presence: Cell::new(Presence::Open),
+        woken: Cell::new(0),
         url: RefCell::new("http://127.0.0.1:8791/app.html?token=RAHASIA".into()),
         needs_user: Cell::new(false),
         ran: RefCell::default(),
@@ -280,8 +287,6 @@ fn what_is_still_refused_has_fixed_reason_codes_and_nothing_runs() {
     ] {
         assert_eq!(call(tool, Some(&a), args.clone()), "argumen_salah", "{tool} {args}");
     }
-    fake.presence.set(Presence::Asleep);
-    assert_eq!(call("snapshot", Some(&a), json!({})), "tidur");
     fake.presence.set(Presence::Closed);
     assert_eq!(call("snapshot", Some(&a), json!({})), "panel_tertutup");
     fake.presence.set(Presence::Open);
@@ -780,4 +785,17 @@ fn a_panel_stays_with_its_last_agent_for_a_while_and_stop_ends_that() {
     assert_eq!(code(short.call(&fake, "satu", "snapshot", Some(&a), &json!({}))), "ok");
     std::thread::sleep(Duration::from_millis(80));
     assert_eq!(code(short.call(&fake, "dua", "snapshot", Some(&a), &json!({}))), "ok");
+}
+
+#[test]
+fn a_sleeping_panel_is_woken_for_the_agent_command() {
+    let (fake, gate, [a, ..]) = fake("wake");
+    fake.presence.set(Presence::Asleep);
+    assert_eq!(code(gate.call(&fake, "satu", "snapshot", Some(&a), &json!({}))), "ok");
+    assert_eq!(fake.woken.get(), 1);
+    assert_eq!(fake.ran.borrow().len(), 1, "the command ran after waking");
+    assert!(gate.used_ago(&a).is_some_and(|ago| ago < Duration::from_secs(5)));
+    // Already awake: not woken again.
+    assert_eq!(code(gate.call(&fake, "satu", "snapshot", Some(&a), &json!({}))), "ok");
+    assert_eq!(fake.woken.get(), 1);
 }

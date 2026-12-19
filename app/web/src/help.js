@@ -148,8 +148,9 @@ export const HELP = [
   },
   {
     id: 'settings', title: 'Pengaturan',
-    intro: 'Folder unduhan dan folder data RJ Tools.',
+    intro: 'Tidur tab tersembunyi, folder unduhan dan folder data RJ Tools.',
     steps: [
+      'Tidurkan tab tersembunyi (bawaan: setelah 5 menit): tab platform yang tidak terlihat dan tidak dipakai agent selama waktu itu berhenti memakai CPU dan memori. Tab yang sedang mengunduh atau memutar suara tetap aktif. Tab bangun saat diklik atau dipakai agent.',
       'Folder unduhan berlaku langsung untuk unduhan berikutnya.',
       'Folder data pindah setelah RJ Tools ditutup dan dibuka lagi. Folder tujuan harus kosong; setelah semua tersalin, data lama dihapus.',
       'Jangan hapus folder %LOCALAPPDATA%\\RJTools: penunjuk ke folder data ada di sana.',

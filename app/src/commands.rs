@@ -74,9 +74,10 @@ pub async fn get_state(app: AppHandle, shared: State<'_, Shared>) -> R<Value> {
         "sites": data.modules.iter().map(|m| json!({ "id": m.id, "name": m.name, "startUrl": m.start_url, "domains": m.domains, "loginDomains": m.login_domains,
             "termsUrl": m.terms_url, "checkedOn": m.checked_on, "uploadFolders": m.upload_folders, "agentMax": if m.agent_max.is_empty() { "none" } else { &m.agent_max } })).collect::<Vec<_>>(),
         "downloadDir": shared.download_dir().to_string_lossy(), "pendingDeletion": data.trash.len(),
-        "dataDir": shared.data_dir.to_string_lossy(), "pendingDataDir": stored.move_data_to.map(|p| p.to_string_lossy().into_owned()),
+        "dataDir": shared.data_dir.to_string_lossy(), "pendingDataDir": stored.move_data_to.as_ref().map(|p| p.to_string_lossy().into_owned()),
         // Never the key itself: the shell only learns that one is set.
         "agentSettings": agent_settings,
+        "sleepAfter": stored.sleep_after(),
         "builtin": { "running": shared.builtin.running.load(Ordering::SeqCst), "task": lock(&shared.builtin.task).clone(), "chat": lock(&shared.builtin.chat).clone() },
     }))
 }
@@ -1279,6 +1280,15 @@ pub async fn place_panels(app: AppHandle, shared: State<'_, Shared>, places: Has
     } else {
         Err(errors.join(" "))
     }
+}
+
+/// "Tidurkan tab tersembunyi": minutes, 0 for off. Read by the timer at its next round.
+#[tauri::command]
+pub async fn set_sleep_after(shared: State<'_, Shared>, minutes: u32) -> R<()> {
+    if !policy::SLEEP_AFTER_CHOICES.contains(&minutes) {
+        return Err("Pilihan waktu tidur tidak dikenal.".into());
+    }
+    settings::update(&shared.boot_dir, |s| s.sleep_after = Some(minutes)).map(|_| ())
 }
 
 /// Manual sleep. On failure the panel stays awake and the user is told.

@@ -342,6 +342,35 @@ pub fn oldest_to_sleep(live: &[(String, u64)], max: usize) -> Vec<String> {
     by_age.iter().take(live.len().saturating_sub(max)).map(|(id, _)| id.clone()).collect()
 }
 
+/// Choices for "Tidurkan tab tersembunyi", in minutes; 0 is off.
+pub const SLEEP_AFTER_CHOICES: [u32; 5] = [0, 1, 5, 15, 30];
+pub const SLEEP_AFTER_DEFAULT: u32 = 5;
+
+/// What the background timer knows of one live panel. Agent holds and leases are checked by the gate's reservation.
+pub struct Idle {
+    pub ready: bool,
+    pub asleep: bool,
+    pub visible: bool,
+    /// Milliseconds since the panel was last on screen.
+    pub shown_ago: u64,
+    /// Milliseconds since an agent command last started there; `None`: never.
+    pub used_ago: Option<u64>,
+    /// A download of its account runs.
+    pub transferring: bool,
+}
+
+/// May a hidden tab fall asleep after `after_min` minutes (0: never)?
+pub fn may_sleep(p: &Idle, after_min: u32) -> bool {
+    let window = u64::from(after_min) * 60_000;
+    after_min > 0
+        && p.ready
+        && !p.asleep
+        && !p.visible
+        && !p.transferring
+        && p.shown_ago >= window
+        && p.used_ago.is_none_or(|ago| ago >= window)
+}
+
 /// Without WebView profiles every panel shares one cookie store. It belongs to the profile that used it first
 /// (`owner`, empty if none) until that profile is deleted; closing the panel or restarting does not free it.
 pub fn shared_store_refusal(multi_profile: bool, owner: &str, profile: &str) -> Option<&'static str> {
@@ -381,6 +410,20 @@ mod tests {
         assert_eq!(oldest_to_sleep(&live, PHONE_LIVE_MAX), vec!["b"]);
         assert_eq!(oldest_to_sleep(&live, 2), vec!["b", "d", "a"]);
         assert!(oldest_to_sleep(&live, 5).is_empty());
+    }
+
+    #[test]
+    fn only_a_hidden_idle_tab_may_sleep() {
+        let idle = || Idle { ready: true, asleep: false, visible: false, shown_ago: 6 * 60_000, used_ago: None, transferring: false };
+        assert!(may_sleep(&idle(), 5));
+        assert!(!may_sleep(&idle(), 0), "Mati");
+        assert!(!may_sleep(&idle(), 15), "not unseen long enough");
+        assert!(!may_sleep(&Idle { ready: false, ..idle() }, 5));
+        assert!(!may_sleep(&Idle { asleep: true, ..idle() }, 5));
+        assert!(!may_sleep(&Idle { visible: true, ..idle() }, 5));
+        assert!(!may_sleep(&Idle { transferring: true, ..idle() }, 5));
+        assert!(!may_sleep(&Idle { used_ago: Some(60_000), ..idle() }, 5), "an agent used it a minute ago");
+        assert!(may_sleep(&Idle { used_ago: Some(5 * 60_000), ..idle() }, 5));
     }
 
     #[test]
