@@ -31,6 +31,9 @@ const rpc = (op, extra = {}) => new Promise((ok, no) => { const id = next++; con
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const ev = (target, expr) => rpc('eval', { target, expr });
 const invoke = (c, a = {}) => ev('shell', `window.__TAURI_INTERNALS__.invoke(${JSON.stringify(c)}, ${JSON.stringify(a)})`);
+// A panel stays with the agent that used it last (gate KEEP, 30 s); each rj-mcp is its own agent, also with the same
+// --agent. The user's Stop all ends that, so a check that hands a panel to another client does this first.
+const release = async () => { await invoke('stop_agents', { account: null }); await invoke('resume_agents', { account: null }); };
 const until = async (fn, what, ms = 30000) => { const t = Date.now(); while (Date.now() - t < ms) { try { if (await fn()) return; } catch {} await sleep(100); } throw new Error('timeout ' + what); };
 
 const clients = [];
@@ -82,16 +85,24 @@ try {
   });
 
   await check('three clients (two with the same name) use many panels at once without "sibuk"', async () => {
-    const results = await Promise.all(grid.flatMap((panel, i) => [[a, b, c][i % 3].call('snapshot', { panel }), [b, c, a][i % 3].call('wait_for', { panel, text: 'halo' })]));
+    const results = await Promise.all(grid.flatMap((panel, i) => { const m = [a, b, c][i % 3]; return [m.call('snapshot', { panel }), m.call('wait_for', { panel, text: 'halo' })]; }));
     assert.deepEqual(results.filter(r => r.error).map(r => r.text), []);
   });
 
-  await check('commands on the same panel from three clients take turns, none is lost', async () => {
+  await check('a panel stays with its last agent: another session, also with the same name, is refused at once', async () => {
+    for (const other of [b, c]) assert.match((await other.call('snapshot', { panel: p1 })).text, /^ditolak: sibuk/);
+    await ok(a, 'snapshot', { panel: p1 });
+    await release();
+    await ok(b, 'snapshot', { panel: p1 }); // after Stop all the panel is free for anyone
+    await release();
+  });
+
+  await check('commands of one agent on the same panel take turns, none is lost', async () => {
     const id = element((await ok(a, 'snapshot', { panel: p1 })).text, 'Kirim');
     await ev(p1, '(window.clicks = [], true)');
-    const count = () => log().filter(e => e.tool === 'click' && e.account === 'uji01' && e.result === 'ok').length;
+    const count = () => log().filter(e => e.tool === 'click' && e.account.startsWith('uji01 · ') && e.result === 'ok').length;
     const before = log().length ? count() : 0;
-    const results = await Promise.all([a, b, c].flatMap(m => [1, 2, 3, 4, 5].map(() => m.call('click', { panel: p1, element: id }))));
+    const results = await Promise.all(Array.from({ length: 15 }, () => a.call('click', { panel: p1, element: id })));
     assert.deepEqual(results.filter(r => r.error).map(r => r.text), []);
     assert.equal(await ev(p1, 'window.clicks.length'), 15);
     assert.equal(count() - before, 15);
@@ -108,22 +119,26 @@ try {
   await check('another client\'s snapshot does not make an element id point somewhere else', async () => {
     const mine = element((await ok(a, 'snapshot', { panel: p3 })).text, 'Kirim');
     await ev(p3, '(window.clicks = [], document.body.insertAdjacentHTML("afterbegin", "<button>Hapus semua</button>"), true)');
+    await release();
     const theirs = (await ok(b, 'snapshot', { panel: p3 })).text;
     assert.equal(element(theirs, 'Kirim'), mine);
     assert.notEqual(element(theirs, 'Hapus semua'), mine);
+    await release();
     await ok(a, 'click', { panel: p3, element: mine });
     assert.deepEqual(await ev(p3, 'window.clicks'), ['Kirim']);
+    await release();
     await ok(b, 'navigate', { panel: p3, url: base + 'baru' });
     const fresh = element((await ok(b, 'snapshot', { panel: p3 })).text, 'Kirim');
     assert.notEqual(fresh, mine, 'a number is never used twice for one panel');
+    await release();
     assert.match((await a.call('click', { panel: p3, element: mine })).text, /sudah tidak berlaku/);
   });
 
   await check('bulk click, type, press and navigate reach all 11 panels, also those off screen', async () => {
     for (const id of grid) await ev(id, '(window.clicks = [], window.keys = 0, document.addEventListener("keydown", () => keys++), true)');
     const click = report(await a.call('batch', { tool: 'click', panels: grid, target: 'Kirim' }));
-    const type = report(await b.call('batch', { tool: 'type', panels: grid, target: 'Pesan', text: 'massal' }));
-    const press = report(await c.call('batch', { tool: 'press', panels: grid, key: 'End' }));
+    const type = report(await a.call('batch', { tool: 'type', panels: grid, target: 'Pesan', text: 'massal' }));
+    const press = report(await a.call('batch', { tool: 'press', panels: grid, key: 'End' }));
     assert.deepEqual([click.ok, type.ok, press.ok], [11, 11, 11]);
     await sleep(300);
     for (const id of grid) assert.deepEqual(await ev(id, '[clicks.filter(t => t === "Kirim").length, document.getElementById("box").value, keys > 0]'), [1, 'massal', true], id);
@@ -203,6 +218,7 @@ try {
   });
 
   await check('Stop all in the middle of a bulk command ends every panel of it', async () => {
+    await release();
     const t0 = Date.now();
     const running = [a.call('batch', { tool: 'wait_for', panels: grid, text: 'tidak akan ada', timeout_ms: 30000 }), b.call('batch', { tool: 'wait_for', panels: grid, text: 'juga tidak', timeout_ms: 30000 })];
     await sleep(1200);
@@ -215,6 +231,7 @@ try {
   });
 
   await check('Stop of one panel in the middle of a bulk command ends only that panel', async () => {
+    await release(); // the commands Stop all ended keep their panels for a and b
     const running = a.call('batch', { tool: 'wait_for', panels: [p1, p2, p3], text: 'tidak akan ada', timeout_ms: 4000 });
     await sleep(1000);
     await invoke('stop_agents', { account: p2 });
@@ -234,19 +251,20 @@ try {
     assert.ok(files.every(f => fs.readFileSync(path.join(chosen, f), 'utf8') === 'ISI-HASIL'));
   });
 
-  await check('closing and deleting stay refused while the panel is in use; a read waits its turn', async () => {
+  await check('closing and deleting stay refused while the panel is in use; its agent\'s own read waits its turn', async () => {
     const waiting = a.call('wait_for', { panel: p1, text: 'tidak akan ada', timeout_ms: 3000 });
     await sleep(500);
     assert.match((await b.call('close_panel', { panel: p1 })).text, /^ditolak: sibuk/);
     // Logout and delete are never an agent's: refused whether or not the panel is in use.
     for (const tool of ['delete_account', 'logout_account']) assert.match((await b.call(tool, { panel: p1 })).text, /hanya_user|hanya oleh user/, tool);
     const t0 = Date.now();
-    await ok(b, 'snapshot', { panel: p1 });
+    await ok(a, 'snapshot', { panel: p1 });
     assert.ok(Date.now() - t0 > 1500, 'waited ' + (Date.now() - t0));
     await waiting;
   });
 
   await check('calls still in progress are answered after the client closes its input', async () => {
+    await release();
     const d = client('tutup');
     await d.ask('initialize', { protocolVersion: '2025-06-18' });
     const running = d.call('wait_for', { panel: p1, text: 'tidak akan ada', timeout_ms: 1500 });
