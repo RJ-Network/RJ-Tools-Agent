@@ -127,6 +127,11 @@ pub fn clip(_w: &View, _part: Option<[i32; 4]>) -> R<()> {
     Ok(())
 }
 
+/// shortcut: the plugin cannot tell yet, so a phone tab playing sound may sleep; ask the plugin when it can.
+pub fn playing_audio(_w: &View) -> R<bool> {
+    Ok(false)
+}
+
 pub fn resume(w: &View) -> R<()> {
     plugin(&w.app).resume(&w.label)
 }

@@ -7,7 +7,26 @@ gsap.registerPlugin(Flip);
 export const reducedMotionQuery = matchMedia(`(prefers-reduced-motion: reduce)`);
 export const prefersReducedMotion = () => reducedMotionQuery.matches;
 export const finePointerQuery = matchMedia(`(hover: hover) and (pointer: fine)`);
-export const motionDur = (e: number): number => (reducedMotionQuery.matches ? 0 : e);
+// The one place the Animasi setting is read. penuh: all motion; hemat (default): only short (<=150 ms)
+// opacity/transform touches, nothing on scroll, tab switch or panel placement; mati: none. Without a choice
+// the system's reduced-motion wish means mati.
+const MODES = [`penuh`, `hemat`, `mati`];
+export let motionMode = `hemat`;
+export const motionChoice = () => (MODES.includes(localStorage.getItem(`rj-motion`)) ? localStorage.getItem(`rj-motion`) : null);
+export function applyMotion() {
+  motionMode = motionChoice() ?? (reducedMotionQuery.matches ? `mati` : `hemat`);
+  document.documentElement.dataset.motion = motionMode;
+}
+export function setMotion(mode: string) {
+  localStorage.setItem(`rj-motion`, mode);
+  applyMotion();
+}
+applyMotion();
+reducedMotionQuery.addEventListener(`change`, applyMotion);
+/** Small UI motion: whole in penuh, at most 150 ms in hemat, none in mati. */
+export const motionDur = (e: number): number => (motionMode === `penuh` ? e : motionMode === `hemat` ? Math.min(e, 0.15) : 0);
+/** Big motion (entrances, tab switches, anything a native panel waits for): only in penuh. */
+export const fullDur = (e: number): number => (motionMode === `penuh` ? e : 0);
 export let timeScaleValue = 1;
 export const virtualDelay = (e: number): number => e / timeScaleValue;
 export function setTimeScale(e: number) {
@@ -43,7 +62,7 @@ export function splitChars(e) {
       qsa(`.ch`, e));
 }
 export function revealHeading(e, t = 0) {
-  if (!e) return gsap.timeline();
+  if (!e || motionMode !== `penuh`) return gsap.timeline();
   let n = splitChars(e);
   return gsap.fromTo(
     n,
@@ -63,6 +82,7 @@ export function revealHeading(e, t = 0) {
   );
 }
 export function revealCards(e, { y: t = 26, stagger: n = 0.06, delay: r = 0 } = {}) {
+  if (motionMode !== `penuh`) return gsap.timeline();
   let i = gsap.timeline({
     delay: motionDur(r),
   });
@@ -89,6 +109,7 @@ export function revealCards(e, { y: t = 26, stagger: n = 0.06, delay: r = 0 } = 
   );
 }
 export function revealList(e, { x: t = 0, y: n = 12, stagger: r = 0.04, delay: i = 0 } = {}) {
+  if (motionMode !== `penuh`) return gsap.timeline();
   return e.length
     ? gsap.fromTo(
         e,
@@ -111,6 +132,7 @@ export function revealList(e, { x: t = 0, y: n = 12, stagger: r = 0.04, delay: i
     : gsap.timeline();
 }
 export function dealCards(e, { delay: t = 0, stagger: n = 0.07 } = {}) {
+  if (motionMode !== `penuh`) return gsap.timeline();
   return e.length
     ? gsap.fromTo(
         e,
@@ -135,7 +157,7 @@ export function dealCards(e, { delay: t = 0, stagger: n = 0.07 } = {}) {
     : gsap.timeline();
 }
 export function growIn(e, { axis: t = `y`, delay: n = 0, stagger: r = 0.03, duration: i = 0.9 } = {}) {
-  if (!e.length) return gsap.timeline();
+  if (!e.length || motionMode !== `penuh`) return gsap.timeline();
   let a = t === `y` ? `scaleY` : `scaleX`;
   return gsap.fromTo(
     e,
@@ -154,7 +176,7 @@ export function growIn(e, { axis: t = `y`, delay: n = 0, stagger: r = 0.03, dura
 }
 export function popIn(e, { from: t = 0.6, delay: n = 0, stagger: r = 0.05 } = {}) {
   !e ||
-    reducedMotionQuery.matches ||
+    motionMode !== `penuh` ||
     gsap.fromTo(
       e,
       {
@@ -178,7 +200,7 @@ export function flash(e) {
     (e.classList.remove(`is-flash`),
     e.offsetWidth,
     e.classList.add(`is-flash`),
-    !reducedMotionQuery.matches &&
+    motionMode === `penuh` &&
       gsap.fromTo(
         e,
         {
@@ -196,7 +218,7 @@ export function flash(e) {
       ));
 }
 export function floatUp(e, t, n = `good`) {
-  if (!e || reducedMotionQuery.matches) return;
+  if (!e || motionMode !== `penuh`) return;
   let r = e.getBoundingClientRect(),
     i = Object.assign(document.createElement(`span`), {
       className: `float-up`,
@@ -252,7 +274,7 @@ export function countTo(e, t, n, { duration: r = 1.2, delay: i = 0, from: a } = 
       ),
     a !== undefined && (o.v = a),
     gsap.killTweensOf(o),
-    reducedMotionQuery.matches || !r || o.v === t)
+    motionMode !== `penuh` || !r || o.v === t)
   ) {
     ((o.v = t), (e.textContent = n(t)));
     return;
@@ -273,7 +295,7 @@ export function countTo(e, t, n, { duration: r = 1.2, delay: i = 0, from: a } = 
     }));
 }
 export function pressPop(e) {
-  if (!e || reducedMotionQuery.matches) return;
+  if (!e || motionMode !== `penuh`) return;
   let t = e.querySelector(`svg`) ?? e;
   gsap.fromTo(
     t,
@@ -291,7 +313,7 @@ export function pressPop(e) {
 }
 export function shake(e) {
   !e ||
-    reducedMotionQuery.matches ||
+    motionMode !== `penuh` ||
     gsap.fromTo(
       e,
       {
@@ -321,7 +343,7 @@ export function initMagnetic(e = document) {
           ease: `power3.out`,
         });
       (e.addEventListener(`pointermove`, (r) => {
-        if (reducedMotionQuery.matches) return;
+        if (motionMode !== `penuh`) return;
         let i = e.getBoundingClientRect();
         (t((r.clientX - i.left - i.width / 2) * 0.2), n((r.clientY - i.top - i.height / 2) * 0.28));
       }),
@@ -339,7 +361,7 @@ export function initLift(e = document, t = -4) {
       e.__lift ||
         ((e.__lift = true),
         e.addEventListener(`pointerenter`, () => {
-          !reducedMotionQuery.matches &&
+          motionMode === `penuh` &&
             liftState.v &&
             gsap.to(e, {
               y: t,
@@ -411,7 +433,7 @@ export function clipIndicator(e, t, { animate: n = true, radius: r = 13, line: i
     gsap.isTweening(d.__st)
   )
     return;
-  if (((d.__e = l), !n || reducedMotionQuery.matches || !f || Number(gsap.getProperty(e, `opacity`)) === 0)) {
+  if (((d.__e = l), !n || motionMode !== `penuh` || !f || Number(gsap.getProperty(e, `opacity`)) === 0)) {
     (gsap.killTweensOf(d.__st ?? {}),
       (d.__st = {
         ...l,
@@ -456,7 +478,7 @@ export function clipIndicator(e, t, { animate: n = true, radius: r = 13, line: i
 }
 /** A block that opens by its height, such as a list under a row; with reduced motion it is open at once. */
 export function growHeight(e, { duration: t = 0.16 } = {}) {
-  if (!e) return gsap.timeline();
+  if (!e || motionMode !== `penuh`) return gsap.timeline();
   return gsap.fromTo(
     e,
     { height: 0, opacity: 0, overflow: `hidden` },
@@ -464,6 +486,7 @@ export function growHeight(e, { duration: t = 0.16 } = {}) {
   );
 }
 export function growBars(e, { axis: t = `x`, delay: n = 0, stagger: r = 0.04 } = {}) {
+  if (motionMode !== `penuh`) return gsap.timeline();
   let i = t === `y` ? `scaleY` : `scaleX`;
   e.forEach((e, t) => {
     let a = parseFloat(getComputedStyle(e).getPropertyValue(`--f`)) || 0;

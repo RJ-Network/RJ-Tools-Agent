@@ -4,7 +4,7 @@ import * as G from '../../ui/grid.js';
 import * as A from '../../ui/accounts.js';
 import { gsap } from 'gsap';
 import { Flip } from 'gsap/Flip';
-import { dealCards, motionDur, shake } from './demo/motion';
+import { dealCards, fullDur, motionMode, setMotion, shake } from './demo/motion';
 import { helpSection } from './help.js';
 
 // Theme values, copied as they are: the exit from components/kit.tsx (PageSwap), the toast exit from
@@ -64,7 +64,9 @@ export const update = patch => { Object.assign(ui, patch); paint(); };
 export const invoke = (cmd, args) => window.__TAURI_INTERNALS__.invoke(cmd, args);
 const $ = id => document.getElementById(id);
 const account = id => ui.state.accounts.find(a => a.id === id);
-const reducedMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+// Glides, FLIPs, ghosts and the theme wipe run only with Animasi: Penuh; menus and dialogs also close with a short fade in Hemat.
+const reducedMotion = () => motionMode !== 'penuh';
+const noMotion = () => motionMode === 'mati';
 
 let asking = false;
 let toast = 0;
@@ -259,9 +261,9 @@ export async function stepPanel(dir) {
   if (list.length < 2 || i < 0 || ui.hpHold) return;
   update({ hpHold: true });
   await place();
-  await gsap.to('#hp-panel .hp__swap', { x: -40 * dir, opacity: 0, duration: motionDur(0.16), ease: 'power2.in' });
+  await gsap.to('#hp-panel .hp__swap', { x: -40 * dir, opacity: 0, duration: fullDur(0.16), ease: 'power2.in' });
   update({ hpPanel: list[(i + dir + list.length) % list.length] });
-  await gsap.fromTo('#hp-panel .hp__swap', { x: 40 * dir, opacity: 0 }, { x: 0, opacity: 1, duration: motionDur(0.32), ease: 'expo.out', clearProps: 'transform,opacity' });
+  await gsap.fromTo('#hp-panel .hp__swap', { x: 40 * dir, opacity: 0 }, { x: 0, opacity: 1, duration: fullDur(0.32), ease: 'expo.out', clearProps: 'transform,opacity' });
   await releasePanel();
 }
 
@@ -440,7 +442,7 @@ export function closeMenu({ focus = false } = {}) {
   if (focus && ui.menu.anchor) document.querySelector(ui.menu.anchor)?.focus();
   menuClosing ??= (async () => {
     // The timer covers a window that is not being painted.
-    if (!reducedMotion()) await Promise.race([animateMenuOut(), new Promise(done => setTimeout(done, 200))]);
+    if (!noMotion()) await Promise.race([animateMenuOut(), new Promise(done => setTimeout(done, 200))]);
     update({ menu: null });
     asking = false;
     ui.frozen = false;
@@ -512,7 +514,7 @@ export function closeDialog() {
   if (!dialog.open) return Promise.resolve();
   closing ??= (async () => {
     // The timer covers a window that is not being painted.
-    if (!reducedMotion()) await Promise.race([animateOut(), new Promise(done => setTimeout(done, 300))]);
+    if (!noMotion()) await Promise.race([animateOut(), new Promise(done => setTimeout(done, 300))]);
     if (!dialog.open) return;
     // Done only after the close event, whose handler (dialogClosed, added first) releases the panels.
     const closed = new Promise(done => dialog.addEventListener('close', done, { once: true }));
@@ -539,6 +541,8 @@ function openHelp(tab, section) {
 }
 
 // ---------- account manager ----------
+/** "Tidurkan tab tersembunyi": hidden platform tabs stop using CPU and memory, and wake when picked or used by an agent. */
+const SLEEP_AFTER = [['0', 'Mati'], ['1', 'Setelah 1 menit'], ['5', 'Setelah 5 menit'], ['15', 'Setelah 15 menit'], ['30', 'Setelah 30 menit']].map(([value, label]) => ({ value, label }));
 const PILL = { aktif: ['Aktif', 'good'], tidur: ['Ditidurkan', 'plain'], memuat: ['Memuat', 'warn'], agent: ['Dipakai agent', 'info'], perlu: ['Perlu Anda', 'warn'], dihentikan: ['Dihentikan', 'bad'] };
 /** An account's state as [text, tone, key], the same words on its card and in Kelola akun. */
 export function pill(a) {
@@ -941,8 +945,8 @@ export async function showTab(name) {
   if (room) { ui.tab = name; await place(); }
   document.body.toggleAttribute('data-room', room);
   update({ tab: name });
-  if (room) return gsap.fromTo('.side', { opacity: 0, y: 10 }, { opacity: 1, y: 0, duration: motionDur(0.35), ease: 'power3.out', clearProps: 'transform,opacity' });
-  gsap.fromTo('#grid', { opacity: 0 }, { opacity: 1, duration: motionDur(0.3), ease: 'power2.out', clearProps: 'opacity' });
+  if (room) return gsap.fromTo('.side', { opacity: 0, y: 10 }, { opacity: 1, y: 0, duration: fullDur(0.35), ease: 'power3.out', clearProps: 'transform,opacity' });
+  gsap.fromTo('#grid', { opacity: 0 }, { opacity: 1, duration: fullDur(0.3), ease: 'power2.out', clearProps: 'opacity' });
   renderGrid();
   await place();
 }
@@ -1320,6 +1324,7 @@ const actions = {
   // A tab of the account in this cell: shown here, the one it replaces stays alive and hidden (never loaded again).
   tab: async (t, id, { from }) => {
     if (!t || id === from) return;
+    if (t.asleep) await invoke('wake_panel', { id }).catch(problem); // a tab put to sleep while hidden wakes when picked
     if (ui.state.view.panels.includes(id)) return document.querySelector(`#grid .card[data-account="${id}"] [role="tab"][aria-selected="true"]`)?.focus();
     entering.set(id, { start: -Infinity, offset: 0 }); // the cell stays where it is: no deal-in
     ui.tabSlide = { account: t.account, from };
@@ -1421,6 +1426,8 @@ const actions = {
     text: `Folder unduhan berlaku langsung; unduhan yang sedang berjalan tidak pindah. Folder data berlaku setelah RJ Tools ditutup dan dibuka lagi: isinya (akun, sesi login, log) disalin ke folder baru yang harus kosong, lalu data lama dihapus. Jangan hapus folder %LOCALAPPDATA%\\RJTools: penunjuk ke folder data ada di sana. Kalau penunjuk itu hilang, isi "Pakai folder data yang sudah ada" dengan folder data lama. Data sekarang di ${ui.state?.dataDir ?? ''}. Folder Startup Windows ditolak.`,
     fields: [
       { name: 'theme', label: 'Tema', value: themePick(), options: [{ value: 'sistem', label: 'Sistem (ikuti Windows)' }, { value: 'terang', label: 'Terang' }, { value: 'gelap', label: 'Gelap' }] },
+      { name: 'motion', type: 'seg', label: 'Animasi', value: motionMode, options: [{ value: 'penuh', label: 'Penuh' }, { value: 'hemat', label: 'Hemat (disarankan)' }, { value: 'mati', label: 'Mati' }] },
+      { name: 'sleep', label: 'Tidurkan tab tersembunyi', value: String(ui.state?.sleepAfter ?? 5), options: SLEEP_AFTER },
       { name: 'download', label: 'Folder unduhan', value: ui.state?.downloadDir ?? '', placeholder: 'D:\\Unduhan\\RJ Tools' },
       { name: 'data', label: 'Pindahkan folder data ke (kosong: tidak pindah)', value: ui.state?.pendingDataDir ?? '', placeholder: 'D:\\RJTools\\Data' },
       { name: 'existing', label: 'Pakai folder data yang sudah ada (tanpa menyalin)', value: '', placeholder: 'E:\\RJTools' },
@@ -1431,6 +1438,15 @@ const actions = {
         localStorage.setItem('rj-theme', v.theme);
         applyTheme(savedTheme());
         done.push('Tema diubah.');
+      }
+      // Saved only when changed, so without a choice the system's reduced-motion wish keeps deciding.
+      if (v.motion !== motionMode) {
+        setMotion(v.motion);
+        done.push('Animasi diubah.');
+      }
+      if (Number(v.sleep) !== ui.state?.sleepAfter) {
+        await invoke('set_sleep_after', { minutes: Number(v.sleep) });
+        done.push('Waktu tidur tab diubah.');
       }
       if (v.download.trim() !== (ui.state?.downloadDir ?? '')) {
         await invoke('set_download_dir', { path: v.download });
