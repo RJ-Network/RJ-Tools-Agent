@@ -134,6 +134,7 @@
 !/tests/e2e/agent.mjs
 !/tests/e2e/fake-llm.mjs
 !/tests/e2e/data.mjs
+!/tests/e2e/independent.mjs
 
 # Never, even if a line above is added by mistake. Later lines win.
 /spike/
