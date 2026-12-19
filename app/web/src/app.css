@@ -6,33 +6,70 @@
 
 html, body { height: 100%; overflow: hidden; }
 body { --gap: 12px; }
+
+/* ---------- Liquid Glass palette (FigCraft "Tema", modes Terang/Gelap), mapped onto the demo's names ---------- */
+:root[data-theme="terang"] {
+  --latar: #eef3f0; --kaca: #ffffffa6; --kaca2: #ffffff73; --kaca-menu: #ffffffe6; --isi: #e6ebe8; --halaman: #fff;
+  --teks: #141a17; --teks2: #3b4540; --redup: #5f6964; --garis: #ffffffcc; --aksen: #0e7a52; --aksen-lembut: #0e7a5224;
+  --aksen-teks: #0b6b47; --baik: #12714f; --waspada: #8f4e00; --bahaya: #b3301b; --info: #285c9c;
+  --gumpal1: #7ee0b4; --gumpal2: #9cc8ff; --gumpal3: #ffd39a;
+  --kaca-padat: #f9fbfaf5; /* kaca over latar, nearly opaque: the fill when there is no blur */
+  --sorot: #ffffffe6; --aksen-hi: #0a6544;
+}
+:root[data-theme="gelap"] {
+  --latar: #0a0e0c; --kaca: #18211dad; --kaca2: #ffffff12; --kaca-menu: #18201ded; --isi: #1d2421; --halaman: #121815;
+  --teks: #e6ece9; --teks2: #bcc6c1; --redup: #8f9a94; --garis: #ffffff1f; --aksen: #18845b; --aksen-lembut: #2fb78429;
+  --aksen-teks: #5fd3a4; --baik: #3fcf94; --waspada: #f0a44a; --bahaya: #ff7a63; --info: #7fb0ff;
+  --gumpal1: #0f6b4a; --gumpal2: #1d3f78; --gumpal3: #5a3d14;
+  --kaca-padat: #141b18f5;
+  --sorot: #ffffff1f; --aksen-hi: #136b4a;
+}
+:root[data-theme] {
+  --bg: var(--latar); --card: var(--halaman); --card-2: var(--isi); --ink: var(--teks); --ink-2: var(--teks2); --muted: var(--redup);
+  --accent: var(--aksen); --accent-hi: var(--aksen-hi); --accent-ink: #fff; --accent-soft: var(--aksen-lembut); --accent-text: var(--aksen-teks);
+  --good: var(--baik); --warn: var(--waspada); --bad: var(--bahaya); --up: var(--baik); --down: var(--bahaya); --danger: var(--bahaya);
+}
+/* Three large soft colour blobs behind everything: plain gradients, nothing to blur. */
+body {
+  background:
+    radial-gradient(circle 34vmax at 4% 2%, color-mix(in srgb, var(--gumpal1) 85%, transparent), transparent),
+    radial-gradient(circle 36vmax at 100% 34%, color-mix(in srgb, var(--gumpal2) 85%, transparent), transparent),
+    radial-gradient(circle 28vmax at 46% 106%, color-mix(in srgb, var(--gumpal3) 85%, transparent), transparent),
+    var(--latar);
+}
+/* Shell chrome floats as glass: kaca fill, a 1px garis edge and a lit top. The blur is costly, so only with Animasi
+   Penuh (:root[data-motion="penuh"], set by the Animasi setting); otherwise the same colour nearly opaque. The cards
+   in #grid move on scroll: never blurred. Card bodies, where the native page sits, stay solid (halaman). */
+.tooldock, .side, .status, .botnav, .msgbar, #grid > .card { background: var(--kaca-padat); box-shadow: inset 0 0 0 1px var(--garis), inset 0 1px 0 var(--sorot), var(--shadow); }
+.shell .pop { background: var(--kaca-menu); box-shadow: var(--shadow-lg), inset 0 0 0 1px var(--garis), inset 0 1px 0 var(--sorot); }
+:root[data-motion="penuh"] :is(.tooldock, .status, .botnav), :root[data-motion="penuh"] body:not([data-room]) .side { background: var(--kaca); backdrop-filter: blur(28px) saturate(170%); }
+:root[data-motion="penuh"] .shell .pop { backdrop-filter: blur(28px) saturate(170%); }
+.ico--ph { fill: currentColor; stroke: none; }
 #root { height: 100%; }
 [hidden] { display: none !important; }
 ul { list-style: none; margin: 0; padding: 0; }
 
 /* ---------- frame: the prototype's left dock, the page head, the side list or room, and the status bar ---------- */
-.shell { display: grid; grid-template: "dock head head" auto "dock side main" minmax(0, 1fr) "dock status status" auto / 72px 248px minmax(0, 1fr); column-gap: 16px; row-gap: 12px; height: 100%; padding: 12px 16px 12px 12px; }
+.shell { display: grid; grid-template: "dock head head" auto "dock side main" minmax(0, 1fr) "dock status status" auto / 72px 248px minmax(0, 1fr); column-gap: 16px; row-gap: 12px; height: 100%; padding: 12px; }
 body.rail-mini .shell { grid-template-columns: 72px 72px minmax(0, 1fr); }
 
-.tooldock { grid-area: dock; display: flex; flex-direction: column; align-items: center; gap: 4px; min-height: 0; padding: 12px 8px; overflow-y: auto; scrollbar-width: none; border-radius: var(--r-lg); background: var(--dock); color: var(--on-dock); }
+.tooldock { grid-area: dock; display: flex; flex-direction: column; align-items: center; gap: 4px; min-height: 0; padding: 12px 8px; overflow-y: auto; scrollbar-width: none; border-radius: var(--r-lg); color: var(--ink); }
 .tooldock__logo { display: grid; flex: none; place-items: center; width: 40px; height: 40px; }
 .tooldock__logo svg { width: 24px; height: 24px; }
-.tooldock__line { flex: none; width: 40px; height: 1px; margin: 4px 0; background: color-mix(in srgb, var(--on-dock) 25%, transparent); }
+.tooldock__line { flex: none; width: 40px; height: 1px; margin: 4px 0; background: color-mix(in srgb, var(--ink) 14%, transparent); }
 .tooldock__tools { position: relative; display: flex; flex: none; flex-direction: column; gap: 4px; width: 100%; }
-.tooldock__thumb { position: absolute; top: 0; right: 0; left: 0; height: 0; opacity: 0; border-radius: 14px; background: var(--on-dock); pointer-events: none; }
-:root[data-theme="gelap"] .tooldock__thumb { background: #4fd39a26; }
-.tooldock__btn { position: relative; z-index: 1; display: flex; flex: none; flex-direction: column; align-items: center; justify-content: center; gap: 3px; width: 100%; min-height: 52px; padding: 6px 2px; border: 0; border-radius: 14px; background: transparent; color: color-mix(in srgb, var(--on-dock) 72%, transparent); font-size: 11px; font-weight: 600; line-height: 1.1; cursor: pointer; transition: color .15s var(--ease), background-color .15s var(--ease); }
+.tooldock__thumb { position: absolute; top: 0; right: 0; left: 0; height: 0; opacity: 0; border-radius: 14px; background: var(--accent); box-shadow: inset 0 1px 0 #ffffff40; pointer-events: none; }
+.tooldock__btn { position: relative; z-index: 1; display: flex; flex: none; flex-direction: column; align-items: center; justify-content: center; gap: 3px; width: 100%; min-height: 52px; padding: 6px 2px; border: 0; border-radius: 14px; background: transparent; color: var(--ink-2); font-size: 11px; font-weight: 600; line-height: 1.1; cursor: pointer; transition: color .15s var(--ease), background-color .15s var(--ease); }
 .tooldock__btn svg { width: 20px; height: 20px; }
-.tooldock__btn:hover { background: color-mix(in srgb, var(--on-dock) 8%, transparent); color: var(--on-dock); }
-.tooldock__btn[aria-pressed="true"] { color: var(--dock); }
-:root[data-theme="gelap"] .tooldock__btn[aria-pressed="true"] { color: #4fd39a; }
-.tooldock__btn:focus-visible { outline: 2px solid var(--on-dock); outline-offset: -2px; }
+.tooldock__btn:hover { background: var(--kaca2); color: var(--ink); }
+.tooldock__btn[aria-pressed="true"] { color: var(--accent-ink); }
+.tooldock__btn:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .tooldock__btn--small { width: 40px; min-height: 40px; height: 40px; padding: 0; border-radius: 10px; }
-.tooldock__group { flex: none; padding: 6px 0 0; color: color-mix(in srgb, var(--on-dock) 55%, transparent); font-size: 10px; font-weight: 600; text-align: center; }
+.tooldock__group { flex: none; padding: 6px 0 0; color: var(--muted); font-size: 10px; font-weight: 600; text-align: center; }
 .tooldock__group:first-child { padding-top: 0; }
-.tooldock__count { position: absolute; top: 4px; right: 6px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 99px; background: var(--on-dock); color: var(--dock); font-size: 10px; font-weight: 700; line-height: 16px; text-align: center; }
+.tooldock__count { position: absolute; top: 4px; right: 6px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 99px; background: var(--accent); color: var(--accent-ink); font-size: 10px; font-weight: 700; line-height: 16px; text-align: center; }
 .tooldock__space { flex: 1; min-height: 8px; }
-:root[data-theme="terang"] .tooldock__btn[aria-pressed="true"] .tooldock__count { background: var(--dock); color: var(--on-dock); }
+.tooldock__btn[aria-pressed="true"] .tooldock__count { background: var(--accent-ink); color: var(--accent); }
 
 .pagehead { grid-area: head; display: flex; align-items: center; gap: 12px; min-width: 0; min-height: 40px; }
 .pagehead__text { display: flex; flex: 1; align-items: baseline; gap: 12px; min-width: 0; }
@@ -41,7 +78,7 @@ body.rail-mini .shell { grid-template-columns: 72px 72px minmax(0, 1fr); }
 .head__tools { display: flex; flex: none; align-items: center; gap: 8px; min-width: 0; }
 .head__tools .btn { gap: 6px; }
 
-.status { grid-area: status; display: flex; align-items: center; gap: 12px; min-width: 0; height: 48px; padding: 0 8px 0 16px; border-radius: var(--r-md); background: var(--card); box-shadow: inset 0 0 0 1px var(--line-2); font-size: var(--fs-sm); }
+.status { grid-area: status; display: flex; align-items: center; gap: 12px; min-width: 0; height: 48px; padding: 0 8px 0 16px; border-radius: 22px; font-size: var(--fs-sm); }
 .status__sep { flex: none; width: 1px; height: 20px; background: var(--line); }
 .status__link { flex: none; padding: 0; border: 0; background: none; color: var(--muted); font: inherit; font-size: var(--fs-xs); white-space: nowrap; cursor: pointer; }
 .status__link:hover { color: var(--ink); text-decoration: underline; }
@@ -59,13 +96,12 @@ body.rail-mini .shell { grid-template-columns: 72px 72px minmax(0, 1fr); }
 .status__needs { background: none; box-shadow: none; }
 .status__needs.is-on b { background: var(--warn-soft); color: var(--warn); }
 .status__find { min-width: 0; box-shadow: none; color: var(--muted); font-weight: 400; }
-:root[data-theme="gelap"] .status { box-shadow: inset 0 0 0 1px var(--line); }
 .status kbd { padding: 1px 5px; border-radius: 5px; background: var(--card-3); font: 600 10.5px var(--font); }
 .shell .status .btn { height: 32px; gap: 8px; padding: 0 14px; border-radius: 10px; font-size: var(--fs-xs); }
 .shell .status .btn--danger { border: 0; background: var(--bad-soft); box-shadow: none; color: var(--danger); }
 
 /* ---------- side list ---------- */
-.side { grid-area: side; display: flex; flex-direction: column; min-width: 0; min-height: 0; padding: 14px; overflow: hidden; background: var(--card); border-radius: var(--r-lg); box-shadow: inset 0 0 0 1px var(--line), var(--shadow); }
+.side { grid-area: side; display: flex; flex-direction: column; min-width: 0; min-height: 0; padding: 14px; overflow: hidden; border-radius: var(--r-lg); }
 .sidetab { display: flex; flex: 1; flex-direction: column; gap: 8px; min-height: 0; }
 .sidetab p { font-size: var(--fs-xs); overflow-wrap: anywhere; }
 .search-wrap { flex: none; }
@@ -99,7 +135,7 @@ li.srow.is-asleep > .srow__line { opacity: .62; }
 .pstack { display: flex; flex: none; align-items: center; justify-content: flex-end; min-width: 28px; height: 28px; padding: 0 5px; border: 0; border-radius: 99px; background: transparent; cursor: pointer; transition: background-color .15s var(--ease); }
 button.pstack:hover, .pstack[aria-expanded="true"] { background: var(--card-2); }
 .pstack:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-.picon { display: grid; flex: none; place-items: center; width: 18px; height: 18px; border-radius: 50%; background: var(--c, #475569); box-shadow: 0 0 0 2px var(--card); color: #fff; font: 700 10px/1 var(--font); }
+.picon { display: grid; flex: none; place-items: center; width: 18px; height: 18px; border-radius: 50%; background: var(--c, #475569); box-shadow: 0 0 0 2px var(--card), inset 0 0 0 1px var(--garis); color: #fff; font: 700 10px/1 var(--font); }
 .pstack .picon + .picon { margin-left: -5px; }
 .picon--more { width: auto; min-width: 18px; padding: 0 4px; border-radius: 99px; background: var(--solid-2); color: var(--ink-2); font-size: 9.5px; letter-spacing: -.02em; }
 /* The platform list opens inline under its row: indented, with a guide line; the tab on screen is lit with a green ring. */
@@ -285,7 +321,7 @@ main { grid-area: main; display: flex; flex-direction: column; gap: 8px; min-wid
 .card .popup { display: flex; gap: 4px; min-width: 0; white-space: nowrap; }
 .card .popup button:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 /* The native web panel is drawn exactly over .body. Nothing that must stay visible may go there. */
-.card .body { position: relative; display: grid; flex: 1 1 0; place-content: center; justify-items: center; gap: 8px; min-height: 0; margin: 0 8px 8px; overflow: hidden; border-radius: 8px; text-align: center; background: var(--card-2); }
+.card .body { position: relative; display: grid; flex: 1 1 0; place-content: center; justify-items: center; gap: 8px; min-height: 0; margin: 0 8px 8px; overflow: hidden; border-radius: 8px; text-align: center; background: var(--halaman); }
 .card .body img { position: absolute; inset: 0; width: 100%; height: 100%; }
 .card .body .note { display: grid; justify-items: center; gap: 8px; padding: 14px 18px; border-radius: 18px; background: var(--blk-amber); color: var(--on-amber); }
 .card .body .note p { padding: 0 8px; }
@@ -310,7 +346,7 @@ main { grid-area: main; display: flex; flex-direction: column; gap: 8px; min-wid
 
 
 /* ---------- message bar ---------- */
-.msgbar { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: 6px 10px; min-height: 40px; padding: 4px 12px; border-radius: 22px; background: var(--card); box-shadow: inset 0 0 0 1px var(--line), var(--shadow); }
+.msgbar { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: 6px 10px; min-height: 40px; padding: 4px 12px; border-radius: 22px; }
 /* An empty message bar keeps its height (panels must not move) but is not drawn. */
 .msgbar:not(:has(#status:not(:empty), #notice:not(:empty), #tray, #syncbar, .rec-chip)) { background: transparent; box-shadow: none; }
 #tray { display: flex; flex: 0 1 auto; gap: 6px; min-width: 120px; overflow-x: auto; scrollbar-width: none; padding: 2px; }
@@ -388,8 +424,6 @@ dialog.modal[open]::backdrop { animation: fade-in .3s ease both; }
 }
 .btn--primary.is-danger, .btn--primary.is-danger:hover { background: var(--bad); color: var(--card); box-shadow: none; }
 
-:root[data-theme="terang"] { --danger: #b3301b; }
-:root[data-theme="gelap"] { --danger: #ff8b74; }
 
 /* a narrow label keeps its name for screen readers: only its icon stays on screen */
 .head__tools .seg button { min-width: 34px; }
@@ -698,16 +732,14 @@ body[data-room] :is(#grid, #pending, #rail) { display: none !important; }
 :root[data-device="hp"] #agent-state { flex: 1; max-width: none; }
 
 /* bottom bar */
-.botnav { grid-area: nav; position: relative; display: flex; gap: 4px; height: var(--nav-h); padding: 6px; border-radius: 22px; background: var(--dock); color: var(--on-dock); }
-.botnav__thumb { position: absolute; top: 6px; bottom: 6px; left: 0; width: 0; opacity: 0; border-radius: 16px; background: var(--on-dock); pointer-events: none; }
-:root[data-theme="gelap"] .botnav__thumb { background: var(--bg); }
-.botnav__btn { position: relative; z-index: 1; display: flex; flex: 1; flex-direction: column; align-items: center; justify-content: center; gap: 3px; min-width: 0; padding: 0; border: 0; border-radius: 16px; background: none; color: color-mix(in srgb, var(--on-dock) 78%, transparent); font: 600 11px var(--font); cursor: pointer; transition: color .2s var(--ease); }
+.botnav { grid-area: nav; position: relative; display: flex; gap: 4px; height: var(--nav-h); padding: 6px; border-radius: 22px; color: var(--ink); }
+.botnav__thumb { position: absolute; top: 6px; bottom: 6px; left: 0; width: 0; opacity: 0; border-radius: 16px; background: var(--accent); box-shadow: inset 0 1px 0 #ffffff40; pointer-events: none; }
+.botnav__btn { position: relative; z-index: 1; display: flex; flex: 1; flex-direction: column; align-items: center; justify-content: center; gap: 3px; min-width: 0; padding: 0; border: 0; border-radius: 16px; background: none; color: var(--ink-2); font: 600 11px var(--font); cursor: pointer; transition: color .2s var(--ease); }
 .botnav__btn svg { width: 20px; height: 20px; }
-.botnav__btn[aria-current="page"] { color: var(--dock); }
-:root[data-theme="gelap"] .botnav__btn[aria-current="page"] { color: var(--accent); }
-.botnav__btn:focus-visible { outline: 2px solid var(--on-dock); outline-offset: -2px; }
-.botnav__count { position: absolute; top: 4px; right: calc(50% - 22px); min-width: 16px; height: 16px; padding: 0 4px; border-radius: 99px; background: var(--on-dock); color: var(--dock); font-size: 10px; font-weight: 700; line-height: 16px; text-align: center; }
-.botnav__btn[aria-current="page"] .botnav__count { background: var(--dock); color: var(--on-dock); }
+.botnav__btn[aria-current="page"] { color: var(--accent-ink); }
+.botnav__btn:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.botnav__count { position: absolute; top: 4px; right: calc(50% - 22px); min-width: 16px; height: 16px; padding: 0 4px; border-radius: 99px; background: var(--accent); color: var(--accent-ink); font-size: 10px; font-weight: 700; line-height: 16px; text-align: center; }
+.botnav__btn[aria-current="page"] .botnav__count { background: var(--accent-ink); color: var(--accent); }
 
 /* "Alat lain" sheet */
 .moresheet { position: fixed; inset: 0; z-index: 60; }

@@ -1438,6 +1438,7 @@ const actions = {
     title: 'Pengaturan', ok: 'Simpan',
     text: `Folder unduhan berlaku langsung; unduhan yang sedang berjalan tidak pindah. Folder data berlaku setelah RJ Tools ditutup dan dibuka lagi: isinya (akun, sesi login, log) disalin ke folder baru yang harus kosong, lalu data lama dihapus. Jangan hapus folder %LOCALAPPDATA%\\RJTools: penunjuk ke folder data ada di sana. Kalau penunjuk itu hilang, isi "Pakai folder data yang sudah ada" dengan folder data lama. Data sekarang di ${ui.state?.dataDir ?? ''}. Folder Startup Windows ditolak.`,
     fields: [
+      { name: 'theme', label: 'Tema', value: themePick(), options: [{ value: 'sistem', label: 'Sistem (ikuti Windows)' }, { value: 'terang', label: 'Terang' }, { value: 'gelap', label: 'Gelap' }] },
       { name: 'motion', type: 'seg', label: 'Animasi', value: motionMode, options: [{ value: 'penuh', label: 'Penuh' }, { value: 'hemat', label: 'Hemat (disarankan)' }, { value: 'mati', label: 'Mati' }] },
       { name: 'sleep', label: 'Tidurkan tab tersembunyi', value: String(ui.state?.sleepAfter ?? 5), options: SLEEP_AFTER },
       { name: 'download', label: 'Folder unduhan', value: ui.state?.downloadDir ?? '', placeholder: 'D:\\Unduhan\\RJ Tools' },
@@ -1447,6 +1448,11 @@ const actions = {
     ],
     submit: async v => {
       const done = [];
+      if (v.theme !== themePick()) {
+        localStorage.setItem('rj-theme', v.theme);
+        applyTheme(savedTheme());
+        done.push('Tema diubah.');
+      }
       // Saved only when changed, so without a choice the system's reduced-motion wish keeps deciding.
       if (v.motion !== motionMode) {
         setMotion(v.motion);
@@ -1852,7 +1858,11 @@ async function endDrag(cancelled) {
 // ---------- theme ----------
 const dark = matchMedia('(prefers-color-scheme: dark)');
 const narrow = matchMedia('(max-width: 880px)');
-const savedTheme = () => localStorage.getItem('rj-theme') ?? (dark.matches ? 'gelap' : 'terang');
+/** Pengaturan > Tema: 'sistem' (default) follows Windows; 'terang' or 'gelap' is the user's own pick. */
+const themePick = () => localStorage.getItem('rj-theme') ?? 'sistem';
+const savedTheme = () => { const pick = themePick(); return pick === 'sistem' ? (dark.matches ? 'gelap' : 'terang') : pick; };
+// Before the first render, so a dark start never flashes the light colours.
+document.documentElement.dataset.theme = savedTheme();
 function applyTheme(theme) {
   document.documentElement.dataset.theme = theme;
   update({ theme });
