@@ -1093,7 +1093,7 @@ function TabStrip({ a, state }) {
     if (slide) {
       // This cell just switched tabs: the marker moves from the tab it showed before.
       ui.tabSlide = null;
-      clipIndicator(thumb.current, list.current.querySelector(`.ptab[data-tab="${slide.from}"]`), { animate: false, radius: 7 });
+      clipIndicator(thumb.current, list.current.querySelector(`.ptab[data-ptab="${slide.from}"]`), { animate: false, radius: 7 });
     }
     clipIndicator(thumb.current, active, { animate: Boolean(slide), radius: 7 });
   });
@@ -1113,7 +1113,7 @@ function TabStrip({ a, state }) {
         {tabs.map(t => {
           const own = t.id !== a.id && state.view.panels.includes(t.id), active = t.id === a.id;
           return (
-            <span className={`ptab${active ? ' is-active' : ''}`} data-tab={t.id} role="presentation" key={t.id}>
+            <span className={`ptab${active ? ' is-active' : ''}`} data-ptab={t.id} role="presentation" key={t.id}>
               <button type="button" role="tab" className={`tab${own ? ' is-out' : ''}${t.asleep ? ' is-asleep' : ''}`} aria-selected={active} tabIndex={active ? 0 : -1}
                 data-do="tab" data-id={t.id} data-from={a.id} title={own ? `${t.siteName}: punya panel sendiri` : t.siteName}><PlatformIcon t={t} /><span>{t.siteName}</span></button>
               {/* The last tab cannot be closed: an account always keeps one. */}
@@ -1161,6 +1161,7 @@ function Card({ a, state }) {
             {(a.agent.busy || a.agent.stopped) && <ToolButton a={a} act={stopAct} icon={stopIcon} label={stopLabel} className=" is-alert" disabled={state.agentsStopped} title={state.agentsStopped ? 'Semua agent dihentikan. Lanjutkan semua di tab Agent.' : stopLabel} />}
             <ToolButton a={a} act="max" icon="expand" label="Perbesar" title={view.maximized === a.id ? 'Kecilkan (F11)' : 'Perbesar (F11)'} aria-pressed={view.maximized === a.id} />
             <ToolButton a={a} act="more" icon="more" label="Aksi lainnya" aria-haspopup="menu" aria-expanded={ui.menu?.kind === 'card' && ui.menu.id === a.id} />
+            {a.live && <ToolButton a={a} act="close" icon="close" label="Tutup panel" />}
           </div>
         </div>
         <TabStrip a={a} state={state} />
@@ -1468,14 +1469,14 @@ function Dock({ state }) {
   }, []);
   const tool = (id, text, i, props = {}) => (
     <button type="button" className="tooldock__btn" data-tab={id} aria-pressed={ui.tab === id} title={`${text} (Ctrl+${i + 1})`} key={id} {...props}>
-      <span className="tooldock__ico"><Icon name={TOOL_ICON[id]} /></span>
+      <span className="tooldock__ico"><Icon name={TOOL_ICON[id]} weight={ui.tab === id ? 'fill' : 'regular'} /></span>
       <span className="tooldock__label">{text}</span>
       {Boolean(counts[id]) && <span className="tooldock__count" id={id === 'accounts' ? 'account-count' : id === 'downloads' ? 'download-count' : undefined}>{counts[id]}</span>}
     </button>
   );
   return (
     <nav className="tooldock" aria-label="Alat">
-      <span className="tooldock__logo" title="RJ Tools"><Icon name="logo" /></span>
+      <span className="tooldock__logo" title="RJ Tools">RJ</span>
       <span className="tooldock__line" aria-hidden="true" />
       <div className="tooldock__tools" ref={tools}>
         <span className="tooldock__thumb" ref={thumb} aria-hidden="true" />

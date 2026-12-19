@@ -8,7 +8,7 @@ import {
   Star, Sun, Tag, Trash, UploadSimple, User, UserPlus, UsersThree, Warning, X,
 } from '@phosphor-icons/react';
 
-/** Liquid Glass icons: Phosphor (MIT), duotone, for the names the shell uses. Other names keep the line icons below;
+/** Liquid Glass icons: Phosphor (MIT), regular line (fill for the current tab), for the names the shell uses. Other names keep the line icons below;
  *  `logo` stays RJ Tools' own mark. */
 const PHOSPHOR = {
   activity: Pulse, alert: Warning, all: Checks, archive: Archive, bell: Bell, bolt: Lightning, bot: Robot, box: Package,
@@ -239,9 +239,9 @@ export const ICONS: Record<string, string> = {
   cookie: `<path d="M12 3a9 9 0 1 0 9 9 3.2 3.2 0 0 1-3.2-3.2 3.2 3.2 0 0 1-2.6-2.6A3.2 3.2 0 0 1 12 3Z"/><circle cx="8.5" cy="10.5" r=".9"/><circle cx="10.5" cy="15.5" r=".9"/><circle cx="15" cy="14" r=".9"/>`,
   code: `<path d="m8.5 7-5 5 5 5M15.5 7l5 5-5 5M13.5 5l-3 14"/>`,
 };
-export function Icon({ name: e, size, className = `` }: { name: string; size?: 'sm' | 'lg'; className?: string }) {
+export function Icon({ name: e, size, className = ``, weight = `regular` }: { name: string; size?: 'sm' | 'lg'; className?: string; weight?: 'regular' | 'bold' | 'fill' }) {
   const Ph = PHOSPHOR[e];
-  if (Ph) return <Ph weight="duotone" className={`ico ico--ph${size ? ` ico--${size}` : ``}${className ? ` ${className}` : ``}`} aria-hidden="true" />;
+  if (Ph) return <Ph weight={weight} className={`ico ico--ph${size ? ` ico--${size}` : ``}${className ? ` ${className}` : ``}`} aria-hidden="true" />;
   return (
     <svg
       className={`ico${size ? ` ico--${size}` : ``}${className ? ` ${className}` : ``}`}
