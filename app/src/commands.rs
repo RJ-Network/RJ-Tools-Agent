@@ -1180,7 +1180,9 @@ pub async fn place_panels(app: AppHandle, shared: State<'_, Shared>, places: Has
         .map(|(id, p)| (id.clone(), p.parked))
         .collect();
     for (id, parked) in off {
-        if grid.contains(&id) {
+        // Grid tabs, and panels an agent holds or just used, stay running off screen (see `policy::off_screen`):
+        // what Agent A puts on screen must not stop Agent B's work in another panel.
+        if let policy::OffScreen::Park { .. } = policy::off_screen(grid.contains(&id), panels::agent_recent(&shared, &id)) {
             if !parked {
                 panels::park(&app, &id)?;
             }
