@@ -34,6 +34,8 @@ pub struct Panel {
     /// Not on screen but shown far outside the window, because it is part of the grid: the engine holds back
     /// input and timers of a hidden panel, and then controlling it silently does nothing.
     pub parked: bool,
+    /// Its own place off the screen while `parked` (see `policy::free_spot`).
+    pub spot: usize,
     /// Visible part of the panel in physical pixels (left, top, right, bottom of its own window); `None`: all of it.
     pub clip: Option<[i32; 4]>,
     /// Where the grid last put it (logical x, y, w, h, and the window's scale then). Trusted only while `visible`:
@@ -422,8 +424,6 @@ fn create(app: &AppHandle, label: &str, account: &str, data: &rj_core::store::Ac
         })
 }
 
-/// Keep a grid panel that is not on screen running, outside the window. Each one gets its own spot, so that
-/// none covers another. Hold `ops`.
 /// The grid's tabs, each followed by the other tabs of its account: all of them stay usable (shown or parked).
 pub fn grid_tabs(state: &rj_core::store::State) -> Vec<String> {
     let mut all: Vec<String> = vec![];
@@ -437,14 +437,20 @@ pub fn grid_tabs(state: &rj_core::store::State) -> Vec<String> {
     all
 }
 
+/// Keep a panel that is not on screen running, outside the window: a grid tab, or any panel an agent works in.
+/// Each one gets its own spot, so that none covers another, and its own size (`policy::PARKED_SIZE`), so the page
+/// an agent reads does not follow the grid. Hold `ops`.
 pub fn park(app: &AppHandle, account: &str) -> Result<(), String> {
     let shared = app.state::<Shared>();
-    // Each parked tab has its own place off the screen.
-    let Some(spot) = grid_tabs(&lock(&shared.store).state).iter().position(|id| id == account) else { return Ok(()) };
     let view = webview(app, account).ok_or("Panel belum dibuka.")?;
-    if lock(&shared.live).panels.get(account).is_none_or(|p| p.asleep) {
-        return Ok(());
-    }
+    let spot = {
+        let live = lock(&shared.live);
+        if live.panels.get(account).is_none_or(|p| p.asleep) {
+            return Ok(());
+        }
+        let taken: Vec<usize> = live.panels.iter().filter(|(id, p)| p.parked && id.as_str() != account).map(|(_, p)| p.spot).collect();
+        live.panels.get(account).filter(|p| p.parked && !taken.contains(&p.spot)).map_or_else(|| policy::free_spot(&taken), |p| p.spot)
+    };
     // Coming off the screen it must give up the keyboard: the user's typing may not go into a panel they cannot see.
     // A phone has no agents to work in a parked panel yet, so there it stays hidden: shown off the screen, its page
     // would keep drawing at full speed.
@@ -452,16 +458,31 @@ pub fn park(app: &AppHandle, account: &str) -> Result<(), String> {
         view.hide().map_err(|e| e.to_string())?;
     }
     if !cfg!(target_os = "android") {
-        view.set_position(LogicalPosition::new(-20000.0 - 4000.0 * spot as f64, 0.0)).map_err(|e| e.to_string())?;
+        // 4000 apart: wider than PARKED_SIZE, so spots never overlap.
+        view.set_position(LogicalPosition::new(-20000.0 - 4000.0 * (spot + 1) as f64, 0.0)).map_err(|e| e.to_string())?;
+        view.set_size(LogicalSize::new(policy::PARKED_SIZE.0, policy::PARKED_SIZE.1)).map_err(|e| e.to_string())?;
         if lock(&shared.live).panels.get(account).is_some_and(|p| p.clip.is_some()) {
             engine::clip(&view, None)?;
         }
         view.show().map_err(|e| e.to_string())?;
     }
     if let Some(p) = lock(&shared.live).panels.get_mut(account) {
-        (p.visible, p.parked, p.clip) = (false, true, None);
+        (p.visible, p.parked, p.clip, p.spot) = (false, true, None, spot);
     }
     Ok(())
+}
+
+/// An agent or workflow holds the panel, or used it within the gate's keep time: it must keep running off screen.
+pub fn agent_recent(shared: &Shared, account: &str) -> bool {
+    shared.gate.status(account, account).agent.is_some() || shared.gate.kept_for(account).is_some()
+}
+
+/// Before a page tool: a live panel that is hidden without being parked is parked, so its page takes input.
+pub fn park_for_agent(app: &AppHandle, account: &str) -> Result<(), String> {
+    let shared = app.state::<Shared>();
+    let _ops = exclusive(&shared.ops);
+    let hidden = lock(&shared.live).panels.get(account).is_some_and(|p| p.ready && !p.asleep && !p.visible && !p.parked);
+    if hidden { park(app, account) } else { Ok(()) }
 }
 
 /// Destroy the account's webview. Its profile stays on disk.
