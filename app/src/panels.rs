@@ -480,9 +480,14 @@ pub fn agent_recent(shared: &Shared, account: &str) -> bool {
 /// Before a page tool: a live panel that is hidden without being parked is parked, so its page takes input.
 pub fn park_for_agent(app: &AppHandle, account: &str) -> Result<(), String> {
     let shared = app.state::<Shared>();
+    let hidden = || lock(&shared.live).panels.get(account).is_some_and(|p| p.ready && !p.asleep && !p.visible && !p.parked);
+    // Checked first without `ops`: most commands find the panel shown or parked, and must not wait for another
+    // agent's screenshot (which holds `ops` shared) just to learn that. Checked again under `ops` before moving it.
+    if !hidden() {
+        return Ok(());
+    }
     let _ops = exclusive(&shared.ops);
-    let hidden = lock(&shared.live).panels.get(account).is_some_and(|p| p.ready && !p.asleep && !p.visible && !p.parked);
-    if hidden { park(app, account) } else { Ok(()) }
+    if hidden() { park(app, account) } else { Ok(()) }
 }
 
 /// Destroy the account's webview. Its profile stays on disk.
