@@ -28,7 +28,7 @@ test('the dot shows the most urgent status of the tabs', () => {
   assert.equal(key([active, tab('4', 'a', 'w', { agent: { busy: true } })]), 'agent');
   assert.equal(key([tab('5', 'a', 'v', { agent: { busy: true } }), tab('6', 'a', 'u', { agent: { needsUser: true } })]), 'perlu');
   assert.equal(key([tab('7', 'a', 't', { agent: { stopped: true, needsUser: true } })]), 'dihentikan');
-  assert.equal(A.accountStatus([asleep])[1], 'Ditidurkan');
+  assert.equal(A.accountStatus([asleep])[1], 'Tidur');
   assert.deepEqual([A.placeText(active, new Set(['3'])), A.placeText(active, new Set()), A.placeText(asleep, new Set()), A.placeText(saved, new Set())], ['Tampil', 'Terbuka', 'Tidur', 'Tersimpan']);
 });
 

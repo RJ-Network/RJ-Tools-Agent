@@ -20,9 +20,9 @@ export const STATUS = [
   ['dihentikan', 'Dihentikan'],
   ['perlu', 'Perlu Anda'],
   ['agent', 'Agent'],
-  ['aktif', 'Aktif'],
+  ['aktif', 'Siap'],
   ['tersimpan', 'Tersimpan'],
-  ['tidur', 'Ditidurkan'],
+  ['tidur', 'Tidur'],
 ];
 export function tabStatus(t) {
   if (t.agent?.stopped) return 'dihentikan';

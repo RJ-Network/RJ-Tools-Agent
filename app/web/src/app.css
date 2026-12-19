@@ -65,6 +65,8 @@ body.rail-mini .shell { grid-template-columns: 72px 72px minmax(0, 1fr); }
 .tooldock__btn[aria-pressed="true"] { color: var(--accent-ink); }
 .tooldock__btn:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .tooldock__btn--small { width: 40px; min-height: 40px; height: 40px; padding: 0; border-radius: 10px; }
+.tooldock__group { flex: none; padding: 6px 0 0; color: var(--muted); font-size: 10px; font-weight: 600; text-align: center; }
+.tooldock__group:first-child { padding-top: 0; }
 .tooldock__count { position: absolute; top: 4px; right: 6px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 99px; background: var(--accent); color: var(--accent-ink); font-size: 10px; font-weight: 700; line-height: 16px; text-align: center; }
 .tooldock__space { flex: 1; min-height: 8px; }
 .tooldock__btn[aria-pressed="true"] .tooldock__count { background: var(--accent-ink); color: var(--accent); }
@@ -183,6 +185,19 @@ li[data-st="tidur"] .dot { background: var(--muted); border-color: transparent; 
 .shell .menu__item > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .shell .menu__item > small { margin-left: auto; padding-left: 12px; color: var(--muted); }
 .shell .menu__sep { margin: 4px; }
+.menu__group { margin: 0; padding: 6px 10px 2px; color: var(--muted); font-size: var(--fs-2xs); font-weight: 600; }
+/* the platform picker of a card's "+": title, search, one row per platform, then where it opens */
+.pop.pop--platforms { width: min(340px, calc(100vw - 20px)); padding: 10px; }
+.pfpick__title { margin: 0 4px 8px; font-size: var(--fs-md); font-weight: 600; overflow-wrap: anywhere; }
+.pfpick__search { margin-bottom: 6px; }
+.shell .pfpick__item { height: 44px; min-height: 44px; gap: 10px; }
+.pfpick__item .picon { width: 26px; height: 26px; border-radius: 7px; box-shadow: none; font-size: 12px; }
+.pfpick__item .meta { flex: 1; min-width: 0; line-height: 1.25; }
+.pfpick__item .meta small { color: var(--muted); font-size: var(--fs-2xs); }
+.pfpick__item em { flex: none; color: var(--accent-text); font-style: normal; font-weight: 600; }
+.pfpick__item.is-open em, .pfpick__item.is-open b { color: var(--muted); font-weight: 500; }
+.pfpick__none { padding: 8px 6px; }
+.pfpick__cell { display: flex; align-items: center; gap: 8px; margin: 8px 4px 2px; font-size: var(--fs-sm); cursor: pointer; }
 .menu__item:focus-visible { box-shadow: inset 0 0 0 1.5px var(--accent); }
 
 /* ---------- categories ---------- */
@@ -266,18 +281,31 @@ main { grid-area: main; display: flex; flex-direction: column; gap: 8px; min-wid
 .origin { display: block; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; direction: rtl; text-align: left; color: var(--muted); font-size: 12px; }
 .origin bdi { unicode-bidi: isolate; }
 .card .pill { flex: none; }
+/* the status sits right after the name; Perbesar and ⋯ go to the end */
+.card .top-row .title { flex: 0 1 auto; }
+.card .top-row .tools { margin-left: auto; }
+/* the card's status: a dot and its word, as in the prototype */
+.card .cstate { display: inline-flex; flex: none; align-items: center; gap: 5px; color: var(--c, var(--muted)); font-size: var(--fs-xs); white-space: nowrap; }
+.card .cstate::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+.cstate--good { --c: var(--good); } .cstate--info { --c: var(--info); } .cstate--warn { --c: var(--warn); } .cstate--bad { --c: var(--bad); }
 /* The account's platform tabs: one login session, one tab per platform. The marker slides (clipIndicator). */
-.card .tabbar { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.card .tabbar { display: flex; align-items: center; gap: 4px; min-width: 0; padding: 3px; border-radius: 10px; background: var(--card-2); }
 .card .tabs { position: relative; display: flex; gap: 2px; min-width: 0; overflow-x: auto; scrollbar-width: none; }
-.card .tabs__thumb { position: absolute; inset: 0; background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent); opacity: 0; pointer-events: none; }
-.card .tab { position: relative; flex: none; height: 24px; padding: 0 10px; border: 0; border-radius: 7px; background: transparent; color: var(--muted); font: inherit; font-size: 12px; white-space: nowrap; }
+.card .tabs__thumb { position: absolute; inset: 0; background: var(--card); box-shadow: var(--shadow); opacity: 0; pointer-events: none; }
+.card .ptab { position: relative; display: flex; flex: none; align-items: center; }
+.card .tab .picon { width: 16px; height: 16px; border-radius: 5px; box-shadow: none; font-size: 9px; }
+.card .tab { position: relative; display: flex; flex: none; align-items: center; gap: 6px; height: 26px; padding: 0 9px; border: 0; border-radius: 7px; background: transparent; color: var(--muted); font: inherit; font-size: 12px; white-space: nowrap; }
 .card .tab:hover { color: var(--ink); background: var(--card-3); }
-.card .tab[aria-selected="true"] { color: var(--accent-text); font-weight: 600; background: transparent; }
+.card .tab[aria-selected="true"] { color: var(--ink); font-weight: 600; background: transparent; }
+.card .ptab.is-active .tab { padding-right: 2px; }
+.card .tab__x { position: relative; display: grid; place-items: center; width: 22px; height: 22px; margin-right: 2px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--muted); cursor: pointer; }
+.card .tab__x:hover { background: var(--card-3); color: var(--ink); }
+.card .tab__x svg { width: 12px; height: 12px; }
 .card .tab:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 /* a tab with a panel of its own: clicking it goes there */
 .card .tab.is-out { text-decoration: underline dotted; }
 .card .tab.is-asleep { opacity: .6; }
-.card .tabs__add { flex: none; width: 24px; height: 24px; }
+.card .tabs__add { flex: none; width: 26px; height: 26px; background: var(--accent-soft); color: var(--accent-text); }
 .card .tools { display: flex; flex-wrap: nowrap; gap: 2px; min-width: 0; }
 .card .tools .ibtn { flex: none; }
 .card .tools .ibtn:disabled { opacity: .5; cursor: default; }
@@ -297,12 +325,12 @@ main { grid-area: main; display: flex; flex-direction: column; gap: 8px; min-wid
 .card .body img { position: absolute; inset: 0; width: 100%; height: 100%; }
 .card .body .note { display: grid; justify-items: center; gap: 8px; padding: 14px 18px; border-radius: 18px; background: var(--blk-amber); color: var(--on-amber); }
 .card .body .note p { padding: 0 8px; }
-@container (max-height: 240px) { .card .tile, .card .pill .pill-text { display: none; } .card header { padding: 3px 4px; gap: 2px; } .card .body { margin: 0 4px 4px; } .card .title b { font-size: 13px; } }
+@container (max-height: 240px) { .card .tile, .card :is(.pill, .cstate) .pill-text { display: none; } .card header { padding: 3px 4px; gap: 2px; } .card .body { margin: 0 4px 4px; } .card .title b { font-size: 13px; } }
 /* A sleeping panel in a very small card keeps only its button, so it is never cut off. */
 @container (max-height: 190px) { .card .body .note { padding: 0; background: transparent; color: inherit; } .card .body .note p { display: none; } }
-@container (max-width: 300px) { .card .tile, .card .pill .pill-text { display: none; } .card header { padding-right: 6px; padding-left: 6px; } .card .tools { gap: 0; } }
+@container (max-width: 300px) { .card .tile, .card :is(.pill, .cstate) .pill-text { display: none; } .card header { padding-right: 6px; padding-left: 6px; } .card .tools { gap: 0; } }
 /* a wide card fits everything on one line: the panel gets the second row */
-@container (min-width: 520px) { .card header { flex-direction: row; flex-wrap: wrap; align-items: center; column-gap: 10px; } .card .top-row { flex: 1 1 0; } .card .tools { flex: none; } .card .popup, .card .sync-row { flex-basis: 100%; } .card .tools [data-do="close"] { margin-left: 4px; } }
+@container (min-width: 520px) { .card header { flex-direction: row; flex-wrap: wrap; align-items: center; column-gap: 10px; } .card .top-row { flex: 1 1 0; } .card .tools { flex: none; } .card .popup, .card .sync-row, .card .tabbar { flex-basis: 100%; } .card .tools [data-do="close"] { margin-left: 4px; } }
 /* seven buttons do not fit a narrow card: the two that are also in its menu step aside first */
 @container (max-width: 262px) { .card .tools [data-do="home"] { display: none; } }
 @container (max-width: 218px) { .card .tools [data-do="reload"] { display: none; } .card .tools .ibtn { width: 28px; height: 28px; } .card .card-sel { width: 16px; height: 16px; } }
