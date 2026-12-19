@@ -26,7 +26,10 @@ export const ui = {
   tooSmall: new Set(),
   placed: new Set(), // panels the app has already put on screen: they are never "loading" again until closed
   tab: 'accounts',
-  taskView: 'antrean', // Tugas: antrean, jadwal or riwayat
+  taskView: 'semua',  // Tugas: semua, berjalan or selesai
+  section: 'umum',    // Pengaturan: umum, platform, agent, penyimpanan or pintasan
+  agentFilter: '',    // Agent: the agent whose log is shown, '' for all
+  current: null,      // the account last brought up from the list: its row is lit
   matView: 'semua',    // Bahan: semua, teks, file or kumpulan
   pick: {},            // the item open in a list-and-detail room, by room: { sites, scripts, data }
   openRow: null,
@@ -851,7 +854,7 @@ async function runScript(id) {
 
 const selectedCategoryValue = () => (ui.category === 'all' || ui.category === 'uncategorized') ? '' : ui.category;
 async function addDialog() {
-  if (!ui.state.sites.length) { await showTab('sites'); return problem('Belum ada platform. Tambah dulu di tab Platform, lalu tambah akun.'); }
+  if (!ui.state.sites.length) { update({ section: 'platform' }); await showTab('settings'); return problem('Belum ada platform. Tambah dulu di Pengaturan › Platform, lalu tambah akun.'); }
   return ask({
     title: 'Tambah akun', ok: 'Tambah',
     text: 'Satu akun = satu sesi login. Untuk dua akun Facebook, buat dua akun. Sesi tiap akun terpisah. Username dan password bersifat opsional; password disimpan terenkripsi di PC ini (Windows DPAPI) dan tidak dikirim lewat MCP/agent RJ Tools, log, atau panel lain, tetapi program atau agent lain yang berjalan sebagai pengguna Windows yang sama bisa membuka data terenkripsi itu. Tidak ada isi otomatis ke halaman: login tetap Anda ketik sendiri di panel. Kode (OTP) tidak disimpan.',
@@ -934,7 +937,7 @@ async function toggleRail() {
 }
 
 /** The dock's tools, in order (Ctrl+1 to Ctrl+9). */
-export const TOOLS = ['accounts', 'tasks', 'workflow', 'agents', 'scripts', 'materials', 'data', 'downloads', 'sites'];
+export const TOOLS = ['accounts', 'tasks', 'workflow', 'agents', 'scripts', 'materials', 'data', 'downloads', 'settings'];
 /** Pengaturan > Umum, "Saat membuka platform": 'tab' shows it in the account's card, 'sel' in a new cell beside it. */
 export const openPlatformIn = () => (localStorage.getItem('rj-open-platform') === 'sel' ? 'sel' : 'tab');
 
@@ -946,6 +949,7 @@ export async function showTab(name) {
   if (name === 'agents') loadLog().catch(problem);
   if (room) { ui.tab = name; await place(); }
   document.body.toggleAttribute('data-room', room);
+  document.body.dataset.page = name; // Pengaturan has no head or status bar of its own (not data-tab: clicks look for that)
   update({ tab: name });
   if (room) return gsap.fromTo('.side', { opacity: 0, y: 10 }, { opacity: 1, y: 0, duration: fullDur(0.35), ease: 'power3.out', clearProps: 'transform,opacity' });
   gsap.fromTo('#grid', { opacity: 0 }, { opacity: 1, duration: fullDur(0.3), ease: 'power2.out', clearProps: 'opacity' });
@@ -1101,14 +1105,32 @@ const actions = {
     document.querySelector(`#accounts li[data-account="${id}"] .sitem`)?.focus();
   },
   more: a => toggleMenu({ kind: 'card', id: a.id, anchor: `#grid .card[data-account="${a.id}"] [data-do="more"]` }),
-  'category-menu': () => toggleMenu({ kind: 'category', anchor: '#category-filter', value: $('category-filter').value }),
-  layouts: () => toggleMenu({ kind: 'layouts', anchor: '#layouts' }),
   'columns-menu': () => toggleMenu({ kind: 'columns', anchor: '#columns-btn', value: ui.state.view.preset }),
   'set-columns': async (_, id) => {
     const preset = `custom:${id}`;
     if (G.isPreset(preset)) await setView(G.withPreset(ui.state.view, preset), { glide: true });
   },
-  'site-add': () => update({ pick: { ...ui.pick, sites: 'baru' } }),
+  'site-add': () => { update({ pick: { ...ui.pick, sites: 'baru' }, section: 'platform' }); return showTab('settings'); },
+  section: (_, id) => { update({ section: id }); return showTab('settings'); },
+  'side-menu': () => toggleMenu({ kind: 'side', anchor: '#side-more' }),
+  'task-more': (_, id) => toggleMenu({ kind: 'task', task: id, anchor: `[data-task-more="${id}"]` }),
+  'agent-log': (_, id) => update({ agentFilter: ui.agentFilter === id ? '' : id }),
+  // Jeda on an agent card stops the agent in every panel it holds; Lanjutkan lifts that again.
+  'agent-pause': async (_, id) => {
+    const held = ui.state.accounts.filter(a => a.agent.busy === id);
+    for (const a of held) await invoke('stop_agents', { account: a.id });
+    say(`Agent ${id} dihentikan di ${held.length} panel.`);
+    await refresh();
+  },
+  'agent-unpause': async (_, id) => {
+    const held = ui.state.accounts.filter(a => a.agent.busy === id && a.agent.stopped);
+    for (const a of held) await invoke('resume_agents', { account: a.id });
+    say(`Agent ${id} dilanjutkan.`);
+    await refresh();
+  },
+  'set-theme': (_, id) => pickTheme(id, document.activeElement),
+  'set-motion': (_, id) => { setMotion(id); update({}); say(`Animasi: ${{ penuh: 'Penuh', hemat: 'Hemat', mati: 'Mati' }[id]}.`); },
+  'set-open': (_, id) => { localStorage.setItem('rj-open-platform', id); update({}); say(id === 'sel' ? 'Platform baru dibuka di sel baru.' : 'Platform baru dibuka sebagai tab.'); },
   'set-ui': (_, id, d) => update({ [d.key]: id }),
   pick: (_, id, d) => update({ pick: { ...ui.pick, [d.room]: id } }),
   palette: () => toggleMenu({ kind: 'palette' }),
@@ -1124,7 +1146,8 @@ const actions = {
   },
   'chat-stop': async () => { await invoke('chat_stop'); say('Agent bawaan berhenti sebelum langkah berikutnya.'); },
   'chat-clear': async () => { await invoke('chat_clear'); await refresh(); },
-  'agent-settings': () => {
+  'agent-settings': () => { update({ section: 'agent' }); return showTab('settings'); },
+  'agent-settings-dialog': () => {
     const a = ui.state?.agentSettings ?? {};
     return ask({
       title: 'Pengaturan agent', ok: 'Simpan',
@@ -1146,7 +1169,6 @@ const actions = {
   },
   needs: () => toggleMenu({ kind: 'needs', anchor: '#needs-btn' }),
   'task-menu': () => toggleMenu({ kind: 'add-task', anchor: '#task-add' }),
-  'schedule-menu': () => toggleMenu({ kind: 'add-schedule', anchor: '#schedule-add' }),
   'task-recording': (_, id) => runDialog('rekaman', id),
   'task-data': (_, id) => runDialog('data', id),
   'schedule-data': () => {
@@ -1397,6 +1419,7 @@ const actions = {
   }),
   close: a => { const group = followersOf(a); return closePanels([a.id, ...group], group.length); },
   show: async a => {
+    update({ current: a.account });
     if (!PHONE) return setView([a.id, ...followersOf(a)].reduce(restored, ui.state.view), { glide: true });
     if (!hpList().includes(a.id)) await setView([a.id].reduce(restored, ui.state.view));
     openPanelScreen(a.id);
@@ -1434,54 +1457,7 @@ const actions = {
   reveal: (_, id) => invoke('reveal_download', { id: Number(id) }),
   help: (_, id) => openHelp('usage', helpSection(id ?? ui.tab)),
   about: () => openHelp('about', helpSection(ui.tab)),
-  settings: () => ask({
-    title: 'Pengaturan', ok: 'Simpan',
-    text: `Folder unduhan berlaku langsung; unduhan yang sedang berjalan tidak pindah. Folder data berlaku setelah RJ Tools ditutup dan dibuka lagi: isinya (akun, sesi login, log) disalin ke folder baru yang harus kosong, lalu data lama dihapus. Jangan hapus folder %LOCALAPPDATA%\\RJTools: penunjuk ke folder data ada di sana. Kalau penunjuk itu hilang, isi "Pakai folder data yang sudah ada" dengan folder data lama. Data sekarang di ${ui.state?.dataDir ?? ''}. Folder Startup Windows ditolak.`,
-    fields: [
-      { name: 'theme', label: 'Tema', value: themePick(), options: [{ value: 'sistem', label: 'Sistem (ikuti Windows)' }, { value: 'terang', label: 'Terang' }, { value: 'gelap', label: 'Gelap' }] },
-      { name: 'motion', type: 'seg', label: 'Animasi', value: motionMode, options: [{ value: 'penuh', label: 'Penuh' }, { value: 'hemat', label: 'Hemat (disarankan)' }, { value: 'mati', label: 'Mati' }] },
-      { name: 'sleep', label: 'Tidurkan tab tersembunyi', value: String(ui.state?.sleepAfter ?? 5), options: SLEEP_AFTER },
-      { name: 'download', label: 'Folder unduhan', value: ui.state?.downloadDir ?? '', placeholder: 'D:\\Unduhan\\RJ Tools' },
-      { name: 'data', label: 'Pindahkan folder data ke (kosong: tidak pindah)', value: ui.state?.pendingDataDir ?? '', placeholder: 'D:\\RJTools\\Data' },
-      { name: 'existing', label: 'Pakai folder data yang sudah ada (tanpa menyalin)', value: '', placeholder: 'E:\\RJTools' },
-      { name: 'openPlatform', type: 'seg', label: 'Saat membuka platform', value: openPlatformIn(), options: [{ value: 'tab', label: 'Sebagai tab di kartu (disarankan)' }, { value: 'sel', label: 'Di sel baru' }] },
-    ],
-    submit: async v => {
-      const done = [];
-      if (v.theme !== themePick()) {
-        localStorage.setItem('rj-theme', v.theme);
-        applyTheme(savedTheme());
-        done.push('Tema diubah.');
-      }
-      // Saved only when changed, so without a choice the system's reduced-motion wish keeps deciding.
-      if (v.motion !== motionMode) {
-        setMotion(v.motion);
-        done.push('Animasi diubah.');
-      }
-      if (Number(v.sleep) !== ui.state?.sleepAfter) {
-        await invoke('set_sleep_after', { minutes: Number(v.sleep) });
-        done.push('Waktu tidur tab diubah.');
-      }
-      if (v.openPlatform !== openPlatformIn()) {
-        localStorage.setItem('rj-open-platform', v.openPlatform);
-        done.push(v.openPlatform === 'sel' ? 'Platform baru dibuka di sel baru.' : 'Platform baru dibuka sebagai tab.');
-      }
-      if (v.download.trim() !== (ui.state?.downloadDir ?? '')) {
-        await invoke('set_download_dir', { path: v.download });
-        done.push('Folder unduhan diubah.');
-      }
-      if (v.data.trim() !== (ui.state?.pendingDataDir ?? '')) {
-        const dir = await invoke('set_data_dir', { path: v.data });
-        done.push(dir ? 'Data pindah saat RJ Tools dibuka lagi.' : 'Pemindahan data dibatalkan.');
-      }
-      if (v.existing.trim()) {
-        const dir = await invoke('use_data_dir', { path: v.existing });
-        done.push(`Folder data ${dir} dipakai saat RJ Tools dibuka lagi.`);
-      }
-      await refresh();
-      say(done.join(' ') || 'Tidak ada yang berubah.');
-    },
-  }),
+  settings: () => showTab('settings'),
   'save-slot': async (_, __, data) => {
     const slot = Number(data.slot);
     await invoke('save_slot', { slot });
@@ -1867,11 +1843,11 @@ function applyTheme(theme) {
   document.documentElement.dataset.theme = theme;
   update({ theme });
 }
-/** The demo's theme switch: the new colours spread in a circle from the button. */
-export function toggleTheme(origin) {
-  const next = ui.theme === 'gelap' ? 'terang' : 'gelap';
-  localStorage.setItem('rj-theme', next);
-  if (!document.startViewTransition || reducedMotion()) return applyTheme(next);
+/** Pengaturan › Tema: 'sistem' follows Windows. The new colours spread from the pressed option, as the old toggle did. */
+export function pickTheme(pick, origin) {
+  localStorage.setItem('rj-theme', pick);
+  const next = savedTheme();
+  if (!origin || next === ui.theme || !document.startViewTransition || reducedMotion()) return applyTheme(next);
   const box = origin.getBoundingClientRect();
   const x = box.left + box.width / 2, y = box.top + box.height / 2;
   const radius = Math.hypot(Math.max(x, innerWidth - x), Math.max(y, innerHeight - y));
@@ -1879,6 +1855,40 @@ export function toggleTheme(origin) {
     { clipPath: [`circle(0px at ${x}px ${y}px)`, `circle(${radius}px at ${x}px ${y}px)`] },
     { duration: 450, easing: 'cubic-bezier(.65,0,.35,1)', pseudoElement: '::view-transition-new(root)' },
   )).catch(() => {});
+}
+export { themePick, SLEEP_AFTER };
+
+/** Pengaturan › Umum, "Tidurkan tab tersembunyi": saved on change. */
+export async function setSleepAfter(minutes) {
+  await invoke('set_sleep_after', { minutes: Number(minutes) });
+  await refresh();
+  say('Waktu tidur tab diubah.');
+}
+
+/** Pengaturan › Penyimpanan: only what changed is sent. Folder data applies after a restart. */
+export async function saveStorage(v) {
+  const done = [];
+  if (v.download.trim() !== (ui.state?.downloadDir ?? '')) {
+    await invoke('set_download_dir', { path: v.download });
+    done.push('Folder unduhan diubah.');
+  }
+  if (v.data.trim() !== (ui.state?.pendingDataDir ?? '')) {
+    const dir = await invoke('set_data_dir', { path: v.data });
+    done.push(dir ? 'Data pindah saat RJ Tools dibuka lagi.' : 'Pemindahan data dibatalkan.');
+  }
+  if (v.existing.trim()) {
+    const dir = await invoke('use_data_dir', { path: v.existing });
+    done.push(`Folder data ${dir} dipakai saat RJ Tools dibuka lagi.`);
+  }
+  await refresh();
+  say(done.join(' ') || 'Tidak ada yang berubah.');
+}
+
+/** Pengaturan › Agent: the built-in agent. The key is sent only when typed and never comes back. */
+export async function saveAgentSettings(v) {
+  await invoke('set_agent_settings', { provider: v.provider, baseUrl: v.baseUrl, model: v.model, maxSteps: Number(v.maxSteps), apiKey: v.apiKey || null, clearKey: v.clearKey === 'on' });
+  await refresh();
+  say('Pengaturan agent disimpan.');
 }
 
 /** Wire the document once the first render is on screen. */
