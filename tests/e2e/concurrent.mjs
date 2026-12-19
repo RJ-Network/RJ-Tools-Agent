@@ -180,16 +180,16 @@ try {
     await invoke('stop_agents', { account: p5 });
     const panels = [p1, p2, p3, p4, p5, outside, 'tidak-ada'];
     const r = report(await a.call('batch', { tool: 'click', panels, target: 'Kirim' }));
-    assert.deepEqual([r.ok, r.failed, r.skipped, r.total], [1, 1, 5, 7]);
+    // A sleeping panel is woken for the agent's command, so p4 is clicked too.
+    assert.deepEqual([r.ok, r.failed, r.skipped, r.total], [2, 1, 4, 7]);
     assert.equal(r.panels.get(p2).note, 'perlu_user');
     assert.match(r.panels.get(p3).note, /2 elemen/);
-    assert.equal(r.panels.get(p4).note, 'tidur');
+    assert.equal(r.panels.get(p4).status, 'ok', r.panels.get(p4).note);
     assert.equal(r.panels.get(p5).note, 'dihentikan');
     assert.equal(r.panels.get(outside).note, 'panel_tertutup');
     assert.equal(r.panels.get('tidak-ada').note, 'panel_tak_dikenal');
     assert.deepEqual(await ev(p3, 'window.clicks'), []);
     await invoke('resume_agents', { account: p5 });
-    await ok(a, 'wake_panel', { panel: p4 });
     // The verification is the user's: no agent command gets the panel out of it.
     assert.match((await a.call('navigate', { panel: p2, url: base })).text, /^ditolak: perlu_user/);
     await ev(p2, `(location.href = ${JSON.stringify(base)}, true)`);
