@@ -448,9 +448,10 @@ dialog.modal[open]::backdrop { animation: fade-in .3s ease both; }
 @keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
 @keyframes fade-up { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
 
-@media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after, dialog.modal::backdrop { animation: none !important; transition: none !important; }
-}
+/* Animasi (data-motion on the root, set in demo/motion.ts): hemat drops the card entrance and shortens the backdrop fade; mati drops all motion. */
+:root[data-motion="hemat"] #grid > .card.enter, :root[data-motion="hemat"] .card.enter header { animation: none; }
+:root[data-motion="hemat"] dialog.modal[open]::backdrop { animation-duration: .15s; }
+:root[data-motion="mati"] *, :root[data-motion="mati"] *::before, :root[data-motion="mati"] *::after, :root[data-motion="mati"] dialog.modal::backdrop { animation: none !important; transition: none !important; }
 
 /* ---------- account manager (full-screen dialog) ---------- */
 dialog.manager { width: calc(100vw - 32px); height: calc(100vh - 32px); max-width: none; max-height: none; background: var(--card); color: var(--ink); border-radius: 18px; overflow: hidden; }
@@ -579,7 +580,7 @@ body[data-room] :is(#grid, #pending, #rail) { display: none !important; }
 .rec-chip { display: inline-flex; align-items: center; gap: 8px; font-weight: 600; }
 .rec-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--bad); animation: rec-blink 1.2s steps(2, jump-none) infinite; }
 @keyframes rec-blink { 50% { opacity: .25; } }
-@media (prefers-reduced-motion: reduce) { .rec-dot { animation: none; } }
+:root[data-motion="mati"] .rec-dot { animation: none; }
 
 /* ---------- the FigCraft desktop screens (Terang/Gelap 04-13), measured: 10px buttons, 20px pills without a
    dot, tables with an 11px head and 44px rows, filled search fields, and tool cards that reach the status bar.
