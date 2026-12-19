@@ -79,6 +79,12 @@ impl Host for AppHost<'_> {
             Some(_) => Presence::Open,
         }
     }
+    fn wake(&self, account: &str) -> Result<(), Denial> {
+        let _ops = panels::exclusive(&self.shared.ops);
+        panels::wake(self.app, account).map_err(Denial::failed)?;
+        panels::changed(self.app);
+        Ok(())
+    }
     fn page(&self, account: &str) -> Result<Page, Denial> {
         let view = view(self.app, account)?;
         let found = World::open(&view)?.eval(&script(PAGE_CHECK))?;
